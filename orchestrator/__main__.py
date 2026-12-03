@@ -1,0 +1,345 @@
+"""Command line entry: python -m orchestrator <command> ...
+
+Executor modes for commands that run steps:
+    --fake         everything simulated (no git, no build, no agents)
+    --fake-agents  git, build gate and merge run for real; agent steps return canned results (step 3 debugging)
+    (neither)      real agents
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import json
+import sys
+import time
+from pathlib import Path
+
+from orchestrator.config import home, init_home, load_config
+from orchestrator.gitops import GitError
+from orchestrator.lock import InstanceLock
+from orchestrator.machine import ActionError, Workflow
+from orchestrator.store import Store
+
+
+def make_store() -> Store:
+    from orchestrator.notify import Notifier
+    h = home()
+    notifier = Notifier(load_config().get("notify"), h.runs / "notify.log")
+    return Store(h.requirements, h.events, listeners=[notifier] if notifier.enabled else [])
+
+
+def print_progress(agent: str, evt: dict) -> None:
+    from orchestrator.progress import describe
+    line = describe(agent, evt)
+    if line:
+        print(f"    {time.strftime('%H:%M:%S')} {line}", flush=True)
+
+
+def print_outcome(out) -> None:
+    run = out.run
+    extra = f"，{run['duration_s']}s" if run.get("duration_s") is not None else ""
+    if run.get("cost_usd"):
+        extra += f"，${run['cost_usd']:.2f}"
+    print(f"结果：{out.kind}{extra}  {out.message[:500]}")
+    for w in run.get("isolation_warnings", []):
+        print(f"  隔离警告：{w}")
+
+
+def make_workflow(fake: bool, fake_agents: bool = False) -> Workflow:
+    cfg = load_config()
+    if fake:
+        from orchestrator.fake import FakeExecutor
+        executor = FakeExecutor()
+    elif fake_agents:
+        from orchestrator.executor import RealExecutor
+        from orchestrator.fake import FakeExecutor
+        executor = RealExecutor(cfg, home().runs, agent_steps=FakeExecutor().run_step)
+    else:
+        from orchestrator.executor import RealExecutor
+        from orchestrator.steps import AgentSteps
+        executor = RealExecutor(cfg, home().runs, agent_steps=AgentSteps(cfg, home(), on_event=print_progress))
+    return Workflow(make_store(), executor, max_failures=cfg.get("max_failures", 3))
+
+
+def cmd_init(a) -> None:
+    h = home()
+    created = init_home(h)
+    print(f"工作目录：{h.root}")
+    print(f"配置：{h.config}" + ("（已从模板生成，请按实际工程修改）" if created else "（已存在，未改动）"))
+
+
+def cmd_skills(a) -> None:
+    from orchestrator import skills_sync
+    if a.action == "check":
+        for agent, skill, state in skills_sync.check():
+            print(f"{agent:<6} {skill:<16} {dict(same='一致', differs='不一致', missing='未安装')[state]}")
+    else:
+        for line in skills_sync.sync(home()):
+            print(line)
+
+
+def cmd_setup(a) -> None:
+    from orchestrator import doctor, setup
+    for line in setup.run(home(), skills=not a.no_skills, shortcut=not a.no_shortcut):
+        print(line)
+    print("\n—— 环境自检 ——")
+    text, code = doctor.report(doctor.check(home()))
+    print(text)
+    sys.exit(code)
+
+
+def cmd_doctor(a) -> None:
+    from orchestrator import doctor
+    text, code = doctor.report(doctor.check(home()))
+    print(text)
+    sys.exit(code)
+
+
+def cmd_package(a) -> None:
+    from orchestrator.config import CODE_ROOT
+    from orchestrator.package import PackageError, build
+    try:
+        path, notes = build(Path(a.out) if a.out else CODE_ROOT.parent / "release")
+    except PackageError as e:
+        sys.exit(str(e))
+    print(f"安装包：{path}")
+    for n in notes:
+        print(n)
+
+
+def cmd_new(a) -> None:
+    cfg = load_config()
+    if a.project is None and len(cfg["projects"]) == 1:
+        a.project = next(iter(cfg["projects"]))
+    if a.project not in cfg["projects"]:
+        sys.exit(f"未知工程 {a.project}；projects.yaml 里有：{', '.join(cfg['projects'])}")
+    from orchestrator.reqsheet import to_requirement, load_fields
+    from orchestrator.config import home
+    values = {"description": a.desc, "verification_criteria": "\n".join(a.criteria or []),
+              "steps": a.steps or "", "expected": a.expected or ""}
+    fields = load_fields(home(), a.kind)
+    kw = to_requirement(values, fields, a.title, a.kind)
+    req = make_store().create(project=a.project, **kw)
+    print(req["id"])
+
+
+def cmd_list(a) -> None:
+    for r in make_store().all():
+        c = r["counters"]
+        kind = "问题" if r.get("kind") == "bug" else "需求"
+        print(f"{r['id']}  {kind}  {r['status']:<17} 门禁 {c['build_fail']}  单元验证 {c['unit_verify_fail']}  {r['title']}")
+
+
+def cmd_show(a) -> None:
+    r = make_store().load(a.id)
+    if a.full:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    if a.review:
+        print_review(r)
+        return
+    print(f"{r['id']} [{r['status']}] {r['title']}  （工程 {r['project']}，设计轮次 {r['design']['round']}）")
+    if r["block_reason"]:
+        print(f"  blocked 原因：{r['block_reason']}")
+    if r["feedback"]:
+        print(f"  待处理反馈：{r['feedback']['from']} / {r['feedback']['kind']}：{r['feedback']['detail']}")
+    if r["worktree"]:
+        print(f"  分支：{r['feature_branch']} -> {r['target_branch']}  worktree：{r['worktree']}")
+    if r["changed_modules"]:
+        print(f"  改动模块：{', '.join(r['changed_modules'])}")
+    print(f"  计数：{r['counters']}  一致推荐：{r['consensus']}  选定：{r['selected_proposal']}")
+    for h in r["history"]:
+        print(f"  {h['time']}  {h['actor']:<12} {h['from'] or '-':>16} -> {h['to']:<16} {h['note']}")
+
+
+def print_review(r: dict) -> None:
+    from orchestrator.report import review_lines
+    print("\n".join(review_lines(r)))
+
+
+def cmd_kick(a) -> None:
+    """Start `run --once` in the background (after new / approve / resume). Never runs two loops."""
+    from orchestrator.launcher import kick
+    print(kick(home()))
+
+
+def cmd_serve(a) -> None:
+    from orchestrator.web import serve
+    serve(home(), port=a.port, open_window=a.open)
+
+
+def cmd_open(a) -> None:
+    """Desktop entry: start the web page server if needed, then open it as an app window."""
+    from orchestrator.launcher import ensure_server, open_app
+    print(ensure_server(home(), a.port))
+    open_app(a.port)
+
+
+def cmd_shortcut(a) -> None:
+    from orchestrator.launcher import create_shortcut
+    print(f"已在桌面创建快捷方式：{create_shortcut(home())}")
+
+
+def _human(fn) -> None:
+    try:
+        fn()
+    except (ActionError, KeyError, GitError) as e:
+        sys.exit(f"操作失败：{e}")
+
+
+def _desktop_log() -> Path:
+    """Log file for runs without a console (pythonw from the desktop shortcut). --home is read early by hand."""
+    argv = sys.argv[1:]
+    raw = argv[argv.index("--home") + 1] if "--home" in argv[:-1] else None
+    log = home(raw).runs / "desktop.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    return log
+
+
+def _show_error(text: str) -> None:
+    """Make a failure visible when there is no console to print to (lesson: the shortcut used to fail silently)."""
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, text, "研发工作台", 0x10)
+
+
+def main() -> None:
+    gui = sys.stdout is None or sys.stderr is None          # pythonw: no console at all
+    if gui:
+        stream = open(_desktop_log(), "a", encoding="utf-8", buffering=1)
+        stream.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(sys.argv[1:])}\n")
+        sys.stdout = sys.stderr = stream
+    for stream in (sys.stdout, sys.stderr):    # pipes default to the ANSI code page (GBK) on Windows
+        if not stream.isatty() and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    try:
+        _main()
+    except BaseException as e:
+        if gui and not (isinstance(e, SystemExit) and e.code in (0, None)):
+            import traceback
+            traceback.print_exc()
+            _show_error(f"启动失败：{e}\n\n详细信息见日志：{_desktop_log()}")
+        raise
+
+
+def _main() -> None:
+    p = argparse.ArgumentParser(prog="python -m orchestrator")
+    p.add_argument("--home", help="工作目录（配置、需求文档、日志）；默认 $REQ_PIPELINE_HOME 或 ~/.req-pipeline")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init", help="创建工作目录并生成配置模板").set_defaults(fn=cmd_init)
+    s = sub.add_parser("setup", help="安装后配置：工作目录、skills、skill 入口、桌面快捷方式，最后自检（可重复执行）")
+    s.add_argument("--no-skills", action="store_true"); s.add_argument("--no-shortcut", action="store_true")
+    s.set_defaults(fn=cmd_setup)
+    sub.add_parser("doctor", help="环境自检：Python 依赖、git、agent CLI、单元验证工具链、工作目录、skills").set_defaults(fn=cmd_doctor)
+    s = sub.add_parser("package", help="打安装包（只含已提交的文件）")
+    s.add_argument("--out", default=None, help="输出目录，默认程序目录旁的 release/")
+    s.set_defaults(fn=cmd_package)
+
+    s = sub.add_parser("skills", help="检查 / 同步 agent 的 skill 目录（以 req-pipeline/skills 为准）")
+    s.add_argument("action", choices=["check", "sync"])
+    s.set_defaults(fn=cmd_skills)
+
+    s = sub.add_parser("new", help="录入需求或问题（--kind bug）")
+    s.add_argument("--kind", choices=["requirement", "bug"], default="requirement", help="requirement（需求）或 bug（问题）")
+    s.add_argument("--steps", default="", help="问题：复现步骤")
+    s.add_argument("--expected", default="", help="问题：期望结果")
+    s.add_argument("--project", default=None, help="工程名；只登记了一个工程时可省略")
+    s.add_argument("--title", required=True)
+    s.add_argument("--desc", default="", help="需求描述；问题时为问题现象")
+    s.add_argument("-c", "--criteria", action="append", help="验证准则，可重复")
+    s.set_defaults(fn=cmd_new)
+
+    sub.add_parser("list", help="列出需求和问题").set_defaults(fn=cmd_list)
+    s = sub.add_parser("show", help="查看需求")
+    s.add_argument("id")
+    s.add_argument("--full", action="store_true", help="输出完整 JSON")
+    s.add_argument("--review", action="store_true", help="审核摘要：两份方案、评分、必须处理的问题")
+    s.set_defaults(fn=cmd_show)
+
+    sub.add_parser("kick", help="在后台启动一次主循环（run --once）；已在运行时不重复启动").set_defaults(fn=cmd_kick)
+
+    s = sub.add_parser("serve", help="启动研发工作台网页（录入需求和问题、上传需求表、研发列表、项目信息）")
+    s.add_argument("--port", type=int, default=8765); s.add_argument("--open", action="store_true", help="启动后用应用窗口打开")
+    s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("open", help="打开研发工作台：服务没在运行就先在后台启动，再弹出应用窗口")
+    s.add_argument("--port", type=int, default=8765)
+    s.set_defaults(fn=cmd_open)
+    sub.add_parser("shortcut", help="在桌面创建“研发工作台”快捷方式").set_defaults(fn=cmd_shortcut)
+
+    s = sub.add_parser("approve", help="审核通过并选定方案")
+    s.add_argument("id"); s.add_argument("--select", required=True, choices=["A", "B"]); s.add_argument("--comment", default="")
+    s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).approve(a.id, a.select, a.comment)))
+
+    s = sub.add_parser("return", help="退回修改")
+    s.add_argument("id"); s.add_argument("--comment", required=True); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).return_(a.id, a.comment)))
+
+    s = sub.add_parser("reject", help="拒绝")
+    s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).reject(a.id, a.comment)))
+
+    s = sub.add_parser("abandon", help="放弃 blocked 的需求（删除 worktree 和分支，转为 rejected）")
+    s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).abandon(a.id, a.comment)))
+
+    s = sub.add_parser("resume", help="把 blocked 的需求改回某个状态")
+    s.add_argument("id"); s.add_argument("--to", required=True); s.add_argument("--note", default="")
+    s.add_argument("--reset-counters", action="store_true"); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).resume(a.id, a.to, a.note, a.reset_counters)))
+
+    s = sub.add_parser("rewind", help="调试：回退到某个自动步骤并撤销该步及之后的提交，然后可用 step 重跑")
+    s.add_argument("id"); s.add_argument("--to", required=True); s.add_argument("--note", default="")
+    s.add_argument("--reset-counters", action="store_true")
+    s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).rewind(a.id, a.to, a.note, a.reset_counters)))
+
+    s = sub.add_parser("step", help="只执行该需求当前的一步（调试用）")
+    s.add_argument("id"); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: print_outcome(make_workflow(a.fake, a.fake_agents).step(a.id))))
+
+    s = sub.add_parser("run", help="主循环")
+    s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.add_argument("--once", action="store_true", help="一直推进到需要等人或没有任务为止，然后退出")
+    s.add_argument("--interval", type=float, default=5.0, help="空闲时的轮询间隔（秒）")
+    s.set_defaults(fn=cmd_run)
+
+    a = p.parse_args()
+    if a.home:                                   # everything below reads the home through the environment
+        os.environ["REQ_PIPELINE_HOME"] = a.home
+    a.fn(a)
+
+
+def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print) -> None:
+    """Advance the pipeline. With once=True: until it needs a human or is idle, then return.
+
+    Handshake with `kick`: kick writes `flag`, then starts a loop only if none holds the lock. A loop
+    that is just finishing when kick looks would be missed, so after releasing the lock the loop checks
+    the flag and, if kick left one, takes another pass.
+    """
+    while True:
+        with InstanceLock(lock_path):
+            flag.unlink(missing_ok=True)
+            while True:
+                what = wf.tick()
+                if what:
+                    out(f"{time.strftime('%H:%M:%S')}  {what}")
+                    continue
+                if once:
+                    break
+                time.sleep(interval)
+        if not flag.exists():
+            return
+
+
+def cmd_run(a) -> None:
+    wf = make_workflow(a.fake, a.fake_agents)
+    run_loop(wf, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True))
+    waiting = [f"{r['id']} {dict(pending_approval='待审核', blocked='blocked').get(r['status'])}"
+               for r in wf.store.all() if r["status"] in ("pending_approval", "blocked")]
+    print(f"{time.strftime('%H:%M:%S')}  停止：" + ("等待人工：" + "，".join(waiting) if waiting else "队列已空"), flush=True)
+
+
+if __name__ == "__main__":
+    main()

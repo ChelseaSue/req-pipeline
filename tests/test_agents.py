@@ -1,0 +1,128 @@
+"""run_agent tests against tests/fake_cli.py (no real model calls)."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from orchestrator.agents import (INVALID_RESULT, PROCESS_ERROR, TIMEOUT, AgentSpec, _extract_json,
+                                 run_agent)
+
+FAKE = str(Path(__file__).with_name("fake_cli.py"))
+SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"],
+          "additionalProperties": False}
+
+
+def spec(cli):
+    return AgentSpec(cli=cli, command=[sys.executable, FAKE, cli])
+
+
+@pytest.fixture
+def env(monkeypatch):
+    def set_(**kw):
+        for k, v in kw.items():
+            monkeypatch.setenv(k, str(v))
+    for k in ("FAKE_MODE", "FAKE_DATA", "FAKE_SLEEP", "FAKE_STATE", "FAKE_CHILD_PID"):
+        monkeypatch.delenv(k, raising=False)
+    return set_
+
+
+def run(cli, tmp_path, **kw):
+    kw.setdefault("timeout_s", 30)
+    return run_agent("agentX", spec(cli), "测试提示词" * 2000, workdir=tmp_path, schema=SCHEMA,
+                     log_base=tmp_path / "runs" / "step", **kw)
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_ok(cli, tmp_path, env):
+    events = []
+    res = run(cli, tmp_path, on_event=lambda a, e: events.append(e))
+    assert res.ok and res.data == {"ok": True} and res.attempts == 1
+    assert res.session_id in ("fake-session", "fake-thread")
+    log = (tmp_path / "runs" / "step.jsonl").read_text(encoding="utf-8")
+    assert len(log.splitlines()) >= 3 and events
+    assert json.loads((tmp_path / "runs" / "step.result.json").read_text(encoding="utf-8")) == {"ok": True}
+    if cli == "claude":   # the whole 20000-char prompt went through stdin
+        assert "prompt_len=10000" in log
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_schema_violation_retried_then_fails(cli, tmp_path, env):
+    env(FAKE_MODE="badschema")
+    res = run(cli, tmp_path)
+    assert not res.ok and res.error_kind == INVALID_RESULT and res.attempts == 2
+    assert "schema violation" in res.error
+    assert (tmp_path / "runs" / "step.try2.jsonl").exists()
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_not_json(cli, tmp_path, env):
+    env(FAKE_MODE="notjson")
+    res = run(cli, tmp_path, retries=0)
+    assert not res.ok and res.error_kind == INVALID_RESULT and res.attempts == 1
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_crash(cli, tmp_path, env):
+    env(FAKE_MODE="crash")
+    res = run(cli, tmp_path)
+    assert not res.ok and res.error_kind == PROCESS_ERROR and res.attempts == 2
+
+
+def test_flaky_recovers_on_retry(tmp_path, env):
+    env(FAKE_MODE="flaky", FAKE_STATE=tmp_path / "state")
+    res = run("codex", tmp_path)
+    assert res.ok and res.attempts == 2
+
+
+def _alive(pid):
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+    return str(pid) in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="uses tasklist")
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_timeout_kills_tree_and_is_not_retried(cli, tmp_path, env):
+    pidfile = tmp_path / "child.pid"
+    env(FAKE_MODE="sleep", FAKE_SLEEP=60, FAKE_CHILD_PID=pidfile)
+    t0 = time.monotonic()
+    res = run(cli, tmp_path, timeout_s=3)
+    assert not res.ok and res.error_kind == TIMEOUT and res.attempts == 1
+    assert time.monotonic() - t0 < 20
+    child = int(pidfile.read_text())
+    time.sleep(0.5)
+    assert not _alive(child), "grandchild process survived the timeout"
+
+
+def test_extract_json_variants():
+    assert _extract_json('{"a": 1}') == {"a": 1}
+    assert _extract_json('结果如下：\n```json\n{"a": 2}\n```') == {"a": 2}
+    assert _extract_json('done. {"x": {"y": 3}}') == {"x": {"y": 3}}
+    with pytest.raises(ValueError):
+        _extract_json("no json here")
+
+
+def test_extra_env_reaches_agent(tmp_path, env):
+    sp = AgentSpec(cli="claude", command=[sys.executable, FAKE, "claude"], env={"HTTPS_PROXY": "http://127.0.0.1:9"})
+    res = run_agent("agentX", sp, "x", workdir=tmp_path, schema=SCHEMA, log_base=tmp_path / "runs" / "step", timeout_s=30)
+    assert res.ok
+    assert "proxy=http://127.0.0.1:9" in (tmp_path / "runs" / "step.jsonl").read_text(encoding="utf-8")
+
+
+def test_relative_log_base_works_when_cwd_differs(tmp_path, env, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    res = run_agent("agentX", spec("codex"), "x", workdir=work, schema=SCHEMA, log_base=Path("runs/rel"), timeout_s=30)
+    assert res.ok and (tmp_path / "runs" / "rel.result.json").exists()
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_usage_limit_is_not_retried(cli, tmp_path, env):
+    from orchestrator.agents import QUOTA
+    env(FAKE_MODE="quota")
+    res = run(cli, tmp_path)
+    assert not res.ok and res.error_kind == QUOTA and res.attempts == 1 and "usage limit" in res.error

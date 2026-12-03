@@ -1,0 +1,95 @@
+# Requirement fields of the input page and of uploaded requirement sheets (需求工作台).
+# Drafted from the company template screenshot; correct the options when the real template is at hand.
+# Override per installation: put a file with the same name in the working directory (~/.req-pipeline/req_fields.yaml).
+#
+# key        internal name (description / verification_criteria / source_req_id are mapped to the
+#            requirement's own fields; everything else is kept under `attributes`)
+# label      Chinese label shown on the page
+# headers    keywords used to recognise the column of an uploaded sheet (matched ignoring case, spaces, line breaks)
+# type       text | textarea | select
+# options    select values; `options_draft: true` = not yet checked against the template, unknown values only warn
+# required   empty value blocks submission
+# show_if    shown / required only when another field has one of the given values
+# hint       placeholder / format hint
+fields:
+  - key: source_req_id
+    label: 需求ID
+    headers: [Req ID, 需求ID]
+    type: text
+    hint: 产品英文名缩写-学科-平台/客户+项目名称-需求名-功能/非功能-5位数编号
+    pattern: '^\S+-\d{5}$'          # format check only warns
+  - key: type
+    label: 类型
+    headers: [Type, 类型]
+    type: select
+    options: [功能需求, 非功能需求]
+    required: true
+  - key: nfr_category
+    label: 非功能类别
+    headers: [Non-functional Category, 非功能类别]
+    type: select
+    options: [Quality of Service Requirement, Performance Requirement, Safety Requirement, Security Requirement,
+              Reliability Requirement, Maintainability Requirement, Usability Requirement, Interface Requirement]
+    options_draft: true
+    show_if: {type: [非功能需求]}
+  - key: function_module
+    label: 功能模块
+    headers: [Function Module, 功能模块]
+    type: text
+    hint: 如 app-common、diagnosis、cybersecurity
+    show_if: {type: [功能需求]}
+  - key: description
+    label: 描述
+    headers: [Description, 描述]
+    type: textarea
+    required: true
+  - key: status
+    label: 需求状态
+    headers: [Status, 需求状态]
+    type: select
+    options: [1.Draft, 2.Reviewed, 3.Approved, 4.Implemented, 5.Verified, 6.Rejected]
+    options_draft: true
+    default: 1.Draft
+  - key: asil
+    label: ASIL 等级
+    headers: [ASIL, 等级]
+    type: select
+    options: [QM, ASIL A, ASIL B, ASIL C, ASIL D]
+    default: QM
+  - key: cal
+    label: CAL 信息安全等级
+    headers: [CAL, 信息安全等级]
+    type: select
+    options: [不涉及, CAL1, CAL2, CAL3, CAL4]
+    options_draft: true
+  - key: priority
+    label: 需求优先级
+    headers: [Requirement Priority, 需求优先级]
+    type: select
+    options: [高High, 中Medium, 低Low]
+    default: 中Medium
+  - key: source
+    label: 需求来源
+    headers: [Source of requirement, 需求来源]
+    type: select
+    options: [1.客户需求 Customer Requirement, 2.法规标准 Regulation/Standard, 3.产品需求 Product Requirement,
+              4.系统需求 System Requirement, 5.内部需求 Internal Requirement]
+    options_draft: true
+  - key: verification_method
+    label: 验证方式
+    headers: [Verification Method, 验证方式]
+    type: select
+    options: [1.test, 2.analysis, 3.inspection, 4.demonstration, 5.review]
+    options_draft: true
+  - key: verification_criteria
+    label: 验证准则
+    headers: [Verification Criteria, 验证准则]
+    type: textarea
+    required: true
+    hint: 每行一条，提交后作为工作流的验证准则
+  - key: dev_classification
+    label: 开发实施分类
+    headers: [Development and Implementation Classification, 开发实施分类]
+    type: select
+    options: [reuse, new, modify]
+    options_draft: true

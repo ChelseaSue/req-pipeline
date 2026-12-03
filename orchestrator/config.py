@@ -1,0 +1,83 @@
+"""Where things live.
+
+CODE_ROOT  the program itself (this repo, or later the installed skill folder). Read-only at run time,
+           replaced on upgrade: prompts/, schemas/, config/projects.example.yaml.
+HOME       the user's working data, kept across upgrades:
+             projects.yaml       target projects, agents, timeouts
+             requirements/       REQ-xxx.json (only the orchestrator writes them)
+             runs/               logs per requirement, events.jsonl, the instance lock
+             private/proposals/  design proposals (paths never shown to the other agent before review)
+           Chosen by --home, else $REQ_PIPELINE_HOME, else ~/.req-pipeline.
+One HOME holds one serial queue across all its projects (requirement ids are global within it).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+CODE_ROOT = Path(__file__).resolve().parent.parent
+ROOT = CODE_ROOT                     # backwards-compatible name for the program folder
+EXAMPLE_CONFIG = CODE_ROOT / "config" / "projects.example.yaml"
+
+
+@dataclass(frozen=True)
+class Home:
+    root: Path
+
+    @property
+    def config(self) -> Path: return self.root / "projects.yaml"
+    @property
+    def requirements(self) -> Path: return self.root / "requirements"
+    @property
+    def runs(self) -> Path: return self.root / "runs"
+    @property
+    def events(self) -> Path: return self.runs / "events.jsonl"
+    @property
+    def lock(self) -> Path: return self.runs / "orchestrator.lock"
+    @property
+    def proposals(self) -> Path: return self.root / "private" / "proposals"
+    @property
+    def attachments(self) -> Path: return self.root / "attachments"             # attachments/<id>/<file>
+    @property
+    def ui_state(self) -> Path: return self.root / "ui_state.json"              # web page conveniences (last folder)
+    @property
+    def projects_dir(self) -> Path: return self.root / "projects"       # one <name>.yaml per project registered from the web page
+
+
+def home(override: str | Path | None = None) -> Home:
+    raw = override or os.environ.get("REQ_PIPELINE_HOME") or (Path.home() / ".req-pipeline")
+    return Home(Path(raw).expanduser().resolve())
+
+
+def init_home(h: Home) -> bool:
+    """Create the folder layout; copy the example config if there is none. Returns True if created."""
+    for d in (h.requirements, h.runs, h.proposals):
+        d.mkdir(parents=True, exist_ok=True)
+    if h.config.exists():
+        return False
+    shutil.copyfile(EXAMPLE_CONFIG, h.config)
+    return True
+
+
+def load_config(path: Path | None = None) -> dict[str, Any]:
+    """projects.yaml, plus every <home>/projects/<name>.yaml registered from the web page.
+
+    A project written by hand in projects.yaml wins over a registered file of the same name.
+    """
+    p = Path(path) if path else home().config
+    if not p.exists():
+        raise SystemExit(f"找不到配置 {p}；先运行 python -m orchestrator init，再按实际工程修改")
+    with open(p, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    projects = dict(cfg.get("projects") or {})
+    for extra in sorted((p.parent / "projects").glob("*.yaml")):
+        with open(extra, encoding="utf-8") as f:
+            entry = yaml.safe_load(f) or {}
+        projects.setdefault(extra.stem, entry)
+    cfg["projects"] = projects
+    return cfg

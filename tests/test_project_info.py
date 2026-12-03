@@ -1,0 +1,173 @@
+"""项目信息 page backend: find the repository under any folder, recognise documents in the development branch,
+add missing documents (committed to the development branch), register."""
+from pathlib import Path
+
+import pytest
+import yaml
+
+from orchestrator import folder_picker, gitops, projects
+from orchestrator.web import Backend
+from tests.test_gitops import TARGET, repo, sh, write  # noqa: F401  (fixture reuse)
+from tests.test_web_backend import detected, home  # noqa: F401
+
+
+def new_repo(path: Path, files: dict[str, str] | None = None, commit: bool = True) -> Path:
+    path.mkdir(parents=True)
+    sh(path, "init", "-q", "-b", "main")
+    sh(path, "config", "user.name", "t"); sh(path, "config", "user.email", "t@example.invalid")
+    for rel, text in (files or {"README.md": "x\n"}).items():
+        write(path / rel, text)
+    if commit:
+        sh(path, "add", "-A"); sh(path, "commit", "-q", "-m", "init")
+    return path
+
+
+# ------------------------------------------------------------------ finding the repository
+def test_folder_without_any_repository_is_rejected(tmp_path):
+    (tmp_path / "plain" / "a" / "b").mkdir(parents=True)
+    s = projects.scan(tmp_path / "plain")
+    assert "不是 git 仓库" in s["fatal"] and "重新选择" in s["fatal"] and "git init" in s["fatal"] and s["repos"] == []
+    assert projects.scan("")["fatal"] == "请先选择工程目录"
+    assert "目录不存在" in projects.scan(tmp_path / "nope")["fatal"]
+
+
+def test_repository_found_in_a_sub_folder(tmp_path):
+    r = new_repo(tmp_path / "ws" / "group" / "fw")
+    s = projects.scan(tmp_path / "ws")
+    assert s["fatal"] == "" and s["repos"] == [r.as_posix()] and "子目录里找到" in s["note"]
+
+
+def test_folder_inside_a_repository_uses_its_root(repo):
+    s = projects.scan(repo / "src" / "button")
+    assert s["repos"] == [Path(repo).as_posix()] and "仓库根目录" in s["note"]
+    assert projects.scan(repo)["note"] == ""
+
+
+def test_several_repositories_are_listed_for_the_user_to_choose(tmp_path):
+    a, b = new_repo(tmp_path / "ws" / "a"), new_repo(tmp_path / "ws" / "b")
+    new_repo(tmp_path / "ws" / "node_modules" / "x")                 # skipped
+    s = projects.scan(tmp_path / "ws")
+    assert s["repos"] == [a.as_posix(), b.as_posix()] and "2 个 git 仓库" in s["note"]
+
+
+def test_a_linked_worktree_maps_to_its_main_repository(repo, tmp_path):
+    sh(repo, "worktree", "add", "-q", str(tmp_path / "wt"), TARGET)
+    assert projects.scan(tmp_path / "wt")["repos"] == [Path(repo).as_posix()]
+
+
+def test_repository_without_a_commit_is_rejected(tmp_path, home):
+    r = new_repo(tmp_path / "empty", commit=False)
+    assert "还没有任何提交" in projects.inspect_repo(r, home)["fatal"]
+
+
+# ------------------------------------------------------------------ recognising contents
+def test_documents_are_looked_up_in_the_development_branch(tmp_path, home):
+    r = new_repo(tmp_path / "fw", {"Makefile": "all:\n", "src/button/b.c": "", "docs/SRS.md": "# SRS\n",
+                                   "docs/swdd/button/x.md": "", "docs/系统需求.docx": "", "unit_test/srs_test.md": ""})
+    sh(r, "branch", "develop/v1")
+    write(r / "docs" / "SAD.md", "# SAD (not committed)\n")                     # only in the working copy
+    info = projects.inspect_repo(r, home)
+    assert info["target_branch"] == "develop/v1" and info["fatal"] == ""
+    srs, sad = info["docs"]["srs"], info["docs"]["sad"]
+    assert srs["value"] == "docs/SRS.md" and srs["candidates"][0] == {"path": "docs/SRS.md", "in_branch": True}
+    assert all("unit_test" not in c["path"] and "swdd" not in c["path"] for c in srs["candidates"])
+    assert {"path": "docs/系统需求.docx", "in_branch": True} in srs["candidates"]          # Word: after Markdown
+    assert srs["candidates"][-1]["path"].endswith(".docx")
+    assert sad["value"] == "" and sad["candidates"] == [{"path": "docs/SAD.md", "in_branch": False}]
+    assert not any("SAD" in p for p in info["problems"])                          # documents are optional
+    assert info["swdd_dir"] == "docs/swdd" and info["module_roots"] == ["src"]
+    assert info["builds"][0]["label"] == "Makefile" and info["build"]["command"]
+    assert projects.doc_state(r, "develop/v1", "docs/SRS.md") == "branch"
+    assert projects.doc_state(r, "develop/v1", "docs/SAD.md") == "commit"
+    assert projects.doc_state(r, "develop/v1", "docs/none.md") == "missing"
+    assert projects.doc_state(r, "develop/v1", "docs/系统需求.docx") == "convert"
+    assert projects.doc_state(r, "develop/v1", "docs/x.pdf") == "bad_ext"
+    assert projects.doc_state(r, "develop/v1", "") == "none"
+
+
+def test_makefile_and_modules_come_from_the_development_branch(tmp_path, home):
+    """The working copy may be on another branch (demo-fw: main lacked ext_wdg that develop/v0.1 has)."""
+    r = new_repo(tmp_path / "fw", {"src/button/b.c": "", "src/main.c": "", "docs/SRS.md": "", "docs/SAD.md": ""})
+    sh(r, "checkout", "-q", "-b", "develop/v1")
+    write(r / "src" / "ext_wdg" / "w.c", ""); write(r / "Makefile", "all:\n")
+    sh(r, "add", "-A"); sh(r, "commit", "-q", "-m", "dev only"); sh(r, "checkout", "-q", "main")
+    info = projects.inspect_repo(r, home)
+    assert info["target_branch"] == "develop/v1" and info["builds"] and info["build"]["command"]
+    assert projects.modules_under(r, "develop/v1", ["src"]) == ["src/button", "src/ext_wdg"]
+    assert projects.modules_under(r, "main", ["src"]) == ["src/button"]
+
+
+def test_validate_requires_documents_in_the_development_branch(repo, home):
+    d = detected(repo, home)
+    write(repo / "docs" / "SAD2.md", "# new\n")                                 # untracked
+    d["docs"] = {**d["docs"], "sad": "docs/SAD2.md"}
+    assert any("开发分支 develop/v0.1 里没有" in p for p in projects.validate_project(d))
+    assert projects.validate_project(d, pending={"docs/SAD2.md"}) == []
+    d["docs"]["sad"] = "docs/SAD.docx"
+    assert any("Markdown" in p for p in projects.validate_project(d))
+
+
+def test_where_a_dropped_document_goes(repo, tmp_path):
+    assert projects.doc_target(repo, "SAD.md", str(repo / "design" / "SAD.md"), []) == "design/SAD.md"
+    assert projects.doc_target(repo, "SAD.md", str(tmp_path / "SAD.md"), ["spec/SRS.md"]) == "spec/SAD.md"
+    assert projects.doc_target(repo, "SAD.md", None, []) == "docs/SAD.md"
+
+
+# ------------------------------------------------------------------ committing documents
+def test_commit_files_without_touching_the_main_working_copy(repo):
+    head, status = sh(repo, "rev-parse", "HEAD"), sh(repo, "status", "--porcelain")
+    new = gitops.commit_files(repo, TARGET, {"docs/SAD.md": "# SAD\r\n中文\n".encode()}, "add sad")
+    assert gitops.exists_in(repo, TARGET, "docs/SAD.md") and sh(repo, "rev-parse", TARGET) == new
+    assert sh(repo, "rev-parse", "HEAD") == head and sh(repo, "status", "--porcelain") == status
+    assert gitops.commit_files(repo, TARGET, {"docs/SAD.md": "# SAD\r\n中文\n".encode()}, "again") == new   # no-op
+
+
+def test_commit_files_on_a_checked_out_branch_commits_only_those_files(repo):
+    write(repo / "src" / "main.c", "int main(void) { return 2; }\n")             # user's own uncommitted change
+    new = gitops.commit_files(repo, "main", {"docs/SRS.md": b"# SRS\n"}, "add srs")
+    assert sh(repo, "rev-parse", "HEAD") == new and gitops.exists_in(repo, "main", "docs/SRS.md")
+    assert sh(repo, "status", "--porcelain") == "M src/main.c"                    # left alone, not committed
+
+
+# ------------------------------------------------------------------ saving from the page
+def test_save_commits_new_documents_then_registers(repo, home):
+    b = Backend(home)
+    d = detected(repo, home)
+    d["docs"] = {**d["docs"], "sad": "docs/arch/SAD_v2.md"}
+    uploads = {"docs/arch/SAD_v2.md": b"# SAD v2\n"}
+    assert list(b.doc_files(d, uploads)[1]) == ["docs/arch/SAD_v2.md"]
+    name, problems, sha = b.save_project_info(d, uploads)
+    assert (name, problems) == ("demo", []) and sha
+    assert gitops.exists_in(repo, TARGET, "docs/arch/SAD_v2.md")
+    assert not (repo / "docs" / "arch").exists()                                 # main working copy untouched
+    assert b.cfg()["projects"]["demo"]["docs"]["sad"] == "docs/arch/SAD_v2.md"
+    assert b.project_rows()[0]["status"] == "✔ 可用"
+
+
+def test_save_refuses_name_clash_handwritten_and_double_registration(repo, home, tmp_path):
+    b = Backend(home)
+    b.register_project(detected(repo, home))
+    other = new_repo(tmp_path / "other", {"docs/SRS.md": "", "docs/SAD.md": "", "Makefile": "", "src/a/a.c": ""})
+    d2 = {**detected(other, home), "name": "demo"}
+    assert "已被另一个工程使用" in b.save_project_info(d2)[1][0]
+    assert "已经登记为工程 demo" in b.save_project_info({**detected(repo, home), "name": "demo2"})[1][0]
+    cfg = yaml.safe_load(home.config.read_text(encoding="utf-8"))
+    cfg["projects"] = {"hand": {"repo": other.as_posix()}}
+    home.config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert "写在 projects.yaml 里" in b.save_project_info({**detected(other, home), "name": "hand"})[1][0]
+    assert b.project_view(other.as_posix())["readonly"] is True
+
+
+def test_project_view_shows_registered_settings(repo, home):
+    b = Backend(home)
+    d = detected(repo, home)
+    d["build"] = {"command": "make -j4", "clean_command": "make clean", "timeout_s": 600}
+    b.register_project(d)
+    v = b.project_view(projects.scan(repo / "src")["repos"][0])
+    assert v["registered"] == "demo" and v["build"]["command"] == "make -j4" and v["docs"]["sad"]["value"] == "docs/SAD.md"
+
+
+def test_only_one_native_dialog_at_a_time():
+    with folder_picker._lock:
+        assert folder_picker.pick_folder() == folder_picker.BUSY
+        assert folder_picker.pick_file() == folder_picker.BUSY

@@ -1,0 +1,53 @@
+# Template. `req setup` (or `req init`) copies it to <working directory>/projects.yaml; edit that copy, not this file.
+#
+# Projects: the easiest way is the 研发工作台 → 项目信息 page (choose a folder; repository, documents and build are
+# recognised and saved to <working directory>/projects/<name>.yaml). Entries written here by hand work the same way
+# and win over a page-registered project of the same name. An empty `projects: {}` is fine to start with.
+projects: {}
+#  your-project:
+#    repo: D:/work/your-project               # main working copy (read for design / review; never modified)
+#    target_branch: develop                   # development branch that requirements and bug fixes merge into
+#    worktree_root: D:/work/wt/your-project   # per-item worktrees are created here
+#    build:                                   # optional: without a command the develop step recognises one
+#      command: mingw32-make                  #   (IAR / Keil / Makefile / CMake), or the build gate is skipped
+#      clean_command: mingw32-make clean      # runs first, so the gate never reuses the develop agent's trial build
+#      timeout_s: 300
+#    docs:                                    # optional; Markdown in the development branch (Word: use the page)
+#      srs: docs/SRS.md
+#      sad: docs/SAD.md
+#      swdd_dir: docs/swdd
+#    unit_test:
+#      root: unit_test                        # swuv works in <root>/<module>/
+#      deliverables: false                    # swuv step 7 (Excel deliverables)
+#    module_roots: [src]                      # each folder directly under a root is one module
+
+# Per-step timeouts (seconds).
+timeouts:
+  design_a: 1200
+  design_b: 1200
+  review_a: 900
+  review_b: 900
+  doc_update: 1800
+  develop: 2400
+  unit_verify: 3600
+
+# agent1 = Claude Code (design A, review B, documents, coding); agent2 = second opinion (design B, review A,
+# SWDD + unit verification). Without Codex, use Claude for both:  agent2: { cli: claude }
+agents:
+  agent1: { cli: claude }
+  agent2:
+    cli: codex
+    # model: <model name>                 # optional; passed with -m
+    # env:                                # Codex ignores the Windows system proxy; set it here when you need one
+    #   HTTPS_PROXY: http://127.0.0.1:7890
+    #   HTTP_PROXY: http://127.0.0.1:7890
+    #   NO_PROXY: localhost,127.0.0.1
+
+# Webhook when an item needs a human or finishes. Empty webhook = off.
+notify:
+  kind: wecom              # wecom | dingtalk | feishu | generic
+  webhook: ""              # e.g. https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...
+  events: [pending_approval, blocked, done]
+
+max_failures: 3            # build_check / unit_verify: the 4th failure goes to blocked
+agent_retry: 1             # retries after an agent call fails (crash / invalid result); not counted in max_failures

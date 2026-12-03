@@ -1,0 +1,65 @@
+"""Fake executor: drives the state machine without agents or git (tests and `--fake` CLI runs).
+
+A script maps a step to the outcomes it should return, in order, e.g.
+    FakeExecutor({"build_check": ["fail", "fail", "ok"]})
+Steps with no (remaining) script entry return "ok" with plausible default data.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from orchestrator.machine import Outcome
+
+DEFAULT_DATA: dict[str, dict[str, Any]] = {
+    "design_a": {"file": "private/proposals/A.md", "modules": ["button"], "summary": "方案 A（假）"},
+    "design_b": {"file": "private/proposals/B.md", "modules": ["button"], "summary": "方案 B（假）"},
+    "review_a": {"scores": {"A": 7, "B": 8}, "recommend": "B", "comments": "（假评审）"},
+    "review_b": {"scores": {"A": 6, "B": 8}, "recommend": "B", "comments": "（假评审）"},
+    "doc_update": {"updated_docs": ["docs/SRS.md", "docs/SAD.md"], "summary": "（假）"},
+    "develop": {"changed_files": ["src/button/button.c"], "summary": "（假）"},
+    "build_check": {"exit_code": 0},
+    "unit_verify": {"passed": True, "design_deviation": "", "cases": 5, "coverage": {"statement": 100, "branch": 100}},
+    "merging": {"merge_commit": "fake0000"},
+}
+
+
+class FakeExecutor:
+    def __init__(self, script: dict[str, list[Any]] | None = None, modules: list[str] | None = None):
+        self.script = {k: list(v) for k, v in (script or {}).items()}
+        self.modules = modules or ["button"]
+        self.calls: list[tuple[str, str]] = []        # (req id, step)
+        self.commits: list[tuple[str, str]] = []
+        self.approved: list[str] = []
+        self.abandoned: list[str] = []
+
+    def run_step(self, step: str, req: dict[str, Any]) -> Outcome:
+        self.calls.append((req["id"], step))
+        queue = self.script.get(step)
+        item = queue.pop(0) if queue else "ok"
+        if isinstance(item, Outcome):
+            return item
+        if isinstance(item, Exception):
+            raise item
+        if item == "ok":
+            return Outcome("ok", dict(DEFAULT_DATA.get(step, {})), run={"attempts": 1, "duration_s": 0.0})
+        return Outcome(item, message=f"fake {item} in {step}", run={"attempts": 1, "duration_s": 0.0})
+
+    def on_approved(self, req: dict[str, Any]) -> None:
+        self.approved.append(req["id"])
+        req["target_branch"] = req.get("target_branch") or "develop/v0.1"
+        from orchestrator.executor import branch_name
+        req["feature_branch"] = branch_name(req)
+        req["worktree"] = f"fake-wt/{req['id']}"
+
+    def on_abandoned(self, req: dict[str, Any]) -> list[str]:
+        self.abandoned.append(req["id"])
+        return []
+
+    def on_rewind(self, req: dict[str, Any], to: str) -> None:
+        self.commits = [c for c in self.commits if c[0] != req["id"]]
+
+    def after_step_ok(self, step: str, req: dict[str, Any]) -> None:
+        self.commits.append((req["id"], step))
+
+    def changed_modules(self, req: dict[str, Any]) -> list[str]:
+        return list(self.modules)

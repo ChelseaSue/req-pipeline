@@ -1,0 +1,127 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "srs": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "modified": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "deprecated": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "added",
+        "modified",
+        "deprecated",
+        "sections"
+      ],
+      "additionalProperties": false
+    },
+    "sad": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "modified": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "deprecated": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gates": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "added",
+        "modified",
+        "deprecated",
+        "sections",
+        "gates"
+      ],
+      "additionalProperties": false
+    },
+    "criteria_trace": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "criterion": {
+            "type": "string"
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "criterion",
+          "requirements"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "tbd": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "proposal_deviations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "summary",
+    "srs",
+    "sad",
+    "criteria_trace",
+    "tbd",
+    "proposal_deviations"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,93 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "description"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "must_fix": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "not_applicable",
+              "deferred"
+            ]
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "status",
+          "note"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "self_build": {
+      "type": "object",
+      "properties": {
+        "ran": {
+          "type": "boolean"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ran",
+        "passed",
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "deviations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "build_command": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "summary",
+    "changes",
+    "must_fix",
+    "self_build",
+    "build_command",
+    "deviations"
+  ],
+  "additionalProperties": false
+}

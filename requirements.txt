@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+jsonschema
+pyyaml
+pytest
+nicegui==4.1.0      # web page (workbench)
+openpyxl==3.1.5     # uploaded requirement sheets
+mammoth==1.9.0      # Word (.docx) SRS/SAD -> Markdown (built-in converter)
+markdownify==0.14.1 # HTML -> Markdown for the above
+# optional, better Word conversion when installed: pypandoc_binary==1.15 (bundles pandoc, ~38 MB)

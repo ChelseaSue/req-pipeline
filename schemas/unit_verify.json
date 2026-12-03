@@ -1,0 +1,111 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "module": {
+            "type": "string"
+          },
+          "swdd_path": {
+            "type": "string"
+          },
+          "swdd_changes": {
+            "type": "string"
+          },
+          "cases": {
+            "type": "integer"
+          },
+          "executed": {
+            "type": "integer"
+          },
+          "passed": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "statement": {
+            "type": "number"
+          },
+          "branch": {
+            "type": "number"
+          },
+          "misra_mandatory": {
+            "type": "integer"
+          },
+          "ccn_ok": {
+            "type": "boolean"
+          },
+          "coverage_gaps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaults_used": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "module",
+          "swdd_path",
+          "swdd_changes",
+          "cases",
+          "executed",
+          "passed",
+          "failed",
+          "statement",
+          "branch",
+          "misra_mandatory",
+          "ccn_ok",
+          "coverage_gaps",
+          "defects",
+          "defaults_used"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "design_deviation": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "defect_report": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "summary",
+    "modules",
+    "design_deviation",
+    "notes",
+    "passed",
+    "defect_report"
+  ],
+  "additionalProperties": false
+}

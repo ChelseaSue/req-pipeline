@@ -1,0 +1,395 @@
+"""Target projects: find the git repository under a chosen folder, recognise its documents and build setup,
+validate, and register (web page "项目信息").
+
+A registered project is one file <home>/projects/<name>.yaml with the same keys as an entry under
+`projects:` in projects.yaml; load_config merges both.
+
+Documents are looked up in the *development branch*, not in the working copy: every requirement is developed in a
+worktree checked out from that branch, so a document that exists only in the working copy (uncommitted, or on
+another branch) is invisible to the pipeline.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from orchestrator import gitops
+from orchestrator.config import Home
+
+MODULE_ROOT_CANDIDATES = ("src", "Source", "source", "code", "app", "Sources")
+PREFERRED_DOC_DIRS = ("docs/", "doc/", "文档/", "design/")
+# keywords in file names, most specific first (the first keyword that matches decides the ranking)
+DOC_KINDS: dict[str, dict[str, Any]] = {
+    "srs": {"label": "SRS 软件需求规范", "keywords": ("srs", "软件需求", "需求规范", "需求", "requirement")},
+    "sad": {"label": "SAD 软件架构设计", "keywords": ("sad", "软件架构", "架构", "architecture")},
+}
+SKIP_DIRS = {"node_modules", "venv", "build", "out", "dist", "__pycache__", "worktrees"}
+SCAN_DEPTH, SCAN_MAX_DIRS, SCAN_MAX_REPOS = 3, 4000, 20
+
+
+def safe_name(text: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", text).strip("-.")
+    return name or "project"
+
+
+def same_path(a: str | Path, b: str | Path) -> bool:
+    return os.path.normcase(str(Path(a).expanduser().resolve())) == os.path.normcase(str(Path(b).expanduser().resolve()))
+
+
+# ------------------------------------------------------------------ finding the repository
+
+def _main_repo(d: Path) -> Path | None:
+    """Repository root for a folder inside a git working copy; a linked worktree maps to its main repository."""
+    try:
+        top = Path(gitops.out(d, "rev-parse", "--show-toplevel"))
+        common = Path(gitops.out(d, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    except (gitops.GitError, OSError):
+        return None
+    return common.parent if common.name == ".git" else top
+
+
+def find_repos(path: str | Path) -> list[Path]:
+    """The repository containing `path`, or else the repositories in its sub-folders (a few levels deep)."""
+    root = Path(path)
+    enclosing = _main_repo(root)
+    if enclosing:
+        return [enclosing]
+    found: list[Path] = []
+    queue, seen = [(root, 0)], 0
+    while queue and seen < SCAN_MAX_DIRS and len(found) < SCAN_MAX_REPOS:
+        d, depth = queue.pop(0)
+        try:
+            children = sorted((c for c in d.iterdir() if c.is_dir()), key=lambda c: c.name.lower())
+        except OSError:
+            continue
+        for c in children:
+            seen += 1
+            if c.name.lower() in SKIP_DIRS or c.name.startswith((".", "_snapshot-", "$")):
+                continue
+            if (c / ".git").exists():
+                r = _main_repo(c)
+                if r and not any(same_path(r, f) for f in found):
+                    found.append(r)
+                continue                                   # do not look inside a repository (submodules etc.)
+            if depth + 1 < SCAN_DEPTH:
+                queue.append((c, depth + 1))
+    return found
+
+
+def scan(path: str | Path) -> dict[str, Any]:
+    """{"fatal": message or "", "note": message or "", "repos": [posix paths]} for a folder the user chose."""
+    raw = str(path).strip().strip('"')
+    folder = Path(raw).expanduser()
+    if not raw:
+        return {"fatal": "请先选择工程目录", "note": "", "repos": []}
+    if not folder.is_dir():
+        return {"fatal": f"目录不存在：{folder}", "note": "", "repos": []}
+    repos = find_repos(folder)
+    if not repos:
+        return {"fatal": f"所选目录不是 git 仓库，其下 {SCAN_DEPTH} 层子目录里也没有找到 git 仓库：{folder}。"
+                         "工作流要在 git 仓库里建分支和 worktree，请重新选择，"
+                         "或先在工程目录建好 git 仓库（git init 并至少提交一次）后再选择。",
+                "note": "", "repos": []}
+    note = ""
+    if len(repos) > 1:
+        note = f"所选目录下找到 {len(repos)} 个 git 仓库，请选择本工程使用哪一个"
+    elif not same_path(repos[0], folder):
+        inside = _main_repo(folder) is not None
+        note = (f"所选目录在 git 仓库 {repos[0]} 里面，已按仓库根目录识别" if inside
+                else f"所选目录不是 git 仓库，在其子目录里找到仓库 {repos[0]}")
+    return {"fatal": "", "note": note, "repos": [r.as_posix() for r in repos]}
+
+
+# ------------------------------------------------------------------ recognising the contents
+
+def _rank(path: str, keywords: tuple[str, ...]) -> tuple | None:
+    low = path.lower()
+    name = low.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    if "unit_test/" in low or "swdd" in low or "/node_modules/" in low:
+        return None
+    hit = next((i for i, k in enumerate(keywords) if k in name), None)
+    if hit is None:
+        return None
+    return (hit, not low.startswith(PREFERRED_DOC_DIRS), low.count("/"), low)
+
+
+def _matches(paths: list[str], keywords: tuple[str, ...], ext: str) -> list[str]:
+    ranked = [(r, p) for p in paths if p.lower().endswith(ext) and (r := _rank(p, keywords)) is not None]
+    return [p for _, p in sorted(ranked)]
+
+
+def _working_files(repo: Path) -> list[str]:
+    """Files present in the main working copy (tracked or untracked, not ignored)."""
+    text = gitops.git(repo, "-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others",
+                      "--exclude-standard", check=False).stdout
+    return [p for p in text.split("\0") if p]
+
+
+DOC_EXTS = (".md", ".docx")
+
+
+def doc_info(repo: str | Path, branch: str, current: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
+    """Per document kind: candidates (Markdown first, then Word) found in the development branch and in the
+    working copy, and the suggested value: the configured one in `current` ("" = deliberately none), else the best
+    Markdown candidate in the branch, else the best Word candidate (converted on save). Documents are optional."""
+    repo = Path(repo)
+    tracked = gitops.tracked_files(repo, branch) if branch and gitops.branch_exists(repo, branch) else []
+    in_branch = set(tracked)
+    working = [p for p in _working_files(repo) if p not in in_branch]
+    out: dict[str, dict[str, Any]] = {}
+    for kind, spec in DOC_KINDS.items():
+        kw = spec["keywords"]
+        cands = []
+        for ext in DOC_EXTS:
+            cands += [{"path": p, "in_branch": True} for p in _matches(tracked, kw, ext)]
+            cands += [{"path": p, "in_branch": False} for p in _matches(working, kw, ext)]
+        if current is not None and kind in current:
+            value = current[kind] or ""
+        else:
+            value = next((c["path"] for c in cands if c["in_branch"]), "")
+        if value and not any(c["path"] == value for c in cands):
+            cands.insert(0, {"path": value, "in_branch": value in in_branch})
+        out[kind] = {"label": spec["label"], "candidates": cands, "value": value}
+    return out
+
+
+def doc_state(repo: str | Path, branch: str, path: str, uploads: dict[str, bytes] | None = None) -> str:
+    """"none" (no document: develop from the requirement and the code), "branch" (Markdown already in the
+    development branch), "commit" (Markdown committed on save), "convert" (Word: converted to Markdown and
+    committed on save), "missing" (file not found), "bad_ext"."""
+    if not path:
+        return "none"
+    low = path.lower()
+    if not low.endswith(DOC_EXTS):
+        return "bad_ext"
+    found = path in (uploads or {}) or (Path(repo) / path).is_file() or (
+        bool(branch) and gitops.branch_exists(repo, branch) and gitops.exists_in(repo, branch, path))
+    if not found:
+        return "missing"
+    if low.endswith(".docx"):
+        return "convert"
+    if path in (uploads or {}):
+        return "commit"
+    if branch and gitops.branch_exists(repo, branch) and gitops.exists_in(repo, branch, path):
+        return "branch"
+    return "commit"
+
+
+def read_doc(repo: str | Path, branch: str, path: str, uploads: dict[str, bytes] | None = None) -> bytes:
+    """Content of a chosen document: dropped-in data, else the working-copy file, else the branch version."""
+    if path in (uploads or {}):
+        return uploads[path]
+    f = Path(repo) / path
+    if f.is_file():
+        return f.read_bytes()
+    return gitops.git_bytes(repo, "show", f"{branch}:{path}")
+
+
+# ------------------------------------------------------------------ build systems
+
+def _find_exe(name: str, patterns: list[str]) -> str:
+    import glob
+    import shutil
+    found = shutil.which(name)
+    if found:
+        return found
+    hits = sorted(h for pat in patterns for h in glob.glob(pat))
+    return hits[-1] if hits else ""
+
+
+def _quote(path: str) -> str:
+    return f'"{path}"' if " " in path else path
+
+
+def detect_builds(repo: str | Path, branch: str, tracked: list[str] | None = None) -> list[dict[str, str]]:
+    """Command-line builds recognisable from the project files in the development branch, best first.
+
+    Each: {"label", "command", "clean_command", "note"}. IAR / Keil commands rebuild everything, so they need no
+    clean command. An empty list is fine: the develop step then recognises the build itself (or the gate is skipped).
+    """
+    if tracked is None:
+        tracked = gitops.tracked_files(repo, branch) if branch and gitops.branch_exists(repo, branch) else []
+    out: list[dict[str, str]] = []
+    if any(m in tracked for m in ("Makefile", "makefile", "GNUmakefile")):
+        import shutil
+        make = "mingw32-make" if shutil.which("mingw32-make") or not shutil.which("make") else "make"
+        out.append({"label": "Makefile", "command": make, "clean_command": f"{make} clean", "note": ""})
+    pf = [os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")]
+    ewps = sorted(p for p in tracked if p.lower().endswith(".ewp"))
+    if ewps:
+        exe = _find_exe("IarBuild", [rf"{b}\IAR Systems\*\common\bin\IarBuild.exe" for b in pf])
+        for ewp in ewps:
+            text = gitops.git(repo, "show", f"{branch}:{ewp}", check=False).stdout
+            configs = re.findall(r"<configuration>\s*<name>([^<]+)</name>", text) or ["Debug"]
+            for cfg in configs:
+                out.append({"label": f"IAR {ewp} [{cfg}]",
+                            "command": f"{_quote(exe or 'IarBuild.exe')} {_quote(ewp)} -build {cfg} -log warnings",
+                            "clean_command": "",
+                            "note": "" if exe else "本机没找到 IarBuild.exe，请确认 IAR 已安装或把它加入 PATH"})
+    for proj in sorted(p for p in tracked if p.lower().endswith((".uvprojx", ".uvproj"))):
+        exe = _find_exe("UV4", [r"C:\Keil_v5\UV4\UV4.exe", r"C:\Keil\UV4\UV4.exe"])
+        out.append({"label": f"Keil {proj}", "command": f"{_quote(exe or 'UV4.exe')} -r {_quote(proj)} -j0 -o build_log.txt",
+                    "clean_command": "", "note": "" if exe else "本机没找到 UV4.exe，请确认 Keil 已安装或把它加入 PATH"})
+    if "CMakeLists.txt" in tracked:
+        out.append({"label": "CMake", "command": "cmake -S . -B build && cmake --build build",
+                    "clean_command": "cmake -E remove_directory build", "note": ""})
+    return out
+
+
+def effective_build(project: dict[str, Any], req: dict[str, Any] | None = None) -> tuple[str, str, str]:
+    """(command, clean_command, source) used by the build gate. source: "config" (项目信息 / projects.yaml),
+    "develop" (recognised by the develop step of this requirement), or "" (none: the gate is skipped)."""
+    b = project.get("build") or {}
+    if b.get("command"):
+        return b["command"], b.get("clean_command") or "", "config"
+    found = ((req or {}).get("outputs", {}).get("develop") or {}).get("build_command") or ""
+    return (found, "", "develop") if found else ("", "", "")
+
+
+def doc_target(repo: str | Path, filename: str, source_path: str | None, other_docs: list[str]) -> str:
+    """Repository-relative path for a document the user dropped in or picked: its own path when it already lies
+    inside the repository, else next to the other project documents (default docs/)."""
+    inside = relative_in(repo, source_path) if source_path else None
+    if inside:
+        return inside
+    dirs = [p.rsplit("/", 1)[0] for p in other_docs if p and "/" in p]
+    return f"{dirs[0] if dirs else 'docs'}/{Path(filename).name}"
+
+
+def relative_in(repo: str | Path, path: str | Path) -> str | None:
+    """`path` relative to the repository root (posix), or None when it lies outside the repository."""
+    try:
+        rel = Path(path).resolve().relative_to(Path(repo).resolve()).as_posix()
+    except ValueError:
+        return None
+    return None if rel.startswith(".git/") else rel
+
+
+def last_commit(repo: str | Path, branch: str) -> str:
+    return gitops.git(repo, "log", "-1", "--format=%h  %ad  %s", "--date=format:%Y-%m-%d %H:%M", branch,
+                      check=False).stdout.strip()
+
+
+def _swdd_dir(tracked: list[str]) -> str:
+    """Existing folder named swdd (any level) in the branch, else the default docs/swdd (created by unit_verify)."""
+    for p in sorted(tracked):
+        parts = p.split("/")
+        for i, s in enumerate(parts[:-1]):
+            if s.lower() == "swdd":
+                return "/".join(parts[: i + 1])
+    return "docs/swdd"
+
+
+def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dict[str, Any]:
+    """Everything the project page shows for one repository. "fatal" when it has no commit yet."""
+    repo = Path(repo)
+    info: dict[str, Any] = {"repo": repo.as_posix(), "name": safe_name(repo.name), "branches": [], "fatal": "", "problems": []}
+    branches = [b for b in gitops.out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines() if b]
+    if not branches:
+        info["fatal"] = f"git 仓库 {repo} 里还没有任何提交（没有分支）。请先至少提交一次，再重新选择。"
+        return info
+    current = gitops.out(repo, "branch", "--show-current")
+    dev = [b for b in branches if b.lower().startswith(("develop", "dev/", "dev-"))]
+    target = target if target in branches else (dev[0] if dev else (current or branches[0]))
+    remote = gitops.git(repo, "remote", "get-url", "origin", check=False).stdout.strip()
+    last = last_commit(repo, target)
+    tracked = gitops.tracked_files(repo, target)          # the development branch, not the working copy
+    builds = detect_builds(repo, target, tracked)
+    roots = [r for r in MODULE_ROOT_CANDIDATES if modules_in(tracked, [r])]
+    # Pre-fill only a build whose tool exists on this machine; the others are offered with their warning.
+    first = next((b for b in builds if not b["note"]), {"command": "", "clean_command": ""})
+    info.update({
+        "branches": branches, "target_branch": target, "current_branch": current, "remote": remote,
+        "last_commit": last, "dirty": len(gitops.dirty_files(repo)),
+        "builds": builds,
+        "build": {"command": first["command"], "clean_command": first["clean_command"], "timeout_s": 300},
+        "module_roots": roots[:1] or ["src"], "module_root_found": bool(roots),
+        "docs": doc_info(repo, target),
+        "swdd_dir": _swdd_dir(tracked),
+        "unit_test": {"root": "unit_test", "deliverables": False},
+        "worktree_root": (home.root / "worktrees" / safe_name(repo.name)).as_posix(),
+    })
+    if not roots:
+        info["problems"].append("没找到常见的源码目录，请手动填写模块根目录")
+    return info
+
+
+def modules_in(tracked: list[str], roots: list[str]) -> list[str]:
+    """Module folders (direct sub-folders of each module root) in a branch's file list."""
+    mods = set()
+    for r in roots:
+        prefix = r.strip("/") + "/"
+        for p in tracked:
+            rest = p[len(prefix):] if p.startswith(prefix) else ""
+            if "/" in rest and not rest.startswith("."):
+                mods.add(prefix + rest.split("/", 1)[0])
+    return sorted(mods)
+
+
+def modules_under(repo: str | Path, branch: str, roots: list[str]) -> list[str]:
+    if not branch or not gitops.branch_exists(repo, branch):
+        return []
+    return modules_in(gitops.tracked_files(repo, branch), roots)
+
+
+def detect_project(path: str | Path, home: Home) -> dict[str, Any]:
+    """Flat suggested settings (an entry for projects.yaml) for the first repository found under `path`."""
+    s = scan(path)
+    if s["fatal"]:
+        return {"fatal": s["fatal"], "problems": [s["fatal"]], "note": "", "branches": [], "repo": str(path)}
+    info = inspect_repo(s["repos"][0], home)
+    if info["fatal"]:
+        return {**info, "problems": [info["fatal"]], "note": s["note"]}
+    entry = {k: info[k] for k in ("name", "repo", "branches", "target_branch", "worktree_root", "build",
+                                  "module_roots", "unit_test")}
+    entry["docs"] = {"srs": info["docs"]["srs"]["value"], "sad": info["docs"]["sad"]["value"], "swdd_dir": info["swdd_dir"]}
+    return {**entry, "fatal": "", "note": s["note"], "problems": info["problems"]}
+
+
+# ------------------------------------------------------------------ validation and registration
+
+def validate_project(entry: dict[str, Any], pending: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Blocking problems for a configured project (checked before saving and before a requirement is submitted).
+
+    `pending`: document paths that are about to be committed to the development branch (counted as present).
+    """
+    problems = []
+    repo = Path(entry.get("repo", ""))
+    if not repo.is_dir():
+        return [f"工程目录不存在：{repo}"]
+    branch = entry.get("target_branch") or ""
+    branch_ok = bool(branch) and gitops.branch_exists(repo, branch)
+    if not branch:
+        problems.append("没有设置开发分支")
+    elif not branch_ok:
+        problems.append(f"开发分支 {branch} 不存在")
+    # The build command and the documents are optional (no command: develop recognises it or the gate is
+    # skipped; no SRS / SAD: develop from the requirement and the code, and do not update documents).
+    docs = entry.get("docs") or {}
+    for key, label in (("srs", "SRS"), ("sad", "SAD")):
+        path = docs.get(key) or ""
+        if not path:
+            continue
+        if not path.lower().endswith(".md"):
+            problems.append(f"{label} 在工作流里必须是 Markdown（.md）文件（Word 版在项目信息页保存时会转换）：{path}")
+        elif branch_ok and path not in pending and not gitops.exists_in(repo, branch, path):
+            problems.append(f"{label} 文件不存在（开发分支 {branch} 里没有）：{path}")
+    if not entry.get("module_roots"):
+        problems.append("没有设置模块根目录")
+    if not entry.get("worktree_root"):
+        problems.append("没有设置 worktree 根目录")
+    return problems
+
+
+def save_project(home: Home, name: str, entry: dict[str, Any]) -> Path:
+    keep = ("repo", "target_branch", "worktree_root", "build", "docs", "module_roots", "unit_test")
+    data = {k: entry[k] for k in keep if k in entry}
+    home.projects_dir.mkdir(parents=True, exist_ok=True)
+    path = home.projects_dir / f"{safe_name(name)}.yaml"
+    path.write_text("# Registered from the web page (研发工作台 · 项目信息). Same keys as an entry under projects: in projects.yaml.\n"
+                    + yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return path

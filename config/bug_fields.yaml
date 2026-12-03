@@ -1,0 +1,90 @@
+# Bug (问题) fields of the input page (研发工作台 · 录入 · 问题). Same format as req_fields.yaml.
+# A first proposal; adapt it to the company's defect template. Override per installation: put a file with the same
+# name in the working directory (~/.req-pipeline/bug_fields.yaml).
+#
+# description / verification_criteria / source_req_id map to the work item's own fields (as for requirements);
+# textarea fields are shown to the agents as their own sections (复现步骤, 期望结果, ...); `attachments` are files.
+fields:
+  - key: source_req_id
+    label: 问题ID
+    headers: [Bug ID, Issue ID, 问题ID, 缺陷ID]
+    type: text
+    hint: 缺陷管理系统里的编号（如 Jira / 禅道），没有可不填
+  - key: severity
+    label: 严重程度
+    headers: [Severity, 严重程度]
+    type: select
+    options: [致命 Blocker, 严重 Critical, 一般 Major, 轻微 Minor, 建议 Suggestion]
+    required: true
+    default: 一般 Major
+  - key: priority
+    label: 优先级
+    headers: [Priority, 优先级]
+    type: select
+    options: [高High, 中Medium, 低Low]
+    default: 中Medium
+  - key: found_phase
+    label: 发现阶段
+    headers: [Found Phase, 发现阶段]
+    type: select
+    options: [代码评审, 单元测试, 集成测试, 系统测试, 台架/HIL 测试, 整车测试, 客户反馈, 其他]
+    options_draft: true
+  - key: reproducibility
+    label: 复现概率
+    headers: [Reproducibility, 复现概率]
+    type: select
+    options: [必现, 偶现, 仅出现一次, 未能复现]
+  - key: found_version
+    label: 发现版本
+    headers: [Found Version, 发现版本, 软件版本]
+    type: text
+    hint: 出问题的软件版本号
+  - key: environment
+    label: 测试环境
+    headers: [Environment, 测试环境]
+    type: text
+    hint: 硬件版本、车型、测试工具等
+  - key: function_module
+    label: 影响模块
+    headers: [Module, 影响模块]
+    type: text
+    hint: 不确定可以不填，由分析步骤定位
+  - key: related_req
+    label: 关联需求ID
+    headers: [Related Requirement, 关联需求]
+    type: text
+  - key: asil
+    label: ASIL 等级
+    headers: [ASIL]
+    type: select
+    options: [QM, ASIL A, ASIL B, ASIL C, ASIL D]
+    default: QM
+  - key: description
+    label: 问题现象（实际结果）
+    headers: [Description, 问题现象, 实际结果]
+    type: textarea
+    required: true
+    hint: 实际看到了什么：现象、出现的时机、频率
+  - key: steps
+    label: 复现步骤
+    headers: [Steps, 复现步骤]
+    type: textarea
+    hint: 每行一步
+  - key: expected
+    label: 期望结果
+    headers: [Expected, 期望结果]
+    type: textarea
+    required: true
+  - key: verification_criteria
+    label: 修复验证准则
+    headers: [Verification Criteria, 验证准则]
+    type: textarea
+    hint: 每行一条；不填时按"复现步骤 + 期望结果"自动生成
+  - key: logs
+    label: 日志 / 补充信息
+    headers: [Logs, 日志]
+    type: textarea
+  - key: attachments
+    label: 附件
+    type: attachments
+    hint: 可上传或在页面上粘贴（Ctrl+V）多个图片、文件：截图、日志、波形、报文等

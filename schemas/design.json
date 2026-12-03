@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "proposal_md": {
+      "type": "string"
+    },
+    "doc_impact": {
+      "type": "object",
+      "properties": {
+        "srs": {
+          "type": "boolean"
+        },
+        "sad": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "srs",
+        "sad",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "summary",
+    "modules",
+    "files",
+    "doc_impact",
+    "proposal_md"
+  ],
+  "additionalProperties": false
+}
