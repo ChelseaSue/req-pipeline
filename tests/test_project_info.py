@@ -171,3 +171,23 @@ def test_only_one_native_dialog_at_a_time():
     with folder_picker._lock:
         assert folder_picker.pick_folder() == folder_picker.BUSY
         assert folder_picker.pick_file() == folder_picker.BUSY
+
+
+def test_entry_pages_preselect_the_last_project_and_flag_an_unsaved_one(repo, home, tmp_path):
+    """Feedback: a folder recognised on 项目信息 but never saved was expected on the entry page (lesson 28)."""
+    b = Backend(home, kick=lambda h: "kicked")
+    other = new_repo(tmp_path / "other", {"docs/SRS.md": "", "src/a/a.c": ""})
+    b.register_project({**detected(other, home), "name": "aaa"})
+    b.register_project(detected(repo, home))                    # "demo", saved last
+    assert b.default_project() == "demo"
+    fresh = new_repo(tmp_path / "fresh", {"src/x/x.c": ""})
+    view = b.project_view(fresh.as_posix())
+    b.remember_view(view)                                       # recognised, not saved
+    assert b.unsaved_repo() == fresh.as_posix() and b.default_project() == "demo"
+    b.remember_view(b.project_view(other.as_posix()))           # looking at a registered project selects it
+    assert b.default_project() == "aaa" and b.unsaved_repo() == ""
+    b.remember_view(view)
+    b.save_project_info({**detected(fresh, home), "name": "fresh"})
+    assert b.default_project() == "fresh" and b.unsaved_repo() == ""
+    b.submit({"description": "x", "type": "功能需求", "verification_criteria": "y"}, "demo")
+    assert b.default_project() == "demo"

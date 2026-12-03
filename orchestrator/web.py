@@ -63,6 +63,28 @@ class Backend:
             out[name] = f"{name}  （{entry.get('repo', '')}）" + ("  ⚠ " + problems[0] if problems else "")
         return out
 
+    # ---------------------------------------------------------- which project the pages pre-select
+    def remember_view(self, view: dict[str, Any]) -> None:
+        """Called when the 项目信息 page shows a repository: a registered one becomes the default project of the
+        entry pages; an unregistered one is remembered so the entry pages can say it still needs saving."""
+        if view.get("fatal"):
+            return
+        if view.get("registered"):
+            self.set_ui_state(last_project=view["registered"], unsaved_repo="")
+        else:
+            self.set_ui_state(unsaved_repo=view["repo"])
+
+    def default_project(self) -> str | None:
+        """The project the entry / upload pages pre-select: the last one used, else the first registered."""
+        names = list(self.cfg()["projects"])
+        last = self.ui_state().get("last_project")
+        return last if last in names else (names[0] if names else None)
+
+    def unsaved_repo(self) -> str:
+        """A repository recognised on the 项目信息 page but not saved as a project yet ("" when none)."""
+        repo = self.ui_state().get("unsaved_repo") or ""
+        return repo if repo and not self.project_by_repo(repo) and Path(repo).is_dir() else ""
+
     def existing_ids(self, kind: str = "requirement") -> set[str]:
         """External IDs already used by work items of this kind (requirement IDs and bug IDs are separate)."""
         return {r.get("source_req_id") for r in self.store().all() if r.get("source_req_id") and kind_of(r) == kind}
@@ -177,6 +199,7 @@ class Backend:
             if problems:
                 return None, problems, sha
         projects.save_project(self.home, name, entry)
+        self.set_ui_state(last_project=name, unsaved_repo="")
         return name, [], sha
 
     def register_project(self, entry: dict[str, Any]) -> tuple[str | None, list[str]]:
@@ -193,6 +216,7 @@ class Backend:
             return None, check
         req = self.store().create(project=project, attachments=attachments or [],
                                   **reqsheet.to_requirement(values, fields, title, kind))
+        self.set_ui_state(last_project=project)
         check.warnings.append(self._kick(self.home))
         return req["id"], check
 
@@ -227,6 +251,7 @@ class Backend:
             if req["source_req_id"]:
                 existing.add(req["source_req_id"])
         if created:
+            self.set_ui_state(last_project=project)
             errors.append(self._kick(self.home))
         return created, errors
 
@@ -273,11 +298,17 @@ def register_pages(backend: Backend) -> None:
         choices = backend.project_choices()
         with ui.row().classes("w-full items-end gap-2 no-wrap"):
             sel = ui.select(choices, label="工程（开发和验证都在该工程里进行）",
-                            value=next(iter(choices), None)).classes("grow min-w-0")
+                            value=backend.default_project()).classes("grow min-w-0")      # the last one used
             ui.button("项目信息", icon="folder_open",
                       on_click=lambda: ui.navigate.to(f"/project?name={sel.value}" if sel.value else "/project")
                       ).props("outline")
-        if not choices:
+        unsaved = backend.unsaved_repo()
+        if unsaved:            # recognised on the 项目信息 page, but "保存项目信息" was never clicked (step 8 feedback)
+            with ui.row().classes("w-full items-center gap-2 p-2 rounded bg-amber-50 text-amber-900"):
+                ui.icon("warning")
+                ui.label(f"项目信息页识别的 {unsaved} 还没有保存登记，所以这里选不到它。").classes("grow")
+                ui.button("去保存", on_click=lambda: ui.navigate.to("/project")).props("flat dense no-caps")
+        elif not choices:
             ui.label("还没有登记任何工程：请先到“项目信息”页选择工程目录。").classes("text-orange-700")
         return sel
 
@@ -367,6 +398,7 @@ def register_pages(backend: Backend) -> None:
         def open_repo(repo: str, target: str | None = None) -> None:
             st["uploads"] = {}
             st["view"] = backend.project_view(repo, target)
+            backend.remember_view(st["view"])
             render()
 
         def roots_list() -> list[str]:
@@ -384,6 +416,12 @@ def register_pages(backend: Backend) -> None:
                     ui.label(f"该仓库已登记为工程 {v['registered']}" +
                              ("。它写在 projects.yaml 里，页面只展示、不修改，请直接编辑该文件。" if v["readonly"]
                               else "，可以在下面修改后保存。")).classes("text-blue-800")
+                else:                       # recognising is not registering: say so where it cannot be missed
+                    with ui.row().classes("w-full items-center gap-3 p-3 rounded bg-amber-50 text-amber-900"):
+                        ui.icon("info").classes("text-xl")
+                        ui.label("这个工程还没有登记。检查下面识别出的信息（可以修改），然后点「保存项目信息」，"
+                                 "保存后才能在录入、上传页选择它。").classes("grow")
+                        ui.button("保存项目信息", icon="save", on_click=lambda: save()).props("color=positive")
                 with card("Git 仓库", "account_tree"):
                     ui.label(f"仓库：{v['repo']}")
                     ui.label("当前检出：" + (v["current_branch"] or "（游离 HEAD）")
@@ -587,6 +625,8 @@ def register_pages(backend: Backend) -> None:
             entry = backend.cfg()["projects"].get(name)
             if entry and entry.get("repo"):
                 show_registered(entry["repo"])
+        elif path.value:            # the remembered folder: show what it is (registered or not) right away
+            do_scan()
 
     def field_widgets(fields: list[dict[str, Any]]) -> dict[str, Any]:
         """Form widgets for text / textarea / select fields (attachments are handled by attachment_box)."""

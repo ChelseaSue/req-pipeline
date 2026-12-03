@@ -149,7 +149,7 @@ def test_submit_bug_with_attachments_and_remember_the_folder(repo, home):
     assert b.requirements()[0]["kind"] == "问题"
     big = [("big.bin", b"0" * (20 * 1024 * 1024 + 1))]
     assert any("超过" in e for e in b.submit(bug_values(), "demo", kind="bug", attachments=big)[1].errors)
-    assert b.ui_state() == {}
+    assert b.ui_state()["last_project"] == "demo"                              # remembered by register / submit
     b.set_ui_state(last_folder="D:/work")
     assert Backend(home).ui_state()["last_folder"] == "D:/work"
 
