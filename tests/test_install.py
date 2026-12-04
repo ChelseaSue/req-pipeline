@@ -30,7 +30,9 @@ def program(tmp_path):
 
 def test_package_contains_committed_files_version_and_workflow_docs(program, tmp_path):
     write(program / "draft.txt", "not committed")
+    write(program / "SKILL.md", "# skill (edited)\n")                           # " M SKILL.md", listed first
     path, notes = package.build(tmp_path / "release", repo=program, markers=[])
+    assert any("：SKILL.md、draft.txt" in n for n in notes), notes                # names intact (was "KILL.md")
     names = set(zipfile.ZipFile(path).namelist())
     assert {"req-pipeline/SKILL.md", "req-pipeline/req.py", "req-pipeline/install.cmd", "req-pipeline/VERSION",
             "req-pipeline/docs/安装与使用说明.md", "req-pipeline/docs/workflow/需求自动化工作流_v1.0.drawio"} <= names

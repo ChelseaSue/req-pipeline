@@ -19,6 +19,9 @@
     "proposal_md": {
       "type": "string"
     },
+    "branch_slug": {
+      "type": "string"
+    },
     "doc_impact": {
       "type": "object",
       "properties": {
@@ -45,7 +48,8 @@
     "modules",
     "files",
     "doc_impact",
-    "proposal_md"
+    "proposal_md",
+    "branch_slug"
   ],
   "additionalProperties": false
 }

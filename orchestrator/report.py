@@ -8,8 +8,8 @@ from orchestrator.store import KIND_LABEL, kind_of
 STATUS_TEXT = {
     "new": "排队中", "design_a": "设计方案 A", "design_b": "设计方案 B", "review_a": "评审（agent1）",
     "review_b": "评审（agent2）", "pending_approval": "待审核", "doc_update": "更新 SRS/SAD", "develop": "编码",
-    "build_check": "编译门禁", "unit_verify": "SWDD 与单元验证", "merging": "合并", "done": "已完成",
-    "rejected": "已拒绝", "blocked": "需要人工处理",
+    "build_setup": "编译适配", "build_check": "编译门禁", "unit_verify": "SWDD 与单元验证", "merging": "合并与推送", "done": "已完成",
+    "rejected": "已拒绝", "blocked": "需要人工处理", "paused": "已暂停", "cancelled": "已取消",
 }
 
 

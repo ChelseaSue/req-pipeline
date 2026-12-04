@@ -16,11 +16,11 @@ import shutil
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import gitops, projects
-from orchestrator.agents import TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
+from orchestrator import control, gitops, projects, scope
+from orchestrator.agents import STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.machine import AGENT_STEPS, Outcome
-from orchestrator.store import KIND_LABEL, kind_of
+from orchestrator.store import KIND_LABEL, kind_of, now_iso
 
 PROMPTS = CODE_ROOT / "prompts"
 SCHEMAS = CODE_ROOT / "schemas"
@@ -35,6 +35,8 @@ WRITE_DOCS = StepPolicy(allowed_tools=["Read", "Glob", "Grep", "Edit", "Write", 
 SCORE_DIMS = ["requirement_fit", "architecture", "change_scope", "risk", "testability"]
 DOC_NAMES = {"srs": "软件需求规范（SRS）", "sad": "软件架构设计（SAD）"}
 ATTACH_DIR = ".req-attachments"
+BUILD_WORK_DIR = ".req-build"          # 编译适配 writes its build script here (excluded from git)
+REFERENCE_MAX_CHARS = 40000
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
 BUG_NOTES = {
     "review": ("**这是问题修复**：`requirement_fit` 评根因是否找准（有没有代码依据）、修复是否彻底（同类代码路径是否一并处理），"
@@ -83,7 +85,7 @@ class AgentSteps:
         handler = {"design_a": self._design, "design_b": self._design,
                    "review_a": self._review, "review_b": self._review,
                    "doc_update": self._doc_update, "develop": self._develop,
-                   "unit_verify": self._unit_verify}.get(step)
+                   "build_setup": self._build_setup, "unit_verify": self._unit_verify}.get(step)
         if handler is None:
             return Outcome("agent_error", message=f"{step} 还没有接入真实 agent（第 4d 步）")
         return handler(step, req)
@@ -98,7 +100,7 @@ class AgentSteps:
         repo = Path(p["repo"])
         base = req["design"].get("base_commit")
         if not base:
-            base = gitops.rev(repo, p["target_branch"])
+            base = gitops.rev(repo, projects.item_branch(req, p))
             req["design"]["base_commit"] = base            # saved with the step result
         return gitops.ensure_snapshot(repo, base, Path(p["worktree_root"]))
 
@@ -117,7 +119,7 @@ class AgentSteps:
     def _context(self, req: dict[str, Any], workspace: str | None = None) -> str:
         p = self._project(req)
         if workspace is None:
-            workspace = (f"当前目录是目标工程 `{req['project']}` 在开发分支 `{p['target_branch']}` 上的只读快照"
+            workspace = (f"当前目录是目标工程 `{req['project']}` 在开发分支 `{projects.item_branch(req, p)}` 上的只读快照"
                          f"（提交 `{req['design']['base_commit'][:12]}`）。")
         kind = kind_of(req)
         docs = self._docs(req)
@@ -129,8 +131,8 @@ class AgentSteps:
         swdd = Path((p.get("docs") or {}).get("swdd_dir") or "docs/swdd").as_posix()
         docs_line = "；".join(parts) + f"；软件详细设计目录：`{swdd}`。"
         cmd, source = self._build_cmd(req)
-        build_line = (f"`{cmd}`" + ("（由本需求的开发步骤从工程文件识别）" if source == "develop" else "")) if cmd \
-            else "未配置（开发步骤会从工程文件识别；识别不出则跳过编译门禁）"
+        build_line = (f"`{cmd}`" + ("（由编译适配生成）" if source == "build_setup" else "")) if cmd \
+            else "还没有（开发完成后，由编译适配步骤确定）"
         criteria = "\n".join(f"{i}. {c}" for i, c in enumerate(req["acceptance_criteria"], 1)) or "（未提供）"
         fields = self._fields(req)
         description = req["description"] or "（无补充描述）"
@@ -138,6 +140,10 @@ class AgentSteps:
             description = f"### {fields.get('description', {}).get('label', '问题现象')}\n\n{description}"
         sections = "".join(f"### {fields[k]['label']}\n\n{v}\n\n" for k, v in (req.get("attributes") or {}).items()
                            if fields.get(k, {}).get("type") == "textarea")
+        notes = req.get("human_notes") or []
+        if notes:
+            sections += ("### 人工补充说明（流程中恢复 / 继续时填写，代表需求方的决定，按它执行）\n\n"
+                         + "\n".join(f"- {n['note']}（{n['when']}时）" for n in notes) + "\n\n")
         return render(prompt_file("_context.md"),
                       kind_label=KIND_LABEL[kind], id=req["id"], title=req["title"], source=self._source(req),
                       description=description, sections=sections, attachments=self._attachment_lines(req),
@@ -191,9 +197,10 @@ class AgentSteps:
         self._place_attachments(req, workdir)
         log_base = self.home.runs / req["id"] / (log_name or f"{step}.r{req['design']['round']}")
         res = self.runner(agent, spec_from_config(self.cfg, agent), prompt, workdir=workdir,
-                          timeout_s=self.cfg.get("timeouts", {}).get(step, 1200), schema=schema,
-                          log_base=log_base, policy=policy, rules=rules,
-                          retries=self.cfg.get("agent_retry", 1), on_event=self.on_event)
+                          timeout_s=self.cfg.get("timeouts", {}).get(step, 2400 if step == "build_setup" else 1200),
+                          schema=schema, log_base=log_base, policy=policy, rules=rules,
+                          retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
+                          stop_requested=lambda: control.pending(self.home.runs, req["id"]) is not None)
         run = {"agent": agent, "attempts": res.attempts, "duration_s": res.duration_s, "logs": res.logs,
                "session_id": res.session_id, "usage": res.usage, "cost_usd": res.cost_usd}
         warnings = self._isolation_check(res.logs)
@@ -216,6 +223,8 @@ class AgentSteps:
 
     @staticmethod
     def _failed(res: AgentResult, run: dict[str, Any]) -> Outcome:
+        if res.error_kind == STOPPED:
+            return Outcome("stopped", message="已按人工请求停止", run=run)
         kind = "timeout" if res.error_kind == TIMEOUT else "agent_error"
         return Outcome(kind, message=f"{res.error_kind}: {res.error}", run=run)
 
@@ -247,7 +256,7 @@ class AgentSteps:
         path.write_text(d["proposal_md"].rstrip() + "\n\n---\n\n> 文档影响：" + doc_impact_text(impact) + "\n",
                         encoding="utf-8")
         data = {"file": path.as_posix(), "summary": d["summary"], "modules": d["modules"], "files": d["files"],
-                "doc_impact": impact, "base_commit": req["design"]["base_commit"], "chars": len(d["proposal_md"])}
+                "branch_slug": d.get("branch_slug", ""), "doc_impact": impact, "base_commit": req["design"]["base_commit"], "chars": len(d["proposal_md"])}
         return Outcome("ok", data, f"方案 {side} 完成：{d['summary'][:80]}", run)
 
     # ---------------------------------------------------------- 4a: review
@@ -385,10 +394,10 @@ class AgentSteps:
         conflicts: list[str] = []
         if fb["from"] == "build_check":
             reason = "编译门禁失败"
-            detail = f"编译命令 `{build}` 退出码 {data.get('exit_code')}，输出末尾：\n\n```text\n{data.get('tail', '')}\n```"
-            if source == "develop":
-                detail += ("\n\n这条编译命令是上一轮开发从工程文件识别的。如果失败原因是命令本身不对"
-                           "（工具路径、工程文件、配置名），请在结果的 `build_command` 里给出修正后的命令。")
+            detail = (f"编译命令 `{build}` 退出码 {data.get('exit_code')}，输出末尾：\n\n```text\n{data.get('tail', '')}\n```\n\n"
+                      "先判断失败原因：是代码问题（编译错误、链接错误、新增警告）就修改代码；如果不是代码问题，而是编译环境问题"
+                      "（找不到编译工具、文件或路径，编译脚本自身出错，缺少仓库外的依赖等），**不要修改代码**，"
+                      "在结果的 `build_env_problem` 里填 `is_env_problem: true` 并写明依据，编排程序会转去做编译适配。")
         elif fb["from"] == "merging":
             conflicts = gitops.merge_in(wt, req["target_branch"])
             if data.get("rebuild_failed"):
@@ -416,8 +425,8 @@ class AgentSteps:
         p = self._project(req)
         docs = p.get("docs") or {}
         have = self._docs(req)
-        configured = (p.get("build") or {}).get("command") or ""
         build, source = self._build_cmd(req)
+        configured = build                      # configured, or adapted by 编译适配: the agent may run it
         wt = Path(req["worktree"])
         try:
             sel, proposal, must_fix = self._approved(req)
@@ -447,23 +456,16 @@ class AgentSteps:
             read_first = "相关源码"
         if configured:
             self_build = f"改完后运行 `{build}` 编译自检，有错误或新增警告就修正，直到编译通过。"
-            build_field = f"原样填写工程配置的编译命令 `{configured}`。"
             build_rule = f"可以运行编译命令 `{build}` 自检；不要运行其他命令。"
         else:
-            self_build = ("工程没有配置编译命令：不要运行任何命令，`self_build.ran` 填 false。请从工程文件（如 IAR 的 `.ewp`、"
-                          "Keil 的 `.uvprojx`、`Makefile`、`CMakeLists.txt`）识别出能在命令行**全量重新编译**本工程的命令，"
-                          "写进 `build_command`，编排程序会在编译门禁里执行它"
-                          + (f"（上一轮识别的是 `{build}`，没问题就原样填写）" if build else "") + "。")
-            build_field = ("识别出的命令行全量编译命令（例如 `\"C:\\Program Files\\IAR Systems\\Embedded Workbench 9.1\\common"
-                           "\\bin\\IarBuild.exe\" app.ewp -build Debug -log warnings`），在工程根目录执行；识别不出就填空字符串，"
-                           "编译门禁会被跳过。")
-            build_rule = "工程没有配置编译命令：不要运行任何命令，只从工程文件识别编译命令并写进结果。"
+            self_build = ("工程还没有编译命令（开发完成后由编译适配步骤确定）：不要运行任何命令，`self_build.ran` 填 false。")
+            build_rule = "工程还没有编译命令：不要运行任何命令。"
         workspace = (f"当前目录是本需求的 worktree（分支 `{req['feature_branch']}`，从开发分支 `{req['target_branch']}` 拉出），"
                      + (f"{updated_names} 已更新并提交，" if updated else "") + "直接在这里修改代码。")
         prompt = render(prompt_file("develop.md"), context=self._context(req, workspace), selected=sel,
                         review_comment=req["review_comment"] or "（无）", must_fix=must_fix, proposal=proposal,
                         feedback=feedback, doc_basis=doc_basis, sad_rule=sad_rule, read_first=read_first,
-                        self_build=self_build, build_field=build_field,
+                        self_build=self_build,
                         kind_note=BUG_NOTES["develop"] if kind_of(req) == "bug" else "")
         doc_dirs = sorted({Path(v).parent.as_posix() for v in have.values()}
                           | ({Path(docs["swdd_dir"]).as_posix()} if docs.get("swdd_dir") else set()))
@@ -502,14 +504,115 @@ class AgentSteps:
             warnings.append("没有任何代码改动")
         if d["self_build"]["ran"] and not d["self_build"]["passed"]:
             warnings.append("agent 自检编译未通过")
-        if configured:
-            d["build_command"] = configured                # the configured command always wins
-        else:
-            d["build_command"] = (d.get("build_command") or "").strip()
-            warnings.append(f"工程没有配置编译命令，开发步骤识别为 `{d['build_command']}`，编译门禁用它"
-                            if d["build_command"] else "工程没有配置编译命令，开发步骤也没识别出来，将跳过编译门禁")
+        env = d.get("build_env_problem") or {}
+        if env.get("is_env_problem"):
+            warnings.append(f"开发步骤判断上次编译失败是编译环境问题：{env.get('reason', '')}")
+        elif not configured:
+            warnings.append("工程还没有编译命令，接下来先做编译适配")
         d["warnings"] = warnings
         msg = d["summary"] + ("；" + "；".join(warnings) if warnings else "")
+        return Outcome("ok", d, msg, run)
+
+    # ---------------------------------------------------------- 编译适配 (build_setup)
+    def _reference(self, b: dict[str, Any]) -> tuple[str, list[str]]:
+        """(prompt section, folders the agent may read) for the build reference a person gave on the 项目信息 page:
+        a build script / program (file) or a folder, plus free-text notes. Notes from resuming come via _context."""
+        parts, dirs = [], []
+        ref = (b.get("reference") or "").strip().strip('"')
+        if ref:
+            path = Path(ref)
+            if path.is_file():
+                dirs.append(str(path.parent))
+                text = gitops.decode_output(path.read_bytes())
+                cut = "\n…（后面省略，可以直接读取原文件）" if len(text) > REFERENCE_MAX_CHARS else ""
+                parts.append(f"参考编译脚本 / 程序：`{path}`（可以读取它所在的目录）\n\n```text\n"
+                             f"{text[:REFERENCE_MAX_CHARS]}{cut}\n```")
+            elif path.is_dir():
+                dirs.append(str(path))
+                names = sorted(x.name + ("/" if x.is_dir() else "") for x in path.iterdir())[:200]
+                parts.append(f"参考编译目录：`{path}`（可以读取），内容：" + "、".join(f"`{n}`" for n in names))
+            else:
+                parts.append(f"填写的参考编译脚本 `{ref}` 不存在：请按工程文件自行判断，并在 `needs_human` 里提醒路径不对。")
+        if (b.get("notes") or "").strip():
+            parts.append("编译说明：\n\n" + b["notes"].strip())
+        if not parts:
+            parts.append("没有提供：请从工程文件（如 Makefile、IDE 工程文件、仓库里的编译脚本）判断编译方式。")
+        return "\n\n".join(parts), dirs
+
+    def _situation(self, req: dict[str, Any], command: str) -> str:
+        """Why 编译适配 runs: no command yet, or the last build failure (its output, never the log's home path)."""
+        last = next((r for r in reversed(req["runs"]) if r["step"] == "build_check"), None)
+        env = ((req["outputs"].get("develop") or {}).get("build_env_problem") or {})
+        if last and last["outcome"] != "ok" and command:
+            tail = ""
+            for log in last.get("logs") or []:
+                if Path(log).is_file():
+                    tail = "\n".join(gitops.decode_output(Path(log).read_bytes()).splitlines()[-60:])
+            text = f"编译门禁用现有的编译命令 `{command}` 失败了，输出末尾：\n\n```text\n{tail}\n```"
+            if env.get("is_env_problem"):
+                text += f"\n\n开发步骤看过这段输出，判断不是代码问题：{env.get('reason', '')}"
+            return text + "\n\n请找出原因，写出能编译通过的编译脚本（可以在现有命令的基础上改）。"
+        return "工程还没有编译命令：请弄清楚它怎么编译，写出编译脚本。"
+
+    def _build_setup(self, step: str, req: dict[str, Any]) -> Outcome:
+        p = self._project(req)
+        repo, wt = Path(p["repo"]), Path(req["worktree"])
+        gitops.ensure_excludes(repo, [f"{BUILD_WORK_DIR}/"])
+        work, shared = wt / BUILD_WORK_DIR, projects.adapted_build_dir(p)
+        if work.exists():
+            shutil.rmtree(work)
+        if (shared / "build.cmd").is_file():                # improve the current script instead of starting over
+            shutil.copytree(shared, work)
+            existing = "（已有上次适配生成的版本，已放在 `.req-build/`：在它的基础上修改）"
+        else:
+            work.mkdir(parents=True)
+            existing = ""
+        b = p.get("build") or {}
+        command, _ = self._build_cmd(req)
+        reference, dirs = self._reference(b)
+        workspace = f"当前目录是本条目的 worktree（分支 `{req['feature_branch']}`），里面是已经改好的代码。"
+        prompt = render(prompt_file("build_setup.md"), context=self._context(req, workspace),
+                        situation=self._situation(req, command), reference=reference, existing=existing,
+                        worktree=wt, repo=repo, worktree_root=Path(p["worktree_root"]))
+        run_script = [f"{t}({c}{a})" for t in ("Bash", "PowerShell")
+                      for c in (".req-build/build.cmd", "./.req-build/build.cmd", ".req-build\\build.cmd",
+                                ".\\.req-build\\build.cmd", "cmd /c .req-build\\build.cmd", "cmd //c .req-build\\build.cmd")
+                      for a in ("", " *")]
+        policy = StepPolicy(allowed_tools=["Read", "Glob", "Grep", "Edit", "Write", *run_script],
+                            disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"], codex_sandbox="workspace-write",
+                            add_dirs=sorted({str(repo.parent), *dirs}))
+        n = sum(1 for r in req["runs"] if r["step"] == step) + 1
+        res, run = self._call(step, req, prompt, prompt_file("rules_build.md"), schema_file("build_setup.json"), wt,
+                              policy, log_name=f"{step}.{n}")
+
+        # It may only write under .req-build/: anything else it changed in the repository is undone.
+        gitops.restore_ignored_tracked(wt)
+        touched = [c for c in gitops.dirty_files(wt) if not c.startswith(f"{BUILD_WORK_DIR}/")]
+        if touched:
+            gitops.discard(wt, touched)
+            run["repo_changes_discarded"] = touched
+        if not res.ok:
+            return self._failed(res, run)
+        d = dict(res.data or {})
+        warn = f"；已撤销它对仓库文件的改动：{', '.join(touched)}" if touched else ""
+        script = work / "build.cmd"
+        t = d.get("self_test") or {}
+        if not script.is_file() or d.get("needs_human") or (t.get("ran") and not t.get("passed")):
+            why = d.get("needs_human") or (t.get("note") if t.get("ran") else "") or "没有生成 .req-build/build.cmd"
+            return Outcome("fail", d, f"{d.get('summary', '')}：{why}{warn}", run)
+
+        if shared.exists():
+            shutil.rmtree(shared)
+        shutil.copytree(work, shared)
+        cmd = f'"{shared / "build.cmd"}"'
+        adapted = {"by": req["id"], "at": now_iso(), "reference": b.get("reference", ""), "summary": d.get("summary", ""),
+                   "how": d.get("how", "")}
+        saved = projects.save_build(self.home, req["project"], {"command": cmd, "clean_command": "", "adapted": adapted})
+        if saved:                                  # the executor shares this configuration: use it from now on
+            p["build"] = {**b, "command": cmd, "clean_command": "", "adapted": adapted}
+        d.update(command=cmd, saved_to_project=saved)
+        msg = d.get("summary", "") + ("；已保存为工程的编译命令，后续条目直接使用" if saved else
+                                      f"；工程写在 projects.yaml 里，只有本条目使用它，长期使用请把编译命令改为 {cmd}") + warn
         return Outcome("ok", d, msg, run)
 
     # ---------------------------------------------------------- 4d: unit_verify
@@ -519,36 +622,97 @@ class AgentSteps:
                 return f"{Path(root).as_posix()}/{module}"
         return None
 
-    def _check_module(self, wt: Path, ut_root: str, m: dict[str, Any]) -> list[str]:
-        """Verify one module from swuv's own result files instead of trusting the agent's summary."""
-        d = wt / ut_root / m["module"]
-        problems = []
+    def _check_module(self, wt: Path, ut_root: str, m: dict[str, Any],
+                      changed: dict[str, set[int]], diff: str) -> tuple[list[str], list[str]]:
+        """Verify one module from swuv's own result files instead of trusting the agent's summary.
+
+        Judged on the lines this item changed (`changed`, from git), not on the whole module: the module's
+        untouched code is its baseline, reported in the second list but never a failure (lesson 37)."""
+        name = m["module"]
+        d = wt / ut_root / name
+        problems: list[str] = []
+        baseline: list[str] = []
         try:
             cov = json.loads((d / "coverage.json").read_text(encoding="utf-8"))
             static = json.loads((d / "static.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
-            raise FileNotFoundError(f"{m['module']}：缺少或无法读取 static.json / coverage.json（{e}）")
+            raise FileNotFoundError(f"{name}：缺少或无法读取 static.json / coverage.json（{e}）")
         try:
             targets = json.loads((d / "ut_spec.json").read_text(encoding="utf-8")).get("coverage_targets", {})
         except (OSError, ValueError):
             targets = {}
         executed, failed = cov.get("executed") or 0, cov.get("failed") or 0
         if executed == 0:
-            problems.append(f"{m['module']}：没有执行任何测试")
+            problems.append(f"{name}：没有执行任何测试")
         if failed:
-            problems.append(f"{m['module']}：{failed} 个测试失败")
-        for kind in ("statement", "branch"):
-            target, got = targets.get(kind, 1.0), cov.get(kind)
-            if target is not None and got is not None and got + 1e-9 < target:
-                if kind == "branch" and m.get("coverage_gaps"):
-                    continue                    # gcov is condition-level; explained short-circuit gaps are accepted
-                problems.append(f"{m['module']}：{kind} 覆盖率 {got:.1%} 低于目标 {target:.0%}")
-        if static.get("misra_ok") is False:
-            problems.append(f"{m['module']}：MISRA mandatory 违规（{static.get('misra_summary', '')}）")
-        if static.get("cyclomatic_ok") is False:
-            problems.append(f"{m['module']}：圈复杂度超限（最大 {static.get('cyclomatic_max_found')}，"
-                            f"限值 {static.get('cyclomatic_limit')}）")
-        return problems
+            problems.append(f"{name}：{failed} 个测试失败")
+        explained = "\n".join(m.get("coverage_gaps") or [])
+        whole = f"整个模块覆盖率：语句 {(cov.get('statement') or 0):.1%}、分支 {(cov.get('branch') or 0):.1%}"
+
+        if "coverage_files" in cov:
+            sc = scope.coverage(cov, changed, wt)
+            st, bt = targets.get("statement", 1.0), targets.get("branch", 1.0)
+            if sc["uncovered"] and st is not None and (
+                    not sc["line_detail"] or sc["lines_covered"] + 1e-9 < st * sc["lines_total"]):
+                where = "；".join(f"{f} 第 {scope.ranges_text(n)} 行" for f, n in sc["uncovered"].items())
+                got = f"{sc['lines_covered']}/{sc['lines_total']} 行，" if sc["line_detail"] else ""
+                problems.append(f"{name}：本次改动的代码有 {sum(map(len, sc['uncovered'].values()))} 行没有被测试执行"
+                                f"（{got}目标 {st:.0%}）：{where}")
+            if (bt is not None and sc["branches_total"] and sc["branches_covered"] + 1e-9 < bt * sc["branches_total"]
+                    and not explained):            # gcov is condition-level; explained short-circuit gaps are accepted
+                where = "；".join(f"{f} 第 {scope.ranges_text(n)} 行" for f, n in sc["partial_branches"].items())
+                problems.append(f"{name}：本次改动的代码分支覆盖 {sc['branches_covered']}/{sc['branches_total']}"
+                                f"（目标 {bt:.0%}），未覆盖的分支在：{where}；不可达的要在 coverage_gaps 里逐条说明")
+            for f in sc["no_data"]:
+                if Path(f).name.lower() in explained.lower():
+                    baseline.append(f"{name}：改动的 {f} 没有覆盖率数据，agent 已说明原因")
+                else:
+                    problems.append(f"{name}：改动的源文件 {f} 没有覆盖率数据（没有纳入单元测试构建），"
+                                    "要纳入测试，或在 coverage_gaps 里说明为什么无法纳入")
+            m["changed_scope"] = {k: v for k, v in sc.items() if k not in ("line_detail", "branch_detail")}
+            if sc["line_detail"] and sc["branch_detail"]:
+                mine = (f"语句 {sc['lines_covered']}/{sc['lines_total']} 行，"
+                        f"分支 {sc['branches_covered']}/{sc['branches_total']}")
+            else:
+                mine = (f"有 {sum(map(len, sc['uncovered'].values()))} 行没有执行"
+                        "（coverage.json 没有逐行的已覆盖 / 分支数据，请更新 swuv）")
+            baseline.append(f"{name}：{whole}，只作参考；判定按本次改动的代码：{mine}")
+        else:                                       # no per-file data: only the module totals can be judged
+            for kind in ("statement", "branch"):
+                target, got = targets.get(kind, 1.0), cov.get(kind)
+                if target is not None and got is not None and got + 1e-9 < target:
+                    if kind == "branch" and explained:
+                        continue
+                    problems.append(f"{name}：{kind} 覆盖率 {got:.1%} 低于目标 {target:.0%}"
+                                    "（coverage.json 没有逐文件数据，只能按整个模块判定）")
+
+        ms = scope.misra(static, changed, wt)
+        if ms is None:
+            if static.get("misra_ok") is False:
+                problems.append(f"{name}：MISRA mandatory 违规（{static.get('misra_summary', '')}）")
+        else:
+            mine, old = ms
+            if mine:
+                problems.append(f"{name}：本次改动的代码有 MISRA mandatory 违规：{'；'.join(mine)}")
+            if old:
+                baseline.append(f"{name}：模块原有 {old} 条 MISRA mandatory 违规，不在本次改动的代码里，不计入判定")
+        cc = scope.ccn(static, diff)
+        if cc is None:
+            if static.get("cyclomatic_ok") is False:
+                problems.append(f"{name}：圈复杂度超限（最大 {static.get('cyclomatic_max_found')}，"
+                                f"限值 {static.get('cyclomatic_limit')}）")
+        else:
+            mine, old = cc
+            if mine:
+                problems.append(f"{name}：本次改动的函数圈复杂度超限（限值 {static.get('cyclomatic_limit')}）：{'、'.join(mine)}")
+            if old:
+                baseline.append(f"{name}：本次没有改动、原本就超过圈复杂度限值的函数：{'、'.join(old)}")
+        return problems, baseline
+
+    @staticmethod
+    def _baseline_note(d: dict[str, Any]) -> str:
+        return ("\n判定按本次改动的代码；以下是模块原有的情况，只作参考：\n" + "\n".join(f"- {x}" for x in d["baseline"])
+                if d.get("baseline") else "")
 
     def _unit_verify(self, step: str, req: dict[str, Any]) -> Outcome:
         p = self._project(req)
@@ -577,7 +741,12 @@ class AgentSteps:
         sad = self._docs(req).get("sad")
         workspace = (f"当前目录是本需求的 worktree（分支 `{req['feature_branch']}`），代码已按本需求修改"
                      + ("并通过编译门禁。" if build else "（工程没有编译命令，编译门禁已跳过）。"))
-        module_lines = "\n".join(f"- `{m}`：源码 `{paths[m]}/`" for m in modules)
+        files = req.get("artifacts", {}).get("changed_files") or []
+
+        def module_line(m: str) -> str:
+            mine = [f for f in files if f.startswith(paths[m] + "/")]
+            return f"- `{m}`：源码 `{paths[m]}/`" + (f"；本次改动的文件：{'、'.join(f'`{f}`' for f in mine)}" if mine else "")
+        module_lines = "\n".join(module_line(m) for m in modules)
         if build and "make" in build.lower():
             build_info = f"工程编译命令：`{build}`（`include_dirs` / `defines` 可以从 `{build} -n` 的输出里取）"
         elif build:
@@ -624,6 +793,8 @@ class AgentSteps:
         d = dict(res.data or {})
         reported = {m["module"]: m for m in d["modules"]}
         problems: list[str] = []
+        baseline: list[str] = []
+        changed, diff = gitops.changed_lines(wt, req["target_branch"], [paths[m] for m in modules])
         try:
             for m in modules:
                 if m not in reported:
@@ -631,9 +802,13 @@ class AgentSteps:
                     continue
                 if not list((wt / swdd_dir / m).glob("*.md")):
                     problems.append(f"{m}：{swdd_dir}/{m}/ 下没有 SWDD 文档")
-                problems += self._check_module(wt, ut_root, reported[m])
+                mine, old = self._check_module(wt, ut_root, reported[m], *scope.module_diff(changed, diff, paths[m]))
+                problems += mine
+                baseline += old
         except FileNotFoundError as e:
             return Outcome("agent_error", d, f"单元验证没有产出可核对的结果：{e}", run)
+        if baseline:
+            d["baseline"] = baseline
 
         if not sad and d["design_deviation"]:           # nothing to deviate from: keep them visible as notes
             d["notes"] = list(d.get("notes") or []) + [f"（无 SAD，不计为偏差）{x}" for x in d["design_deviation"]]
@@ -646,10 +821,16 @@ class AgentSteps:
         if stray:
             d["warnings"] = [f"已撤销 SWDD / 单元测试目录以外的改动：{', '.join(stray)}"]
         if not problems and not deviation:
-            if not d["passed"]:
-                problems.append("agent 判定不通过，但结果文件核对通过；以 agent 的缺陷报告为准")
-            else:
-                return Outcome("ok", d, d["summary"], run)
+            if d["passed"]:
+                return Outcome("ok", d, d["summary"] + self._baseline_note(d), run)
+            if not any(m.get("defects") for m in d["modules"]):
+                # the agent's objection is outside the gate's scope (typically the module's untouched code)
+                d["notes"] = list(d.get("notes") or []) + [
+                    "agent 判定不通过，但没有报告缺陷，按本次改动的代码核对结果文件也通过；agent 的说明："
+                    + (d.get("defect_report") or "（无）")]
+                d["passed"] = True
+                return Outcome("ok", d, d["summary"] + self._baseline_note(d), run)
+            problems.append("结果文件核对通过，但 agent 报告了缺陷；以 agent 的缺陷报告为准")
         report = "\n".join(f"- {x}" for x in problems)
         if deviation:
             report += ("\n" if report else "") + "设计偏差：\n" + deviation

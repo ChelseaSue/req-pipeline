@@ -29,6 +29,7 @@ TIMEOUT = "timeout"
 PROCESS_ERROR = "process_error"
 INVALID_RESULT = "invalid_result"
 QUOTA = "quota"                 # usage / rate limit of the account: retrying immediately cannot help
+STOPPED = "stopped"             # a human paused / cancelled the item while the agent was working
 
 _QUOTA_RE = re.compile(r"usage limit|rate limit|quota|exceeded your|too many requests", re.I)
 
@@ -38,6 +39,7 @@ class AgentSpec:
     """How to start one agent. `command` overrides executable discovery (used by tests)."""
     cli: str                                   # "claude" or "codex"
     model: str | None = None
+    effort: str | None = None                  # codex: model_reasoning_effort (low / medium / high / xhigh)
     command: list[str] | None = None
     env: dict[str, str] | None = None          # extra environment, e.g. HTTPS_PROXY (codex websockets ignore the system proxy)
 
@@ -48,6 +50,7 @@ class StepPolicy:
     allowed_tools: list[str] = field(default_factory=list)   # claude --allowedTools
     disallowed_tools: list[str] = field(default_factory=list)
     codex_sandbox: str = "read-only"                          # read-only | workspace-write
+    add_dirs: list[str] = field(default_factory=list)          # claude --add-dir: readable outside the workdir
 
 
 @dataclass
@@ -109,6 +112,8 @@ def _claude_args(spec: AgentSpec, policy: StepPolicy, schema_path: Path, rules_p
         args += ["--allowedTools", ",".join(policy.allowed_tools)]
     if policy.disallowed_tools:
         args += ["--disallowedTools", ",".join(policy.disallowed_tools)]
+    for d in policy.add_dirs:
+        args += ["--add-dir", d]
     return args
 
 
@@ -118,6 +123,8 @@ def _codex_args(spec: AgentSpec, policy: StepPolicy, workdir: Path, schema_path:
             "--output-schema", str(schema_path), "-o", str(out_path)]
     if spec.model:
         args += ["-m", spec.model]
+    if spec.effort:                            # explicit, so it does not depend on each machine's ~/.codex/config.toml
+        args += ["-c", f'model_reasoning_effort="{spec.effort}"']
     return args + ["-"]                        # "-": read the prompt from stdin
 
 
@@ -126,13 +133,18 @@ def _codex_args(spec: AgentSpec, policy: StepPolicy, workdir: Path, schema_path:
 def _kill_tree(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
         return
+    kill_pid_tree(proc.pid)
+
+
+def kill_pid_tree(pid: int) -> None:
+    """End a process and everything it started (also from another process, e.g. the web page)."""
     if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
             pass
 
 
@@ -157,7 +169,7 @@ def _extract_json(text: str) -> Any:
 
 def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rules: str | None,
               workdir: Path, timeout_s: float, schema: dict[str, Any], log_base: Path,
-              on_event: EventCallback | None) -> AgentResult:
+              on_event: EventCallback | None, stop_requested: Callable[[], bool] | None = None) -> AgentResult:
     log_base.parent.mkdir(parents=True, exist_ok=True)
 
     def path(ext: str) -> Path:            # appends, so "step.try2" + ".jsonl" stays "step.try2.jsonl"
@@ -193,6 +205,8 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
     with open(jsonl_path, "w", encoding="utf-8") as jsonl, open(stderr_path, "w", encoding="utf-8") as errf:
         proc = subprocess.Popen(cmd, cwd=str(workdir), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=errf, encoding="utf-8", errors="replace", **popen_kw)
+        pid_path = path(".pid")            # lets the web page end this agent when a human pauses / cancels
+        pid_path.write_text(str(proc.pid), encoding="utf-8")
 
         def reader() -> None:
             assert proc.stdout is not None
@@ -239,12 +253,19 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
             timed_out = True
             _kill_tree(proc)
             proc.wait()
+        finally:
+            pid_path.unlink(missing_ok=True)
         th.join(timeout=10)
 
     res = AgentResult(ok=False, attempts=1, duration_s=round(time.monotonic() - started, 1),
                       session_id=state["session_id"], logs=[str(jsonl_path), str(stderr_path)])
     if timed_out:
         res.error_kind, res.error = TIMEOUT, f"no result within {timeout_s}s; process tree killed"
+        return res
+    # Pause / cancel end the agent from the web page (control.kill_running); no polling is needed here: the exit
+    # wakes us up, and the request file tells a deliberate stop from a crash (which would be retried).
+    if stop_requested is not None and stop_requested():
+        res.error_kind, res.error = STOPPED, "stopped by a human (pause / cancel)"
         return res
 
     # ---- extract the final result
@@ -294,7 +315,7 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
 def run_agent(agent: str, spec: AgentSpec, prompt: str, *, workdir: Path, timeout_s: float,
               schema: dict[str, Any], log_base: Path, policy: StepPolicy | None = None,
               rules: str | None = None, retries: int = 1,
-              on_event: EventCallback | None = None) -> AgentResult:
+              on_event: EventCallback | None = None, stop_requested: Callable[[], bool] | None = None) -> AgentResult:
     """Run one agent step.
 
     log_base: e.g. runs/REQ-001/design_a  ->  design_a.jsonl, design_a.stderr.log, design_a.result.json
@@ -308,11 +329,12 @@ def run_agent(agent: str, spec: AgentSpec, prompt: str, *, workdir: Path, timeou
     res = AgentResult(ok=False)
     for attempt in range(1, retries + 2):
         base = log_base if attempt == 1 else log_base.with_name(f"{log_base.name}.try{attempt}")
-        res = _run_once(agent, spec, policy, prompt, rules, Path(workdir), timeout_s, schema, base, on_event)
+        res = _run_once(agent, spec, policy, prompt, rules, Path(workdir), timeout_s, schema, base, on_event,
+                        stop_requested)
         logs += res.logs
         total += res.duration_s
         res.attempts, res.logs, res.duration_s = attempt, logs, round(total, 1)
-        if res.ok or res.error_kind in (TIMEOUT, QUOTA):
+        if res.ok or res.error_kind in (TIMEOUT, QUOTA, STOPPED):
             break
     return res
 
@@ -320,7 +342,8 @@ def run_agent(agent: str, spec: AgentSpec, prompt: str, *, workdir: Path, timeou
 def spec_from_config(cfg: dict[str, Any], agent: str) -> AgentSpec:
     a = cfg["agents"][agent]
     env = {k: str(v) for k, v in (a.get("env") or {}).items()}
-    return AgentSpec(cli=a["cli"], model=a.get("model"), command=a.get("command"), env=env or None)
+    return AgentSpec(cli=a["cli"], model=a.get("model"), effort=a.get("effort"), command=a.get("command"),
+                     env=env or None)
 
 
 if __name__ == "__main__":                 # quick manual check: python -m orchestrator.agents

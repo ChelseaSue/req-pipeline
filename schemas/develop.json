@@ -77,8 +77,21 @@
         "type": "string"
       }
     },
-    "build_command": {
-      "type": "string"
+    "build_env_problem": {
+      "type": "object",
+      "properties": {
+        "is_env_problem": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "is_env_problem",
+        "reason"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -86,7 +99,7 @@
     "changes",
     "must_fix",
     "self_build",
-    "build_command",
+    "build_env_problem",
     "deviations"
   ],
   "additionalProperties": false

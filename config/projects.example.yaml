@@ -8,10 +8,12 @@ projects: {}
 #    repo: D:/work/your-project               # main working copy (read for design / review; never modified)
 #    target_branch: develop                   # development branch that requirements and bug fixes merge into
 #    worktree_root: D:/work/wt/your-project   # per-item worktrees are created here
-#    build:                                   # optional: without a command the develop step recognises one
-#      command: mingw32-make                  #   (IAR / Keil / Makefile / CMake), or the build gate is skipped
-#      clean_command: mingw32-make clean      # runs first, so the gate never reuses the develop agent's trial build
-#      timeout_s: 300
+#    build:                                   # all optional
+#      command: mingw32-make                  # without one, the 编译适配 step (agent) writes a build script after
+#      clean_command: mingw32-make clean      #   develop, from the reference / notes below (also after a build
+#      timeout_s: 300                         #   failure that is the environment's fault, not the code's)
+#      reference: D:/work/build_all.bat       # a build script / program to learn from (may be outside the repo)
+#      notes: only the APP, Debug             # anything 编译适配 should know
 #    docs:                                    # optional; Markdown in the development branch (Word: use the page)
 #      srs: docs/SRS.md
 #      sad: docs/SAD.md
@@ -29,6 +31,7 @@ timeouts:
   review_b: 900
   doc_update: 1800
   develop: 2400
+  build_setup: 2400       # 编译适配: the agent writes and test-runs the build script (only when needed)
   unit_verify: 3600
 
 # agent1 = Claude Code (design A, review B, documents, coding); agent2 = second opinion (design B, review A,
@@ -38,6 +41,7 @@ agents:
   agent2:
     cli: codex
     # model: <model name>                 # optional; passed with -m
+    # effort: high                        # optional; reasoning effort, passed as -c model_reasoning_effort=...
     # env:                                # Codex ignores the Windows system proxy; set it here when you need one
     #   HTTPS_PROXY: http://127.0.0.1:7890
     #   HTTP_PROXY: http://127.0.0.1:7890

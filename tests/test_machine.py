@@ -284,3 +284,20 @@ def test_rewind_to_earlier_step(store):
     assert req["status"] == "doc_update" and req["block_reason"] == "" and "改了提示词" in req["history"][-1]["note"]
     with pytest.raises(ActionError):
         wf.rewind(rid, "pending_approval")
+
+
+def test_blocked_step_skips_entries_that_only_annotate_a_blocked_item(store):
+    """Lesson 39: a blocked -> blocked note (BUG-001's branch rename) must not hide where the item stopped."""
+    from orchestrator.machine import blocked_step
+    wf, _ = make(store, {"merging": [Outcome("blocked", message="合并没有完成")]})
+    rid = _to_build(store, wf)
+    run_until_idle(wf)
+    req = store.load(rid)
+    assert req["status"] == "blocked" and req["blocked_from"] == "merging" and blocked_step(req) == "merging"
+    store.transition(req, "blocked", "human", "临时分支改名")
+    assert blocked_step(store.load(rid)) == "merging"
+    old = {k: v for k, v in store.load(rid).items() if k != "blocked_from"}    # blocked before the field existed
+    assert blocked_step(old) == "merging" and blocked_step({"history": []}) == ""
+    wf.resume(rid)                                     # no target given: back to the state it stopped in
+    req = store.load(rid)
+    assert req["status"] == "merging" and "blocked_from" not in req

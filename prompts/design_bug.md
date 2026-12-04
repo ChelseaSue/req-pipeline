@@ -33,3 +33,4 @@
 - `files`：预计改动的文件路径，相对工程根目录。
 - `doc_impact`：`srs` / `sad` 为 true 表示这次修复需要更新该文档（工程没有该文档时填 false）；`reason` 一句话说明理由。
 - `proposal_md`：方案正文。
+- `branch_slug`：2～5 个英文小写单词，用连字符连接，概括这次修复，用作代码分支名的一部分，例如 `0x606f-pwm-output`、`lin-timeout-reset`。只用 a-z、0-9 和连字符。

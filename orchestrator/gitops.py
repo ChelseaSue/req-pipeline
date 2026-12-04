@@ -1,12 +1,14 @@
 """Git operations and the build gate (step 3). No agents here.
 
-Branch layout per requirement:
-    target branch  (e.g. develop/v0.1)  <- one --no-ff merge commit per requirement
-    feature/REQ-xxx                     <- checked out in worktree_root/REQ-xxx; one commit per step
+Branch layout per item:
+    target branch  (e.g. autotest)            <- one --no-ff merge commit per item, then pushed
+    bugfix-YYYYMMDD-<slug> / req-YYYYMMDD-<slug>
+                                              <- checked out in worktree_root/<ID>; one commit per step while
+                                                 it is worked on, squashed into one and pushed before the merge
 
-The main working copy (projects.yaml `repo`) is never checked out or modified. The merge is done
-without a working copy (commit-tree + update-ref), unless the target branch is checked out in some
-worktree, in which case it is merged there so that working copy stays consistent.
+The main working copy (projects.yaml `repo`) is never checked out. The merge is done without a working copy
+(commit-tree + update-ref), unless the target branch is checked out in some worktree, in which case it is
+merged there so that working copy stays consistent (its unrelated uncommitted files are left alone).
 """
 from __future__ import annotations
 
@@ -166,10 +168,11 @@ SNAPSHOT_PREFIX = "_snapshot-"
 
 
 def remove_snapshots(repo: Path, root: Path) -> None:
-    """Remove every design snapshot under root (best effort; a locked folder is retried by the next design)."""
+    """Remove every design snapshot of this repository (best effort; a locked folder is retried by the next
+    design). Snapshots are recognised by name wherever they are, so moving worktree_root leaves none behind."""
     for w in worktrees(repo):
         p = Path(w["worktree"])
-        if p.name.startswith(SNAPSHOT_PREFIX) and _same(p.parent, root):
+        if p.name.startswith(SNAPSHOT_PREFIX):
             git(repo, "worktree", "remove", "--force", str(p), check=False)
     git(repo, "worktree", "prune", check=False)
 
@@ -197,8 +200,23 @@ def ensure_snapshot(repo: Path, commit: str, root: Path) -> Path:
 
 # ------------------------------------------------------------------ commits and diffs
 
+def restore_ignored_tracked(wt: Path | str) -> list[str]:
+    """Undo changes to tracked files that .gitignore marks as build products (committed by mistake earlier, e.g.
+    IAR_Config/Debug/Exe/*.hex): a build rewrites them, and they must neither go into a step's commit nor leave
+    the worktree dirty for the rebase before merging (lesson 35). Returns the restored paths."""
+    # changed ∩ (tracked and ignored): "ls-files -m -i -c" would list the union, and -i needs -c
+    lines = lambda *a: {f for f in git(wt, "-c", "core.quotepath=false", "ls-files", "-z", *a).stdout.split("\0") if f}
+    changed = lines("-m")
+    files = sorted(changed & lines("-i", "-c", "--exclude-standard")) if changed else []
+    for i in range(0, len(files), 100):
+        git(wt, "checkout", "-q", "--", *files[i:i + 100], check=False)
+    return files
+
+
 def commit_all(wt: Path, message: str) -> str | None:
-    """Stage everything in the worktree and commit. Returns the sha, or None if nothing changed."""
+    """Stage everything in the worktree and commit (never build products that happen to be tracked, see
+    restore_ignored_tracked). Returns the sha, or None if nothing changed."""
+    restore_ignored_tracked(wt)
     git(wt, "add", "-A")
     if git(wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
         return None
@@ -260,6 +278,27 @@ def changed_files(wt: Path, target: str) -> list[str]:
     """Files changed on the feature branch since it left target (three-dot diff = from the merge base)."""
     text = out(wt, "-c", "core.quotepath=false", "diff", "--name-only", f"{target}...HEAD")
     return [line for line in text.splitlines() if line]
+
+
+def changed_lines(wt: Path, target: str, paths: list[str]) -> tuple[dict[str, set[int]], str]:
+    """Lines added or modified on the feature branch since it left target, per file (new-side line numbers),
+    and the raw zero-context diff (its hunk headers name the enclosing functions)."""
+    text = git(wt, "-c", "core.quotepath=false", "diff", "-U0", "--no-color", "--no-ext-diff",
+               f"{target}...HEAD", "--", *paths).stdout
+    lines: dict[str, set[int]] = {}
+    current = None
+    for line in text.splitlines():
+        if line.startswith("+++ "):
+            name = line[4:].strip().strip('"')
+            current = None if name == "/dev/null" else name[2:] if name.startswith("b/") else name
+            if current is not None:
+                lines.setdefault(current, set())
+        elif line.startswith("@@") and current is not None:
+            new = line.split("+", 1)[1].split(" ", 1)[0]            # "@@ -a,b +c,d @@ context"
+            start, _, count = new.partition(",")
+            n = int(count) if count else 1
+            lines[current].update(range(int(start), int(start) + n))
+    return lines, text
 
 
 def is_dirty(wt: Path) -> bool:
@@ -344,14 +383,108 @@ def merge_no_ff(repo: Path, target: str, feature: str, message: str) -> str:
         raise GitError(f"{feature} 不包含 {target} 的最新提交，需要先 rebase")
     at = checked_out_at(repo, target)
     if at is not None:                                     # someone has target checked out: merge there
-        if is_dirty(at):
-            raise GitError(f"目标分支 {target} 在 {at} 检出且有未提交改动，无法合并")
-        git(at, "merge", "--no-ff", "-m", message, feature)
+        # Uncommitted files there that the merge does not touch (e.g. tracked build products after an IDE
+        # build) are left alone and stay out of the merge commit; git itself refuses when the merge would
+        # overwrite one (lesson 38: refusing on any dirty file blocked BUG-001 for files it never changed).
+        p = git(at, "merge", "--no-ff", "-m", message, feature, check=False)
+        if p.returncode != 0:
+            if git(at, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+                git(at, "merge", "--abort", check=False)
+            raise GitError(f"目标分支 {target} 在 {at} 检出，那里未提交的改动和本次改动涉及同一批文件，无法合并；"
+                           f"请先在那里提交或还原这些文件：{(p.stderr or p.stdout).strip()}")
         return rev(at, "HEAD")
     tree = out(repo, "rev-parse", f"{feat}^{{tree}}")
     new =out(repo, "commit-tree", tree, "-p", tip, "-p", feat, "-m", message)
     git(repo, "update-ref", "-m", f"req-pipeline: {message}", f"refs/heads/{target}", new, tip)  # fails if target moved
     return new
+
+
+def merge_into(repo: Path, branch: str, ref: str, message: str) -> str:
+    """Merge `ref` into the local `branch` with a merge commit (the remote's development branch into a local one that
+    has its own unpushed commits). In its checkout if it has one, where unrelated uncommitted files are left alone;
+    otherwise without a working copy (merge-tree). On a conflict nothing changes and GitError is raised."""
+    at = checked_out_at(repo, branch)
+    if at is not None:
+        p = git(at, "merge", "--no-ff", "-m", message, ref, check=False)
+        if p.returncode != 0:
+            if git(at, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+                git(at, "merge", "--abort", check=False)
+            raise GitError(f"把 {ref} 合并进 {branch} 时冲突（或被 {at} 里未提交的文件挡住），已撤销："
+                           f"{(p.stdout + p.stderr).strip()[-1500:]}")
+        return rev(at, "HEAD")
+    tip, other = rev(repo, branch), rev(repo, ref)
+    p = git(repo, "merge-tree", "--write-tree", "--name-only", tip, other, check=False)
+    if p.returncode != 0:
+        raise GitError(f"把 {ref} 合并进 {branch} 时冲突，已放弃：{p.stdout.strip()[-1500:]}")
+    new = out(repo, "commit-tree", p.stdout.split()[0], "-p", tip, "-p", other, "-m", message)
+    git(repo, "update-ref", f"refs/heads/{branch}", new, tip)
+    return new
+
+
+def squash(wt: Path, onto: str, message: str) -> str:
+    """Turn the feature branch's commits since `onto` into one commit (lesson 38: the per-step commits, failed
+    verification rounds included, are process records; the branch that is pushed carries one commit)."""
+    if is_dirty(wt):
+        raise GitError("worktree 有未提交的改动，无法整理提交")
+    git(wt, "reset", "-q", "--soft", onto)
+    if git(wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        raise GitError(f"临时分支和 {onto} 没有差异，没有可提交的改动")
+    git(wt, "commit", "-q", "-m", message)
+    return rev(wt, "HEAD")
+
+
+def fast_forward(repo: Path, branch: str, to: str) -> None:
+    """Move a local branch forward to `to` (it must be an ancestor of `to`); in its checkout if it has one."""
+    at = checked_out_at(repo, branch)
+    if at is not None:
+        git(at, "merge", "-q", "--ff-only", to)            # leaves unrelated uncommitted files alone
+    else:
+        git(repo, "update-ref", f"refs/heads/{branch}", rev(repo, to), rev(repo, branch))
+
+
+# ------------------------------------------------------------------ remote (lesson 38)
+
+NET_TIMEOUT_S = 180
+
+
+def has_remote(repo: Path | str, remote: str) -> bool:
+    return git(repo, "remote", "get-url", remote, check=False).returncode == 0
+
+
+def _net(cwd: Path | str, *args: str) -> subprocess.CompletedProcess:
+    """A git command that talks to the remote: never waits for a password prompt, and is bounded in time."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if not (env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH")
+            or git(cwd, "config", "core.sshCommand", check=False).stdout.strip()):
+        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=30"
+    try:
+        p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=NET_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise GitError(f"git {' '.join(args)} 超过 {NET_TIMEOUT_S} 秒没有完成，请检查网络 / VPN") from None
+    if p.returncode != 0:
+        raise GitError(f"git {' '.join(args)} 失败（{p.returncode}）：{(p.stderr or p.stdout).strip()}")
+    return p
+
+
+def remote_branch(repo: Path | str, remote: str, branch: str) -> str | None:
+    """Fetch `branch` from the remote into refs/remotes/<remote>/<branch>; its sha, or None if the remote has none."""
+    if not _net(repo, "ls-remote", "--heads", remote, f"refs/heads/{branch}").stdout.strip():
+        return None
+    _net(repo, "fetch", "-q", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+    return rev(repo, f"refs/remotes/{remote}/{branch}")
+
+
+def fetch(repo: Path | str, remote: str) -> None:
+    """Update every refs/remotes/<remote>/* (to tell which local commits are on no branch of the remote)."""
+    _net(repo, "fetch", "-q", "--prune", remote)
+
+
+def push(repo: Path | str, remote: str, branch: str, *, force: bool = False) -> None:
+    """Push a local branch to the same name on the remote. `force` (with lease) is only for the item's own
+    temporary branch, whose commit is rewritten when the step is retried."""
+    _net(repo, "push", "-q", *(["--force-with-lease"] if force else []), remote,
+         f"refs/heads/{branch}:refs/heads/{branch}")
 
 
 # ------------------------------------------------------------------ build gate
@@ -387,12 +520,16 @@ def run_build(wt: Path, command: str, timeout_s: float, log: Path, tail_lines: i
         f.flush()
         proc = subprocess.Popen(command, cwd=wt, shell=True, stdout=f, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL)
+        pid_path = log.with_name(log.name + ".pid")      # lets a cancel end a long build (control.kill_running)
+        pid_path.write_text(str(proc.pid), encoding="utf-8")
         try:
             code = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             proc.wait()
             code = None
+        finally:
+            pid_path.unlink(missing_ok=True)
         f.write(f"\n# exit code: {code if code is not None else f'timeout after {timeout_s}s'}\n")
     text = decode_output(log.read_bytes())
     return BuildResult(code, round(time.monotonic() - t0, 1), log, "\n".join(text.splitlines()[-tail_lines:]))

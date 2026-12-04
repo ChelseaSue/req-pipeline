@@ -126,3 +126,16 @@ def test_usage_limit_is_not_retried(cli, tmp_path, env):
     env(FAKE_MODE="quota")
     res = run(cli, tmp_path)
     assert not res.ok and res.error_kind == QUOTA and res.attempts == 1 and "usage limit" in res.error
+
+
+def test_codex_model_and_effort_come_from_the_config(tmp_path):
+    from orchestrator.agents import StepPolicy, _codex_args, spec_from_config
+    cfg = {"agents": {"agent2": {"cli": "codex", "model": "gpt-6.2-sol", "effort": "high"}}}
+    s = spec_from_config(cfg, "agent2")
+    assert (s.model, s.effort) == ("gpt-6.2-sol", "high")
+    args = _codex_args(s, StepPolicy(), tmp_path, tmp_path / "s.json", tmp_path / "o.json")
+    assert args[args.index("-m") + 1] == "gpt-6.2-sol"
+    assert args[args.index("-c") + 1] == 'model_reasoning_effort="high"' and args[-1] == "-"
+    plain = _codex_args(spec_from_config({"agents": {"a": {"cli": "codex"}}}, "a"), StepPolicy(), tmp_path,
+                        tmp_path / "s.json", tmp_path / "o.json")
+    assert "-c" not in plain and "-m" not in plain

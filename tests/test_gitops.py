@@ -1,4 +1,5 @@
 """Step 3: git operations, build gate and the real executor, on a throwaway repo."""
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -136,9 +137,27 @@ def test_merge_where_target_is_checked_out(tmp_path, repo):
     gitops.create_worktree(repo, TARGET, "feature/R", wt)
     write(wt / "src" / "button" / "button.c", "int button(void) { return 2; }\n")
     gitops.commit_all(wt, "mine")
+    write(tgt_wt / "src" / "main.c", "int main(void) { return 7; }\n")        # someone's local, unrelated change
     sha = gitops.merge_no_ff(repo, TARGET, "feature/R", "[R] title")
-    assert gitops.rev(tgt_wt, "HEAD") == sha and not gitops.is_dirty(tgt_wt)
+    assert gitops.rev(tgt_wt, "HEAD") == sha
     assert "return 2" in (tgt_wt / "src" / "button" / "button.c").read_text()
+    assert gitops.dirty_files(tgt_wt) == ["src/main.c"]                       # left alone, not in the merge commit
+    assert "return 0" in sh(repo, "show", f"{sha}:src/main.c")
+
+
+def test_merge_refuses_when_the_target_checkout_has_changes_to_the_same_files(tmp_path, repo):
+    """Lesson 38: only changes the merge would overwrite stop it; nothing is changed then."""
+    tgt_wt = tmp_path / "target-wt"
+    sh(repo, "worktree", "add", str(tgt_wt), TARGET)
+    wt = tmp_path / "wt" / "R"
+    gitops.create_worktree(repo, TARGET, "feature/R", wt)
+    write(wt / "src" / "button" / "button.c", "int button(void) { return 2; }\n")
+    gitops.commit_all(wt, "mine")
+    write(tgt_wt / "src" / "button" / "button.c", "int button(void) { return 9; }\n")
+    old = gitops.rev(repo, TARGET)
+    with pytest.raises(gitops.GitError, match="提交或还原"):
+        gitops.merge_no_ff(repo, TARGET, "feature/R", "[R] title")
+    assert gitops.rev(repo, TARGET) == old and "return 9" in (tgt_wt / "src" / "button" / "button.c").read_text()
 
 
 def test_merge_refuses_unrebased_feature(tmp_path, repo):
@@ -203,12 +222,15 @@ def test_happy_path_merges_and_cleans_up(tmp_path, repo, cfg):
     assert req["status"] == "done", req["block_reason"]
     assert req["changed_modules"] == ["button"]
     assert [c["step"] for c in req["artifacts"]["commits"] if c["sha"]] == ["develop"]   # fake doc/unit steps change nothing
-    assert not wt.exists() and not gitops.branch_exists(repo, f"feature/{rid}")
+    assert re.fullmatch(rf"req-\d{{8}}-{rid.lower()}", req["feature_branch"])      # the fake design gives no slug
+    assert not wt.exists() and not gitops.branch_exists(repo, req["feature_branch"])
     merge = req["artifacts"]["merge_commit"]
     assert gitops.rev(repo, TARGET) == merge
     assert sh(repo, "log", "-1", "--format=%s", merge) == f"[{rid}] 长按熄灭"
-    assert sh(repo, "log", "--format=%s", f"{merge}^2", "-1") == f"[{rid}][develop] （假）"
+    assert sh(repo, "log", "--format=%s", f"{merge}^2", "-1") == f"[{rid}] 长按熄灭"     # squashed into one commit
+    assert sh(repo, "rev-parse", f"{merge}^2^") == sh(repo, "rev-parse", f"{merge}^1")
     assert "return 2" in sh(repo, "show", f"{TARGET}:src/button/button.c")
+    assert "没有推送" in req["history"][-1]["note"]                                  # the test repo has no remote
 
 
 def test_build_failure_goes_back_to_develop_with_log_then_recovers(tmp_path, repo, cfg):
@@ -232,7 +254,7 @@ def test_four_build_failures_block_and_abandon_cleans_up(tmp_path, repo, cfg):
     assert wt.exists()                                         # kept for the human to inspect
     wf.abandon(rid, "方向不对")
     assert store.load(rid)["status"] == "rejected"
-    assert not wt.exists() and not gitops.branch_exists(repo, f"feature/{rid}")
+    assert not wt.exists() and not gitops.branch_exists(repo, req["feature_branch"])
     assert gitops.rev(repo, TARGET) == gitops.rev(repo, "main")   # target untouched
 
 

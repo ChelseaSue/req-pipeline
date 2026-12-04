@@ -11,15 +11,20 @@ from pathlib import Path
 from typing import Any
 
 import base64
+import time
 import json
+import re
 
 import yaml
 
-from orchestrator import docconv, folder_picker, gitops, launcher, projects, reqsheet
+from orchestrator import control, docconv, folder_picker, gitops, launcher, projects, reqsheet
 from orchestrator.config import Home, load_config
 from orchestrator.report import STATUS_TEXT, review_lines
 from orchestrator.steps import IMAGE_EXTS
 from orchestrator.store import KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, Store, kind_of
+
+
+KICK_GRACE_S = 30                    # after a kick, the loop gets this long to take the lock
 
 
 class Backend:
@@ -63,6 +68,151 @@ class Backend:
             out[name] = f"{name}  （{entry.get('repo', '')}）" + ("  ⚠ " + problems[0] if problems else "")
         return out
 
+    # ---------------------------------------------------------- is the background loop doing its job?
+    def pipeline_stall(self) -> str:
+        """Why items wait although nothing processes them ("" when all is fine). Items in the queue or in an
+        automatic step need a running loop; when none holds the lock, it has ended or crashed (lesson 29: it
+        crashed silently and BUG-001 sat in 排队中 with no hint)."""
+        from orchestrator.lock import InstanceLock
+        from orchestrator.machine import AUTO_STEPS, QUEUED
+        waiting = [r["id"] for r in self.store().all() if r["status"] == QUEUED or r["status"] in AUTO_STEPS]
+        if not waiting or InstanceLock.holder(self.home.lock):
+            return ""
+        flag = self.home.runs / "kick.flag"           # just kicked: the loop is starting up
+        if flag.exists() and time.time() - flag.stat().st_mtime < KICK_GRACE_S:
+            return ""
+        last = ""
+        logs = sorted(self.home.runs.glob("loop-*.log"))
+        if logs:
+            lines = logs[-1].read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            errs = [x.strip() for x in lines if "Error" in x or "出错" in x]
+            last = errs[-1][:200] if errs else ""
+        return (f"{'、'.join(waiting[:5])} 在等待处理，但后台编排程序没有在运行"
+                + (f"（它上次退出时的错误：{last}）" if last else "") + "。")
+
+    def live_activity(self, rid: str, lines: int = 4) -> list[str]:
+        """The agent's latest actions while `rid` is in an agent step (from the running loop's log), so a long
+        design step does not look stuck."""
+        from orchestrator.lock import InstanceLock
+        from orchestrator.machine import AGENT_STEPS
+        try:
+            status = self.store().load(rid)["status"]
+        except KeyError:
+            return []
+        logs = sorted(self.home.runs.glob("loop-*.log"))
+        if status not in AGENT_STEPS or not logs or not InstanceLock.holder(self.home.lock):
+            return []
+        recent = [x.strip() for x in logs[-1].read_text(encoding="utf-8", errors="replace").splitlines()
+                  if re.match(r"\s+\d\d:\d\d:\d\d agent\d ", x)]
+        return [re.sub(r"[A-Za-z]:\\\S*?(_snapshot-\w+|BUG-\d+|REQ-\d+)\\", "", x) for x in recent[-lines:]]
+
+    # ---------------------------------------------------------- pause / continue / cancel / edit
+    def workflow(self):
+        from orchestrator.executor import RealExecutor
+        from orchestrator.machine import Workflow
+        cfg = self.cfg()
+        return Workflow(self.store(), RealExecutor(cfg, self.home.runs), cfg.get("max_failures", 3),
+                        runs_dir=self.home.runs, project_fp=projects.project_fp_reader(self.home.config))
+
+    def loop_running(self) -> bool:
+        from orchestrator.lock import InstanceLock
+        return InstanceLock.holder(self.home.lock) is not None
+
+    def pending_control(self, rid: str) -> dict[str, Any] | None:
+        """A pause / cancel of `rid` that is still being carried out (the page locks its buttons meanwhile).
+        When no loop runs, nobody else will finish it: it is carried out here, so the buttons never stay locked."""
+        ctl = control.pending(self.home.runs, rid)
+        if ctl and not self.loop_running():
+            wf = self.workflow()
+            wf.apply_control(wf.store.load(rid), ctl)
+            return None
+        return ctl
+
+    def control(self, rid: str, action: str, note: str = "") -> str:
+        """pause / continue / cancel. A step the loop is running is stopped by request (control.py); anything
+        else is changed directly. Raises ActionError when not allowed (also while a request is pending)."""
+        from orchestrator.machine import AGENT_STEPS, AUTO_STEPS, ActionError
+        ctl = self.pending_control(rid)
+        if ctl:
+            raise ActionError(f"{rid} 正在{control.LABEL[ctl['action']]}，请等处理完成后再操作")
+        wf = self.workflow()
+        req = wf.store.load(rid)
+        if action in control.ACTIONS and self.loop_running() and req["status"] in AUTO_STEPS:
+            control.request(self.home.runs, rid, action, note)
+            kill = (req["status"] in AGENT_STEPS if action == "pause"
+                    else req["status"] not in control.NEVER_KILLED)
+            if kill:
+                control.kill_running(self.home.runs, rid)
+            label = control.LABEL[action]
+            return (f"正在{label}：已结束正在运行的 agent，几秒后完成" if kill
+                    else f"正在{label}：等当前步骤（{req['status']}）结束后完成")
+        if action == "pause":
+            wf.pause(rid, note)
+            return "已暂停"
+        if action == "cancel":
+            wf.cancel(rid, note)
+            return "已取消"
+        if action == "continue":
+            restart = wf.continue_(rid, note)
+            self.set_ui_state(last_project=req["project"])
+            kicked = self._kick(self.home)
+            return ("信息已修改，从头开始：" if restart else "从中断处继续：") + kicked
+        raise ActionError(f"未知操作 {action}")
+
+    def edit_values(self, rid: str) -> tuple[str, dict[str, str]]:
+        """(title, form values) to pre-fill the 修改信息 dialog (project / dev_branch: see the item itself)."""
+        r = self.store().load(rid)
+        values = {"description": r["description"], "verification_criteria": "\n".join(r["acceptance_criteria"]),
+                  "source_req_id": r.get("source_req_id", ""), **(r.get("attributes") or {})}
+        return r["title"], values
+
+    def branch_choices(self, project: str) -> dict[str, str]:
+        """Options of the item's 开发分支 select: "" = follow the project's setting, then the repo's local branches."""
+        entry = self.cfg()["projects"].get(project) or {}
+        out = {"": f"跟随工程设置（{entry.get('target_branch') or '未设置'}）"}
+        out.update({b: b for b in projects.local_branches(entry.get("repo", ""))})
+        return out
+
+    def update_item(self, rid: str, values: dict[str, str], title: str = "",
+                    attachments: list[tuple[str, bytes]] | None = None, project: str | None = None,
+                    dev_branch: str | None = None) -> tuple[bool, list[str]]:
+        """Change a paused / queued item's information, incl. its project and its own development branch.
+        Returns (done, errors or warnings)."""
+        from orchestrator.machine import ActionError
+        ctl = self.pending_control(rid)
+        if ctl:
+            return False, [f"{rid} 正在{control.LABEL[ctl['action']]}，请等处理完成后再修改"]
+        req = self.store().load(rid)
+        kind = kind_of(req)
+        fields = self.fields(kind)
+        existing = self.existing_ids(kind) - {req.get("source_req_id")}
+        check = reqsheet.validate(values, fields, existing, kind)
+        errors = check.errors + Store.check_attachments(
+            [(a["name"], b"") for a in req.get("attachments") or []] + list(attachments or []))
+        if errors:
+            return False, errors
+        kw = reqsheet.to_requirement(values, fields, title, kind)
+        kw.pop("kind", None)
+        if project is not None and project != req["project"]:
+            problems = self.project_problems(project)
+            if problems:
+                return False, [f"工程 {project}：" + "；".join(problems)]
+            kw["project"] = project
+        if dev_branch is not None:
+            repo = (self.cfg()["projects"].get(project or req["project"]) or {}).get("repo", "")
+            if dev_branch and dev_branch not in projects.local_branches(repo):
+                return False, [f"仓库里没有本地分支 {dev_branch}，请先在仓库里创建"]
+            if dev_branch != (req.get("dev_branch") or ""):
+                kw["dev_branch"] = dev_branch
+        try:
+            self.workflow().edit(rid, kw, attachments or [])
+        except ActionError as e:
+            return False, [str(e)]
+        return True, check.warnings
+
+    def resume_pipeline(self) -> str:
+        return self._kick(self.home)
+
     # ---------------------------------------------------------- which project the pages pre-select
     def remember_view(self, view: dict[str, Any]) -> None:
         """Called when the 项目信息 page shows a repository: a registered one becomes the default project of the
@@ -95,8 +245,9 @@ class Backend:
             c = r["counters"]
             rows.append({"id": r["id"], "kind": KIND_LABEL[kind_of(r)], "raw_kind": kind_of(r),
                          "source_req_id": r.get("source_req_id", ""), "title": r["title"],
-                         "project": r["project"], "status": STATUS_TEXT.get(r["status"], r["status"]),
-                         "raw_status": r["status"], "fails": f"门禁 {c['build_fail']} / 单元验证 {c['unit_verify_fail']}",
+                         "project": r["project"],
+                         "status": STATUS_TEXT.get(r["status"], r["status"]) + ("（未推送）" if r.get("push_pending") else ""),
+                         "raw_status": "push_pending" if r.get("push_pending") else r["status"], "fails": f"门禁 {c['build_fail']} / 单元验证 {c['unit_verify_fail']}",
                          "updated": r["updated_at"][5:16].replace("T", " ")})
         return rows
 
@@ -198,9 +349,82 @@ class Backend:
             problems = projects.validate_project(entry)
             if problems:
                 return None, problems, sha
+        entry["docs"]["commit"] = self._docs_commit(existing, sha)
         projects.save_project(self.home, name, entry)
         self.set_ui_state(last_project=name, unsaved_repo="")
+        if existing and projects.fingerprint(existing) != projects.fingerprint(entry):
+            self.restart_notes = self._restart_items(name)
+        else:
+            self.restart_notes = []
         return name, [], sha
+
+    # ---------------------------------------------------------- project settings changed under items in progress
+    restart_notes: list[str] = []     # what the last save_project_info did to items in progress (for the page)
+
+    @staticmethod
+    def _docs_commit(existing: dict[str, Any] | None, sha: str) -> str:
+        """docs.commit: the commit that last added documents (part of the fingerprint, so new SRS / SAD content under
+        the same file name counts as a change); kept as it was when nothing was committed."""
+        return sha[:12] if sha else ((existing or {}).get("docs") or {}).get("commit") or ""
+
+    def _started_items(self, project: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """(items in progress, paused items) of a project. Queued items that never started are in neither: they
+        will use the new settings anyway."""
+        from orchestrator.machine import PAUSED, QUEUED, TERMINAL
+        busy, paused = [], []
+        for r in self.store().all():
+            if r["project"] != project or r["status"] in TERMINAL:
+                continue
+            if r["status"] == PAUSED:
+                paused.append(r)
+            elif r["status"] != QUEUED or r.get("resume_to"):
+                busy.append(r)
+        return busy, paused
+
+    def restart_preview(self, entry: dict[str, Any], docs_committed: bool = False) -> dict[str, list[str]]:
+        """What saving `entry` on the 项目信息 page would do to the project's items: {"restart": in progress, start
+        over now; "paused": start over when continued}. Empty when only 编译与模块 changed (or nothing)."""
+        name = projects.safe_name(entry.get("name") or Path(entry["repo"]).name)
+        existing = self.cfg()["projects"].get(name)
+        new = {**entry, "docs": {**(entry.get("docs") or {}),
+                                 "commit": self._docs_commit(existing, "pending" if docs_committed else "")}}
+        if not existing or projects.fingerprint(existing) == projects.fingerprint(new):
+            return {"restart": [], "paused": []}
+        busy, paused = self._started_items(name)
+        label = lambda r: f"{r['id']} {r['title']}（{STATUS_TEXT.get(r['status'], r['status'])}）"
+        return {"restart": [label(r) for r in busy], "paused": [label(r) for r in paused]}
+
+    def _restart_items(self, project: str) -> list[str]:
+        """The project's settings changed (not only the 编译与模块 card): items in progress start over (user rule). A step the
+        loop is running is ended through a restart request, like a pause; merging is left to finish."""
+        from orchestrator.machine import AGENT_STEPS, AUTO_STEPS, ActionError
+        why = "项目信息已修改（仓库 / 开发分支 / SRS·SAD）"
+        wf, running, notes = self.workflow(), self.loop_running(), []
+        busy, paused = self._started_items(project)
+        for r in busy:
+            rid = r["id"]
+            if r["status"] == "merging":
+                notes.append(f"{rid} 正在合入，不重新开始")
+                continue
+            ctl = control.pending(self.home.runs, rid)
+            if ctl:
+                notes.append(f"{rid} 正在{control.LABEL[ctl['action']]}，未重新开始")
+                continue
+            if running and r["status"] in AUTO_STEPS:
+                control.request(self.home.runs, rid, "restart", why)
+                if r["status"] in AGENT_STEPS or r["status"] == "build_check":
+                    control.kill_running(self.home.runs, rid)
+                notes.append(f"{rid} 已停止当前步骤，从头开始")
+                continue
+            try:
+                wf.restart(rid, why)
+                notes.append(f"{rid} 已从头开始")
+            except ActionError as e:
+                notes.append(str(e))
+        notes += [f"{r['id']} 已暂停：点继续时从头开始" for r in paused]
+        if busy:
+            self._kick(self.home)
+        return notes
 
     def register_project(self, entry: dict[str, Any]) -> tuple[str | None, list[str]]:
         name, problems, _ = self.save_project_info(entry)
@@ -320,6 +544,25 @@ def register_pages(backend: Backend) -> None:
                 ui.label(title).classes("text-base font-bold")
             yield
 
+    def stall_banner() -> None:
+        """A red bar when items wait but the background loop is not running, with a button to start it again.
+        Refreshes itself, so it disappears once the loop has picked the work up."""
+        @ui.refreshable
+        def bar() -> None:
+            why = backend.pipeline_stall()
+            if not why:
+                return
+            with ui.row().classes("w-full items-center gap-3 p-3 rounded bg-red-50 text-red-800"):
+                ui.icon("error").classes("text-xl")
+                ui.label(why + "点「启动后台处理」重新启动它。").classes("grow whitespace-pre-wrap")
+
+                def resume() -> None:
+                    ui.notify(backend.resume_pipeline(), type="positive", multi_line=True)
+                    bar.refresh()
+                ui.button("启动后台处理", icon="restart_alt", on_click=resume).props("color=negative")
+        bar()
+        ui.timer(5.0, bar.refresh)
+
     def error_box(text: str) -> None:
         with ui.row().classes("w-full items-start no-wrap gap-2 p-3 rounded bg-red-50 text-red-800"):
             ui.icon("error").classes("text-xl")
@@ -438,8 +681,15 @@ def register_pages(backend: Backend) -> None:
                 st["docs_box"] = ui.column().classes("w-full gap-3")
                 render_docs()
                 with card("编译与模块", "build"):
+                    ui.label("这一栏随时可以改：进行中或已暂停的条目不会因此从头开始，后续编译和单元验证直接用新设置。"
+                             ).classes("text-gray-600 text-sm")
                     w["build"] = ui.input("编译命令（可选）", value=v["build"]["command"]).classes("w-full").props(
-                        "hint='不填时，开发步骤会从工程文件（如 IAR .ewp、Keil .uvprojx）识别编译命令；识别不出就跳过编译门禁'")
+                        "hint='不填时，开发完成后由「编译适配」步骤按下面的参考脚本和说明写出编译脚本，编译通过后自动填到这里'")
+                    adapted = v["build"].get("adapted") or {}
+                    if adapted:
+                        ui.label(f"ℹ 当前编译命令由编译适配生成（{adapted.get('by', '')}，"
+                                 f"{str(adapted.get('at', ''))[:16].replace('T', ' ')}）：{adapted.get('summary', '')}"
+                                 ).classes("text-gray-700 text-sm")
                     w["clean"] = ui.input("清理命令（可选，编译门禁先执行它，保证全量编译）",
                                           value=v["build"].get("clean_command", "")).classes("w-full")
                     if v.get("builds"):
@@ -454,7 +704,20 @@ def register_pages(backend: Backend) -> None:
                                 ui.label(f"⚠ {b['label']}：{b['note']}").classes("text-orange-700 text-sm")
                     else:
                         ui.label("ℹ 开发分支里没找到 Makefile / IAR / Keil / CMake 工程文件；可以手动填写，"
-                                 "或留空让开发步骤识别。").classes("text-gray-600 text-sm")
+                                 "或留空由编译适配步骤确定。").classes("text-gray-600 text-sm")
+                    with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                        w["ref"] = ui.input("参考编译脚本 / 程序（可选，可以在仓库外）",
+                                            value=v["build"].get("reference", "")).classes("grow").props(
+                            "hint='编译适配会读它（以及它调用的脚本），写出能在需求 worktree 里编译的脚本；原文件不会被改动'")
+
+                        async def pick_ref() -> None:
+                            chosen = await native_pick(folder_picker.pick_file, "选择参考编译脚本 / 程序", v["repo"],
+                                                       (("脚本 / 程序", "*.bat *.cmd *.ps1 *.sh *.py *.exe"), ("所有文件", "*.*")))
+                            if chosen:
+                                w["ref"].value = chosen
+                        ui.button("选择文件…", icon="attach_file", on_click=pick_ref).props("outline")
+                    w["build_notes"] = ui.textarea("编译说明（可选）", value=v["build"].get("notes", "")).classes(
+                        "w-full").props("autogrow hint='例如：只编 APP、用 Debug 配置。编译不通过时在这里补充，再恢复到「编译适配」'")
                     w["roots"] = ui.input("模块根目录 *（逗号分隔；根目录下每个文件夹是一个模块）",
                                           value=", ".join(v["module_roots"])).classes("w-full")
                     mods = ui.label().classes("text-gray-600 text-sm")
@@ -562,7 +825,12 @@ def register_pages(backend: Backend) -> None:
             return {"name": w["name"].value, "repo": v["repo"], "target_branch": w["branch"].value,
                     "worktree_root": (w["wt"].value or "").strip(),
                     "build": {"command": (w["build"].value or "").strip(), "clean_command": (w["clean"].value or "").strip(),
-                              "timeout_s": v["build"].get("timeout_s", 300)},
+                              "timeout_s": v["build"].get("timeout_s", 300),
+                              "reference": (w["ref"].value or "").strip().strip('"'),
+                              "notes": (w["build_notes"].value or "").strip(),
+                              # where the command came from, while it is still the adapted one
+                              **({"adapted": v["build"]["adapted"]} if v["build"].get("adapted") and
+                                 (w["build"].value or "").strip() == v["build"].get("command") else {})},
                     "docs": {"srs": w["doc_srs"].value or "", "sad": w["doc_sad"].value or "",
                              "swdd_dir": (w["swdd"].value or "").strip()},
                     "module_roots": roots_list(),
@@ -587,26 +855,41 @@ def register_pages(backend: Backend) -> None:
             if problems:
                 ui.notify("还不能保存，请先处理红色的问题", type="negative")
                 return
-            if not files:
+            impact = backend.restart_preview(converted, bool(files))
+            if not files and not impact["restart"] and not impact["paused"]:
                 do_save(entry)
                 return
-            with ui.dialog() as dlg, ui.card():
-                ui.label(f"保存时会把下面的文件提交到开发分支 {entry['target_branch']}：").classes("font-bold")
-                media = [f for f in files if not f.lower().endswith(".md")]
-                for kind in projects.DOC_KINDS:
-                    src = converted["docs"].get(f"{kind}_source")
-                    if src:
-                        ui.label(f"• {converted['docs'][kind]}（由 Word 版 {Path(src).name} 转换）")
-                for f in files:
-                    if f.lower().endswith(".md") and f not in [converted["docs"].get(k) for k in projects.DOC_KINDS
-                                                               if converted["docs"].get(f"{k}_source")]:
-                        ui.label(f"• {f}")
-                if media:
-                    ui.label(f"• 文档里的 {len(media)} 张图片（{Path(media[0]).parent.parent.as_posix()}/）")
-                ui.label("只提交这些文件，不动工作区里的其他改动。工作流在开发分支上建 worktree，"
-                         "文档必须在开发分支里才能被用到。").classes("text-gray-600 text-sm")
+            with ui.dialog() as dlg, ui.card().classes("max-w-3xl"):
+                if files:
+                    ui.label(f"保存时会把下面的文件提交到开发分支 {entry['target_branch']}：").classes("font-bold")
+                    media = [f for f in files if not f.lower().endswith(".md")]
+                    for kind in projects.DOC_KINDS:
+                        src = converted["docs"].get(f"{kind}_source")
+                        if src:
+                            ui.label(f"• {converted['docs'][kind]}（由 Word 版 {Path(src).name} 转换）")
+                    for f in files:
+                        if f.lower().endswith(".md") and f not in [converted["docs"].get(k) for k in projects.DOC_KINDS
+                                                                   if converted["docs"].get(f"{k}_source")]:
+                            ui.label(f"• {f}")
+                    if media:
+                        ui.label(f"• 文档里的 {len(media)} 张图片（{Path(media[0]).parent.parent.as_posix()}/）")
+                    ui.label("只提交这些文件，不动工作区里的其他改动。工作流在开发分支上建 worktree，"
+                             "文档必须在开发分支里才能被用到。").classes("text-gray-600 text-sm")
+                if impact["restart"]:
+                    ui.label("保存后，下面进行中的条目会从头开始（已做的方案、代码作废，按新设置重新做）：").classes(
+                        "font-bold text-orange-800")
+                    for line in impact["restart"]:
+                        ui.label(f"• {line}")
+                if impact["paused"]:
+                    ui.label("下面已暂停的条目，点「继续」时会从头开始：").classes("font-bold text-orange-800")
+                    for line in impact["paused"]:
+                        ui.label(f"• {line}")
+                if impact["restart"] or impact["paused"]:
+                    ui.label("只改「编译与模块」这一栏不会让条目重新开始；仓库、开发分支、SRS/SAD 改了才会。").classes(
+                        "text-gray-600 text-sm")
                 with ui.row():
-                    ui.button("提交并保存", on_click=lambda: (dlg.close(), do_save(entry))).props("color=positive")
+                    ui.button("提交并保存" if files else "保存", on_click=lambda: (dlg.close(), do_save(entry))
+                              ).props("color=positive")
                     ui.button("取消", on_click=dlg.close).props("flat")
             dlg.open()
 
@@ -617,8 +900,9 @@ def register_pages(backend: Backend) -> None:
                 ui.notify("保存失败：" + "；".join(problems), type="negative", multi_line=True)
                 return
             table.update_rows(backend.project_rows())
-            ui.notify(f"已保存工程 {saved}" + (f"，文档已提交到 {entry['target_branch']}（{sha[:8]}）" if sha else ""),
-                      type="positive")
+            ui.notify(f"已保存工程 {saved}" + (f"，文档已提交到 {entry['target_branch']}（{sha[:8]}）" if sha else "")
+                      + ("；" + "；".join(backend.restart_notes) if backend.restart_notes else ""),
+                      type="positive", multi_line=bool(backend.restart_notes))
             open_repo(entry["repo"])
 
         if name:
@@ -721,10 +1005,11 @@ def register_pages(backend: Backend) -> None:
         with ui.column().classes("w-full p-4"):
             ui.label("需求和问题按提交顺序逐个处理；待审核、需要人工处理的会高亮。审核请在 Claude Code 里用 req-pipeline skill 操作。"
                      ).classes("text-gray-600")
+            stall_banner()
             table = ui.table(columns=columns, rows=backend.requirements(), row_key="id").classes("w-full")
             table.add_slot("body-cell-status", r'''
                 <q-td :props="props">
-                  <q-badge :color="{pending_approval:'orange', blocked:'red', done:'green', rejected:'grey'}[props.row.raw_status] || 'blue'">
+                  <q-badge :color="{pending_approval:'orange', blocked:'red', done:'green', push_pending:'amber', rejected:'grey', paused:'purple', cancelled:'grey-6'}[props.row.raw_status] || 'blue'">
                     {{ props.value }}</q-badge>
                 </q-td>''')
             table.add_slot("body-cell-kind", r'''
@@ -836,6 +1121,106 @@ def register_pages(backend: Backend) -> None:
     @ui.page("/req/{rid}")
     def detail_page(rid: str) -> None:
         frame(rid)
+        dialogs = ui.element("div")          # outside the refreshing body: an open dialog survives the 5 s refresh
+
+        def act(action: str) -> None:
+            from orchestrator.machine import ActionError
+            try:
+                msg = backend.control(rid, action)
+            except (ActionError, KeyError) as e:
+                ui.notify(str(e), type="negative", multi_line=True)
+            else:
+                ui.notify(msg, type="positive", multi_line=True)
+            body.refresh()
+
+        def confirm(text: str, action: str, label: str, color: str = "primary") -> None:
+            dialogs.clear()
+            with dialogs, ui.dialog() as dlg, ui.card():
+                ui.label(text).classes("whitespace-pre-wrap max-w-xl")
+                with ui.row():
+                    ui.button(label, on_click=lambda: (dlg.close(), act(action))).props(f"color={color}")
+                    ui.button("返回", on_click=dlg.close).props("flat")
+            dlg.open()
+
+        def open_edit() -> None:
+            req = backend.store().load(rid)
+            kind = kind_of(req)
+            fields = backend.fields(kind)
+            title0, values = backend.edit_values(rid)
+            dialogs.clear()
+            with dialogs, ui.dialog().props("persistent") as dlg, ui.card().classes("w-[900px] max-w-full max-h-[90vh] overflow-auto"):
+                ui.label(f"修改信息：{rid}").classes("text-lg font-bold")
+                if req["status"] == "paused":
+                    ui.label("保存修改后再点「继续」，会从头开始（和取消后重新提交的效果一样）。").classes("text-amber-800")
+                with ui.row().classes("w-full items-end gap-3 no-wrap"):
+                    proj = ui.select(backend.project_choices(), value=req["project"],
+                                     label="工程（开发和验证都在该工程里进行）").classes("grow min-w-0")
+                    branch = ui.select(backend.branch_choices(req["project"]), value=req.get("dev_branch") or "",
+                                       label="开发分支（本条目）").classes("w-80")
+                proj.on_value_change(lambda e: branch.set_options(backend.branch_choices(e.value), value=""))
+                ui.label("分支列表是仓库里的本地分支；新分支请先在仓库里创建。工程本身的目录和默认开发分支在「项目信息」页修改。"
+                         ).classes("text-gray-600 text-sm")
+                title = ui.input("标题", value=title0).classes("w-full")
+                widgets = field_widgets(fields)
+                for k, w in widgets.items():
+                    v = values.get(k)
+                    if v:
+                        if isinstance(w, ui.select) and v not in (w.options or []):
+                            w.set_options(list(w.options or []) + [v])
+                        w.value = v
+                files: list[tuple[str, bytes]] = []
+                if any(f["type"] == "attachments" for f in fields):
+                    if req.get("attachments"):
+                        ui.label("已有附件：" + "、".join(a["name"] for a in req["attachments"])).classes("text-gray-600")
+                    files = attachment_box(next(f for f in fields if f["type"] == "attachments"))
+
+                def save() -> None:
+                    vals = {k: str(w.value or "") for k, w in widgets.items() if w.visible}
+                    ok, msgs = backend.update_item(rid, vals, title.value or "", list(files),
+                                                   project=proj.value, dev_branch=branch.value or "")
+                    if not ok:
+                        ui.notify("不能保存：" + "；".join(msgs), type="negative", multi_line=True)
+                        return
+                    dlg.close()
+                    ui.notify("已保存修改", type="positive")
+                    body.refresh()
+                with ui.row():
+                    ui.button("保存修改", icon="save", on_click=save).props("color=positive")
+                    ui.button("放弃", on_click=dlg.close).props("flat")
+            dlg.open()
+
+        def control_bar(r: dict[str, Any]) -> None:
+            """Pause / continue / cancel / edit. Locked while a pause or cancel is still being carried out."""
+            status = r["status"]
+            if status in ("done", "rejected", "cancelled"):
+                return
+            ctl = backend.pending_control(rid)
+            with ui.row().classes("items-center gap-2"):
+                if ctl:
+                    ui.spinner(size="sm")
+                    ui.label(f"正在{control.LABEL[ctl['action']]}，等待当前步骤停止…（完成前不能进行其他操作）"
+                             ).classes("text-amber-800")
+                buttons = []
+                if status == "paused":
+                    buttons.append(ui.button("修改信息", icon="edit", on_click=open_edit).props("outline"))
+                    restart = backend.workflow().would_restart(r)
+                    text = ("暂停期间修改过信息（这个条目的信息或工程设置），继续将**从头开始**：删除 worktree 和分支，"
+                            "作废已有方案，从设计重新做。" if restart else
+                            f"暂停期间没有修改信息，将从中断处（{STATUS_TEXT.get(r.get('paused_from') or '', r.get('paused_from') or '排队')}）继续，"
+                            "这一步从头重做。").replace("**", "")
+                    buttons.append(ui.button("继续", icon="play_arrow",
+                                             on_click=lambda: confirm(text, "continue", "继续")).props("color=primary"))
+                else:
+                    if status == "new":
+                        buttons.append(ui.button("修改信息", icon="edit", on_click=open_edit).props("outline"))
+                    buttons.append(ui.button("暂停", icon="pause",
+                                             on_click=lambda: act("pause")).props("outline color=primary"))
+                buttons.append(ui.button("取消", icon="stop", on_click=lambda: confirm(
+                    f"取消 {rid}：结束正在进行的工作，删除它的 worktree 和分支。取消后不能再继续。", "cancel",
+                    "确认取消", "negative")).props("outline color=negative"))
+                if ctl:
+                    for b in buttons:
+                        b.disable()
 
         @ui.refreshable
         def body() -> None:
@@ -849,11 +1234,23 @@ def register_pages(backend: Backend) -> None:
             with ui.row().classes("items-center gap-3"):
                 ui.badge(KIND_LABEL[kind], color="deep-orange" if kind == "bug" else "teal").props("outline")
                 ui.label(f"{r['id']}  {r['title']}").classes("text-xl font-bold")
-            ui.label(f"状态：{STATUS_TEXT.get(r['status'], r['status'])}    工程：{r['project']}"
+            entry = backend.cfg()["projects"].get(r["project"]) or {}
+            eff = projects.item_branch(r, entry)
+            why = "本条目指定" if r.get("dev_branch") and not r.get("target_branch") else (
+                "开发中" if r.get("target_branch") else "跟随工程设置")
+            ui.label(f"状态：{STATUS_TEXT.get(r['status'], r['status'])}{'（未推送）' if r.get('push_pending') else ''}    工程：{r['project']}    开发分支：{eff}（{why}）"
                      + (f"    {reqsheet.ID_LABEL[kind]}：{r['source_req_id']}" if r.get("source_req_id") else "")
                      ).classes("text-base")
             if r.get("block_reason"):
                 ui.label(f"blocked 原因：{r['block_reason']}").classes("text-red-700")
+            control_bar(r)
+            activity = backend.live_activity(rid)
+            if activity:
+                with ui.column().classes("w-full gap-0 p-2 rounded bg-slate-50 text-slate-700"):
+                    ui.label("正在进行（agent 最近的动作，每 5 秒刷新；设计、编码、单元验证每步通常 5～30 分钟）"
+                             ).classes("text-sm font-bold")
+                    for line in activity:
+                        ui.label(line).classes("text-sm font-mono")
             with ui.expansion("问题内容" if kind == "bug" else "需求内容", value=True).classes("w-full"):
                 if kind == "bug":
                     ui.label(fields.get("description", {}).get("label", "问题现象")).classes("font-bold")
@@ -888,6 +1285,7 @@ def register_pages(backend: Backend) -> None:
                     ui.label(f"{h['time'][5:19].replace('T', ' ')}  {h['actor']}  "
                              f"{STATUS_TEXT.get(h['from'] or '', h['from'] or '-')} → {STATUS_TEXT.get(h['to'], h['to'])}  {h['note'][:300]}")
         with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-2"):
+            stall_banner()
             body()
         ui.timer(5.0, body.refresh)
 

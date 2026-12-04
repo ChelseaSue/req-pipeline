@@ -14,9 +14,10 @@ import os
 import re
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ID_RE = re.compile(r"^(REQ|BUG)-(\d+)\.json$")
 KIND_PREFIX = {"requirement": "REQ", "bug": "BUG"}
@@ -38,12 +39,36 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+RETRY_S, RETRY_STEP_S = 5.0, 0.05
+
+
+def _retry(fn: Callable[[], Any]) -> Any:
+    """Run a file operation, retrying briefly on PermissionError.
+
+    On Windows, replacing or opening a file fails with "access denied" while another process (the 研发工作台 page
+    refreshes every 5 s, an editor, the virus scanner) has it open at that moment. Once this killed the background
+    loop when it moved BUG-001 out of the queue (lesson 29); such a clash lasts milliseconds.
+    """
+    deadline = time.monotonic() + RETRY_S
+    while True:
+        try:
+            return fn()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(RETRY_STEP_S)
+
+
+def _read(path: Path) -> dict[str, Any]:
+    return json.loads(_retry(lambda: path.read_text(encoding="utf-8")))
+
+
 def _atomic_write(path: Path, text: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, path)
+        _retry(lambda: os.replace(tmp, path))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -69,7 +94,7 @@ class Store:
             p = self.path(rid)
             if not p.exists():
                 raise KeyError(f"没有这个需求：{rid}")
-            return json.loads(p.read_text(encoding="utf-8"))
+            return _read(p)
 
     def save(self, req: dict[str, Any]) -> None:
         with self._lock:
@@ -79,7 +104,7 @@ class Store:
     def all(self) -> list[dict[str, Any]]:
         """All work items (requirements and bugs) in submission order: the serial queue takes the oldest first."""
         with self._lock:
-            items = [json.loads(p.read_text(encoding="utf-8")) for p in self.req_dir.iterdir() if ID_RE.match(p.name)]
+            items = [_read(p) for p in self.req_dir.iterdir() if ID_RE.match(p.name)]
         # created_at has one-second resolution: `seq` (one counter across both kinds) orders items of the same second
         return sorted(items, key=lambda r: (r.get("created_at", ""), r.get("seq", 0), r["id"][:3], int(r["id"][4:])))
 
@@ -99,9 +124,18 @@ class Store:
                 problems.append(f"附件 {name} 超过 {MAX_ATTACHMENT_BYTES // 1024 // 1024} MB")
         return problems
 
-    def _save_attachments(self, rid: str, files: list[tuple[str, bytes]]) -> list[dict[str, Any]]:
+    def add_attachments(self, req: dict[str, Any], files: list[tuple[str, bytes]]) -> list[dict[str, Any]]:
+        """Records of files added to an existing item (names unique among its attachments)."""
+        existing = list(req.get("attachments") or [])
+        problems = self.check_attachments([(a["name"], b"") for a in existing] + list(files))
+        if problems:
+            raise ValueError("；".join(problems))
+        return self._save_attachments(req["id"], files, {a["name"].lower() for a in existing})
+
+    def _save_attachments(self, rid: str, files: list[tuple[str, bytes]],
+                          taken: set[str] | None = None) -> list[dict[str, Any]]:
         """Write the files to attachments/<id>/ (duplicate names get a counter). Returns their records."""
-        out, used = [], set()
+        out, used = [], set(taken or ())
         if not files:
             return out
         folder = self.attach_dir / rid
@@ -137,7 +171,7 @@ class Store:
         with self._lock:
             rid = self._next_id(kind)
             t = now_iso()
-            seq = 1 + max((json.loads(p.read_text(encoding="utf-8")).get("seq", 0)
+            seq = 1 + max((_read(p).get("seq", 0)
                            for p in self.req_dir.iterdir() if ID_RE.match(p.name)), default=0)
             req: dict[str, Any] = {
                 "id": rid, "kind": kind, "seq": seq, "project": project, "title": title, "description": description,

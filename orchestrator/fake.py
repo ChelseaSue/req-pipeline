@@ -17,6 +17,7 @@ DEFAULT_DATA: dict[str, dict[str, Any]] = {
     "review_b": {"scores": {"A": 6, "B": 8}, "recommend": "B", "comments": "（假评审）"},
     "doc_update": {"updated_docs": ["docs/SRS.md", "docs/SAD.md"], "summary": "（假）"},
     "develop": {"changed_files": ["src/button/button.c"], "summary": "（假）"},
+    "build_setup": {"summary": "（假）编译适配", "command": "fake-build"},
     "build_check": {"exit_code": 0},
     "unit_verify": {"passed": True, "design_deviation": "", "cases": 5, "coverage": {"statement": 100, "branch": 100}},
     "merging": {"merge_commit": "fake0000"},
@@ -24,10 +25,13 @@ DEFAULT_DATA: dict[str, dict[str, Any]] = {
 
 
 class FakeExecutor:
-    def __init__(self, script: dict[str, list[Any]] | None = None, modules: list[str] | None = None):
+    def __init__(self, script: dict[str, list[Any]] | None = None, modules: list[str] | None = None,
+                 build_ready: bool = True):
+        self.build_ready = build_ready          # False: no build command yet -> 编译适配 after develop
         self.script = {k: list(v) for k, v in (script or {}).items()}
         self.modules = modules or ["button"]
         self.calls: list[tuple[str, str]] = []        # (req id, step)
+        self.events: list[tuple[str, str]] = []       # (action, req id): discard_uncommitted, cleanup_snapshots
         self.commits: list[tuple[str, str]] = []
         self.approved: list[str] = []
         self.abandoned: list[str] = []
@@ -41,6 +45,8 @@ class FakeExecutor:
         if isinstance(item, Exception):
             raise item
         if item == "ok":
+            if step == "build_setup":
+                self.build_ready = True                  # the adapted command is saved for the project
             return Outcome("ok", dict(DEFAULT_DATA.get(step, {})), run={"attempts": 1, "duration_s": 0.0})
         return Outcome(item, message=f"fake {item} in {step}", run={"attempts": 1, "duration_s": 0.0})
 
@@ -51,9 +57,20 @@ class FakeExecutor:
         req["feature_branch"] = branch_name(req)
         req["worktree"] = f"fake-wt/{req['id']}"
 
+    def repush(self, req: dict[str, Any]) -> tuple[bool, str]:
+        self.events.append(("repush", req["id"]))
+        req["push_pending"] = False
+        return True, "（假）已推送"
+
     def on_abandoned(self, req: dict[str, Any]) -> list[str]:
         self.abandoned.append(req["id"])
         return []
+
+    def discard_uncommitted(self, req: dict[str, Any]) -> None:
+        self.events.append(("discard_uncommitted", req["id"]))
+
+    def cleanup_snapshots(self, req: dict[str, Any]) -> None:
+        self.events.append(("cleanup_snapshots", req["id"]))
 
     def on_rewind(self, req: dict[str, Any], to: str) -> None:
         self.commits = [c for c in self.commits if c[0] != req["id"]]
@@ -63,3 +80,6 @@ class FakeExecutor:
 
     def changed_modules(self, req: dict[str, Any]) -> list[str]:
         return list(self.modules)
+
+    def needs_build_setup(self, req: dict[str, Any]) -> bool:
+        return not self.build_ready

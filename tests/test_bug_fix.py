@@ -1,5 +1,6 @@
 """Bug fixes (问题修复): BUG-xxx work items through the same 1.0 flow, document update only when the approved analysis
 says the fix changes requirements / architecture, attachments handed to the agents through the workspace."""
+import re
 from pathlib import Path
 
 import pytest
@@ -84,7 +85,7 @@ def test_bug_without_document_impact_skips_doc_update_and_reaches_done(env, repo
     to_approval(wf)
     req = store.load(bid)
     assert req["status"] == "done", req["block_reason"]
-    assert req["feature_branch"] == f"bugfix/{bid}"
+    assert re.fullmatch(r"bugfix-\d{8}-long-press-a", req["feature_branch"])     # lesson 38: bugfix-<date>-<slug>
     steps = [c["step"] for c in runner.calls]
     assert "doc_update" not in steps and "跳过文档更新" in req["outputs"]["doc_update"]["summary"]
     design = runner.calls[0]
@@ -133,7 +134,7 @@ def test_requirement_still_updates_documents_whatever_doc_impact_says(env, repo)
     wf.approve(rid, "A", "同意")
     wf.tick()
     assert any(c["step"] == "doc_update" for c in runner.calls)
-    assert store.load(rid)["feature_branch"] == f"feature/{rid}"
+    assert re.fullmatch(r"req-\d{8}-long-press-a", store.load(rid)["feature_branch"])
 
 
 # ------------------------------------------------------------------ web backend

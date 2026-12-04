@@ -58,7 +58,9 @@ def make_workflow(fake: bool, fake_agents: bool = False) -> Workflow:
         from orchestrator.executor import RealExecutor
         from orchestrator.steps import AgentSteps
         executor = RealExecutor(cfg, home().runs, agent_steps=AgentSteps(cfg, home(), on_event=print_progress))
-    return Workflow(make_store(), executor, max_failures=cfg.get("max_failures", 3))
+    from orchestrator.projects import project_fp_reader
+    return Workflow(make_store(), executor, max_failures=cfg.get("max_failures", 3), runs_dir=home().runs,
+                    project_fp=project_fp_reader(home().config))
 
 
 def cmd_init(a) -> None:
@@ -97,7 +99,15 @@ def cmd_doctor(a) -> None:
 
 def cmd_package(a) -> None:
     from orchestrator.config import CODE_ROOT
-    from orchestrator.package import PackageError, build
+    from orchestrator.package import PackageError, build, sync_dir
+    if a.dir:
+        try:
+            notes = sync_dir(Path(a.dir))
+        except PackageError as e:
+            sys.exit(str(e))
+        for n in notes:
+            print(n)
+        return
     try:
         path, notes = build(Path(a.out) if a.out else CODE_ROOT.parent / "release")
     except PackageError as e:
@@ -105,6 +115,15 @@ def cmd_package(a) -> None:
     print(f"安装包：{path}")
     for n in notes:
         print(n)
+
+
+def cmd_control(a) -> None:
+    """pause / continue / cancel: the same rules as the buttons of the 研发工作台 detail page."""
+    from orchestrator.web import Backend
+    try:
+        print(Backend(home()).control(a.id, a.cmd, a.note))
+    except (ActionError, KeyError) as e:
+        sys.exit(str(e))
 
 
 def cmd_new(a) -> None:
@@ -141,6 +160,11 @@ def cmd_show(a) -> None:
     print(f"{r['id']} [{r['status']}] {r['title']}  （工程 {r['project']}，设计轮次 {r['design']['round']}）")
     if r["block_reason"]:
         print(f"  blocked 原因：{r['block_reason']}")
+    if r["status"] == "blocked":
+        from orchestrator.machine import blocked_step
+        print(f"  卡住的步骤：{blocked_step(r) or '（未知）'}（恢复时一般 --to 这一步）")
+    if r.get("push_pending"):
+        print(f"  未推送：{r.get('push_problem', '')}（能连上远程后执行 push {r['id']}）")
     if r["feedback"]:
         print(f"  待处理反馈：{r['feedback']['from']} / {r['feedback']['kind']}：{r['feedback']['detail']}")
     if r["worktree"]:
@@ -234,6 +258,7 @@ def _main() -> None:
     sub.add_parser("doctor", help="环境自检：Python 依赖、git、agent CLI、单元验证工具链、工作目录、skills").set_defaults(fn=cmd_doctor)
     s = sub.add_parser("package", help="打安装包（只含已提交的文件）")
     s.add_argument("--out", default=None, help="输出目录，默认程序目录旁的 release/")
+    s.add_argument("--dir", default=None, help="不打 zip，直接同步到这个目录（发布用的 git 仓库，同步后自己提交）")
     s.set_defaults(fn=cmd_package)
 
     s = sub.add_parser("skills", help="检查 / 同步 agent 的 skill 目录（以 req-pipeline/skills 为准）")
@@ -258,6 +283,12 @@ def _main() -> None:
     s.set_defaults(fn=cmd_show)
 
     sub.add_parser("kick", help="在后台启动一次主循环（run --once）；已在运行时不重复启动").set_defaults(fn=cmd_kick)
+    for name, text in (("pause", "暂停（正在运行的 agent 会被结束，这一步继续时重做）"),
+                       ("continue", "继续已暂停的条目（暂停期间改过信息则从头开始）"),
+                       ("cancel", "取消（结束运行、清理 worktree 和分支；不能再继续）")):
+        s = sub.add_parser(name, help=text)
+        s.add_argument("id"); s.add_argument("--note", default="")
+        s.set_defaults(fn=cmd_control)
 
     s = sub.add_parser("serve", help="启动研发工作台网页（录入需求和问题、上传需求表、研发列表、项目信息）")
     s.add_argument("--port", type=int, default=8765); s.add_argument("--open", action="store_true", help="启动后用应用窗口打开")
@@ -284,8 +315,13 @@ def _main() -> None:
     s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
     s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).abandon(a.id, a.comment)))
 
+    s = sub.add_parser("push", help="重新推送：合并时没推送成功（标了未推送）的条目，把临时分支和开发分支推送到远程")
+    s.add_argument("id"); s.add_argument("--note", default="")
+    s.set_defaults(fn=lambda a: _human(lambda: print(make_workflow(False, False).repush(a.id, a.note))))
+
     s = sub.add_parser("resume", help="把 blocked 的需求改回某个状态")
-    s.add_argument("id"); s.add_argument("--to", required=True); s.add_argument("--note", default="")
+    s.add_argument("id"); s.add_argument("--to", default="", help="不写：从卡住时的状态恢复")
+    s.add_argument("--note", default="")
     s.add_argument("--reset-counters", action="store_true"); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
     s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).resume(a.id, a.to, a.note, a.reset_counters)))
 
@@ -311,6 +347,9 @@ def _main() -> None:
     a.fn(a)
 
 
+TICK_ATTEMPTS, TICK_RETRY_S = 3, 2.0
+
+
 def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print) -> None:
     """Advance the pipeline. With once=True: until it needs a human or is idle, then return.
 
@@ -321,8 +360,20 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print) -> Non
     while True:
         with InstanceLock(lock_path):
             flag.unlink(missing_ok=True)
+            errors = 0
             while True:
-                what = wf.tick()
+                try:
+                    what = wf.tick()
+                    errors = 0
+                except Exception as e:           # an I/O hiccup must not end the loop silently (lesson 29)
+                    import traceback
+                    errors += 1
+                    out(f"{time.strftime('%H:%M:%S')}  出错（第 {errors} 次）：{type(e).__name__}: {e}\n"
+                        + traceback.format_exc())
+                    if errors >= TICK_ATTEMPTS:
+                        raise
+                    time.sleep(TICK_RETRY_S)
+                    continue
                 if what:
                     out(f"{time.strftime('%H:%M:%S')}  {what}")
                     continue

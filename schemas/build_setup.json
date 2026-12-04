@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "how": {
+      "type": "string"
+    },
+    "self_test": {
+      "type": "object",
+      "properties": {
+        "ran": {
+          "type": "boolean"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ran",
+        "passed",
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "needs_human": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "summary",
+    "how",
+    "self_test",
+    "needs_human"
+  ],
+  "additionalProperties": false
+}

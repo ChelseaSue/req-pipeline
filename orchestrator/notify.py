@@ -45,6 +45,9 @@ def message(req: dict[str, Any], to: str, note: str) -> str:
     elif to == "done":
         merge = (req.get("artifacts") or {}).get("merge_commit", "")
         lines.append(f"已合并到 {req.get('target_branch')}（{merge[:8]}），改动模块：{', '.join(req.get('changed_modules') or []) or '无'}")
+        if req.get("push_pending"):
+            lines.append(f"未推送到远程：{(req.get('push_problem') or '')[:200]}")
+            lines.append(f"处理：能连上远程后，在研发工作台详情页点「重新推送」，或在 Claude Code 里说「重新推送 {req['id']}」")
     else:
         lines.append(note[:300])
     return "\n".join(lines)

@@ -18,7 +18,8 @@ PROPOSAL = {"A": "# 方案甲\n用定时器计数实现长按检测。", "B": "#
 
 def design_result(side):
     return {"summary": f"摘要{side}", "modules": ["button"], "files": ["src/button/button.c"],
-            "doc_impact": {"srs": True, "sad": True, "reason": "新增长按行为"}, "proposal_md": PROPOSAL[side]}
+            "doc_impact": {"srs": True, "sad": True, "reason": "新增长按行为"}, "proposal_md": PROPOSAL[side],
+            "branch_slug": f"long-press-{side.lower()}"}
 
 
 def review_result(rec):
@@ -31,7 +32,8 @@ class FakeRunner:
         self.calls = []
         self.results = results or {}
 
-    def __call__(self, agent, spec, prompt, *, workdir, timeout_s, schema, log_base, policy, rules, retries, on_event):
+    def __call__(self, agent, spec, prompt, *, workdir, timeout_s, schema, log_base, policy, rules, retries, on_event,
+                 stop_requested=None):
         step = Path(log_base).name.split(".")[0]
         self.calls.append({"step": step, "agent": agent, "prompt": prompt, "rules": rules, "workdir": Path(workdir),
                            "policy": policy, "cli": spec.cli, "log_base": Path(log_base)})
@@ -179,8 +181,10 @@ def test_full_flow_with_fake_agents_reaches_done(env, repo):
     to_approval(wf)
     req = store.load(rid)
     assert req["status"] == "done", req["block_reason"]
-    log = sh(repo, "log", "--format=%s", f"{TARGET}^2", "-4")
-    assert "[REQ-001][unit_verify]" in log and "[REQ-001][develop]" in log and "[REQ-001][doc_update]" in log
+    # lesson 38: the per-step commits are squashed into one before the push and the merge
+    assert sh(repo, "rev-parse", f"{TARGET}^2^") == sh(repo, "rev-parse", f"{TARGET}^1")
+    msg = sh(repo, "log", "-1", "--format=%B", f"{TARGET}^2")
+    assert msg.startswith("[REQ-001] ") and "方案：摘要B" in msg and "改动：" in msg and "单元验证：" in msg
 
 
 # ------------------------------------------------------------------ 4b: doc_update
@@ -257,7 +261,7 @@ def test_doc_update_without_changes_warns(env):
 # ------------------------------------------------------------------ 4c: develop
 DEV_RESULT = {"summary": "button 增加长按检测", "changes": [{"file": "src/button/button.c", "description": "长按计数"}],
               "must_fix": [{"item": "MUSTFIX-FOR-B", "status": "done", "note": "已处理"}],
-              "self_build": {"ran": True, "passed": True, "note": "无警告"}, "build_command": "",
+              "self_build": {"ran": True, "passed": True, "note": "无警告"}, "build_env_problem": {"is_env_problem": False, "reason": ""},
               "deviations": []}
 
 

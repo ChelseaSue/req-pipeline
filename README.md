@@ -29,6 +29,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python -m pytest -q                 :: 全部测试（不调用真实 agent）
 .venv\Scripts\python req.py doctor                :: 环境自检
 .venv\Scripts\python req.py package               :: 打安装包到 ..\release\（只含已提交的文件，先提交再打包）
+.venv\Scripts\python req.py package --dir ..\release\req-pipeline   :: 不打 zip，同步到发布用的 git 仓库，在那里检查后自己提交
 ```
 
 改动 `skills/` 后运行 `req skills sync` 同步到 agent。版本号在 `orchestrator/__init__.py`。

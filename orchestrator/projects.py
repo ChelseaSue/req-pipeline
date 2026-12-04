@@ -241,13 +241,39 @@ def detect_builds(repo: str | Path, branch: str, tracked: list[str] | None = Non
 
 
 def effective_build(project: dict[str, Any], req: dict[str, Any] | None = None) -> tuple[str, str, str]:
-    """(command, clean_command, source) used by the build gate. source: "config" (项目信息 / projects.yaml),
-    "develop" (recognised by the develop step of this requirement), or "" (none: the gate is skipped)."""
+    """(command, clean_command, source) used by the build gate. source: "build_setup" (adapted by this item's
+    编译适配 step and not saved to the project, i.e. a project written by hand in projects.yaml), "config"
+    (项目信息 / projects.yaml, including what 编译适配 saved there), or "" (none yet: 编译适配 runs first)."""
+    own = ((req or {}).get("outputs", {}).get("build_setup") or {})
+    if own.get("command") and not own.get("saved_to_project"):
+        return own["command"], "", "build_setup"
     b = project.get("build") or {}
     if b.get("command"):
         return b["command"], b.get("clean_command") or "", "config"
-    found = ((req or {}).get("outputs", {}).get("develop") or {}).get("build_command") or ""
-    return (found, "", "develop") if found else ("", "", "")
+    return "", "", ""
+
+
+BUILD_DIR = "_build"            # under worktree_root: the build wrapper written by 编译适配, shared by the items
+
+
+def adapted_build_dir(project: dict[str, Any]) -> Path:
+    """Where the adapted build wrapper of a project lives: next to the worktrees, outside the repository and
+    outside the working directory (agents may run it; they must never see the working directory)."""
+    return Path(project["worktree_root"]) / BUILD_DIR
+
+
+def save_build(home: Home, name: str, build: dict[str, Any]) -> bool:
+    """Merge `build` into the build settings of a project registered on the web page. False for a project written
+    by hand in projects.yaml (the page and the workflow never rewrite that file)."""
+    path = home.projects_dir / f"{safe_name(name)}.yaml"
+    if not path.is_file():
+        return False
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data["build"] = {**(data.get("build") or {}), **build}
+    head = path.read_text(encoding="utf-8").splitlines(True)
+    comment = head[0] if head and head[0].startswith("#") else ""
+    path.write_text(comment + yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return True
 
 
 def doc_target(repo: str | Path, filename: str, source_path: str | None, other_docs: list[str]) -> str:
@@ -311,11 +337,83 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
         "docs": doc_info(repo, target),
         "swdd_dir": _swdd_dir(tracked),
         "unit_test": {"root": "unit_test", "deliverables": False},
-        "worktree_root": (home.root / "worktrees" / safe_name(repo.name)).as_posix(),
+        "worktree_root": default_worktree_root(repo.name).as_posix(),
     })
     if not roots:
         info["problems"].append("没找到常见的源码目录，请手动填写模块根目录")
     return info
+
+
+def item_branch(req: dict[str, Any], project: dict[str, Any]) -> str:
+    """The development branch of one work item: the branch it is already working against (after approval), else
+    the branch chosen for this item in 修改信息 (dev_branch), else the project's development branch."""
+    return req.get("target_branch") or req.get("dev_branch") or project.get("target_branch") or ""
+
+
+def local_branches(repo: str | Path) -> list[str]:
+    if not repo or not Path(repo).is_dir():
+        return []
+    out = gitops.git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads", check=False).stdout
+    return [b for b in out.splitlines() if b]
+
+
+# The 编译与模块 card of the 项目信息 page: read fresh by the build gate / unit verification each time
+SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "worktree_root")
+DEFAULT_UNIT_TEST = {"root": "unit_test", "deliverables": False}
+
+
+def _norm_path(p: Any) -> str:
+    s = str(p or "").replace("\\", "/").rstrip("/")
+    return s.casefold() if os.name == "nt" else s
+
+
+def fingerprint(entry: dict[str, Any] | None) -> str:
+    """Short hash of the project settings that the work already done depends on: repository, development branch,
+    SRS / SAD (paths, plus docs.commit when new documents were committed), unit test settings. An item in progress
+    or paused starts over when it changes (user rule).
+
+    The 编译与模块 card (SOFT_KEYS: build / clean command, module roots, SWDD folder, worktree root) is left out on
+    purpose: the build gate and unit verification read those fresh each time, an item's worktree keeps its path and
+    snapshots are found by name (gitops.remove_snapshots), so a running / paused item carries on with the new values.
+    Paths are normalised so that saving the page unchanged (other slashes, defaults filled in) is no change."""
+    import hashlib
+    import json
+    e = entry or {}
+    docs = e.get("docs") or {}
+    key = {"repo": _norm_path(e.get("repo")), "target_branch": e.get("target_branch") or "",
+           "docs": {k: _norm_path(docs.get(k)) for k in ("srs", "sad")} | {"commit": docs.get("commit") or ""},
+           "unit_test": e.get("unit_test") or DEFAULT_UNIT_TEST}
+    return hashlib.sha1(json.dumps(key, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def project_fp_reader(config_path: Path):
+    """project_fp for Workflow: reads the configuration fresh each time (it may change while a loop runs)."""
+    def fp(req: dict[str, Any]) -> str:
+        from orchestrator.config import load_config
+        try:
+            return fingerprint(load_config(config_path)["projects"].get(req["project"]))
+        except (SystemExit, Exception):              # noqa: BLE001 - no fingerprint, no restart decision from it
+            return ""
+    return fp
+
+
+def default_worktree_root(name: str) -> Path:
+    """Where the design snapshots and per-item worktrees go: %LOCALAPPDATA%/req-pipeline/worktrees/<name>.
+
+    Not inside the working directory: agents must not reach it (other proposals, results), and the isolation
+    check looks for its path in their logs (lesson 30: the first default put worktrees there). Not next to the
+    repository either: that parent folder may itself be a git repository (a superproject).
+    """
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
+    return Path(base) / "req-pipeline" / "worktrees" / safe_name(name)
+
+
+def _inside(child: str | Path, parent: str | Path) -> bool:
+    try:
+        Path(child).resolve().relative_to(Path(parent).resolve())
+        return True
+    except ValueError:
+        return False
 
 
 def modules_in(tracked: list[str], roots: list[str]) -> list[str]:
@@ -380,16 +478,27 @@ def validate_project(entry: dict[str, Any], pending: set[str] | frozenset[str] =
             problems.append(f"{label} 文件不存在（开发分支 {branch} 里没有）：{path}")
     if not entry.get("module_roots"):
         problems.append("没有设置模块根目录")
-    if not entry.get("worktree_root"):
+    wt = entry.get("worktree_root")
+    if not wt:
         problems.append("没有设置 worktree 根目录")
+    else:
+        from orchestrator.config import home as current_home
+        if _inside(wt, current_home().root):
+            problems.append(f"worktree 根目录不能放在工作目录里（agent 不能接触工作目录）：{wt}；"
+                            f"建议改为 {default_worktree_root(repo.name).as_posix()}")
+        elif _inside(wt, repo):
+            problems.append(f"worktree 根目录不能放在仓库里面：{wt}")
     return problems
 
 
 def save_project(home: Home, name: str, entry: dict[str, Any]) -> Path:
-    keep = ("repo", "target_branch", "worktree_root", "build", "docs", "module_roots", "unit_test")
+    keep = ("repo", "target_branch", "worktree_root", "build", "docs", "module_roots", "unit_test", "push", "remote")
     data = {k: entry[k] for k in keep if k in entry}
     home.projects_dir.mkdir(parents=True, exist_ok=True)
     path = home.projects_dir / f"{safe_name(name)}.yaml"
+    if path.exists():                    # set by hand in the file, not on the page (lesson 38): keep them
+        old = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data.update({k: old[k] for k in ("push", "remote") if k in old and k not in data})
     path.write_text("# Registered from the web page (研发工作台 · 项目信息). Same keys as an entry under projects: in projects.yaml.\n"
                     + yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
     return path

@@ -1,4 +1,9 @@
-"""Optional build command and optional SRS / SAD; Word documents converted to Markdown on the 项目信息 page."""
+"""Optional build command and optional SRS / SAD; Word documents converted to Markdown on the 项目信息 page.
+
+Build commands: the workflow knows no build system. Without a command, or after a build failure that is the
+environment's fault, the 编译适配 step (an agent) works out from the reference script / notes a person gave how to
+build the worktree and writes .req-build/build.cmd; after one automatic try a person decides (user decision).
+"""
 import shutil
 import zipfile
 from pathlib import Path
@@ -11,18 +16,46 @@ from tests.test_gitops import BUILD, TARGET, repo, sh, write  # noqa: F401  (fix
 from tests.test_steps import DEV_RESULT, code_edit, env, to_approval, uv_edit  # noqa: F401
 from tests.test_web_backend import detected, home  # noqa: F401
 
+PASS = "@echo off\r\necho build ok\r\nexit /b 0\r\n"
+MISSING_TOOL = "@echo off\r\nno_such_tool_abc app.ewp -build Debug\r\n"
+
 
 def no_placeholders(runner):
     for c in runner.calls:
         assert "{{" not in c["prompt"] and "{{" not in c["rules"], (c["step"], c["prompt"][:200])
 
 
-def develop_with(build_command, text="int button(void) { return 2; }\n"):
+def develop_with(env_problem=False, reason="", text="int button(void) { return 2; }\n"):
     def edit(wd):
         code_edit(wd, text)
-        return {**DEV_RESULT, "self_build": {"ran": False, "passed": False, "note": "未配置编译命令"},
-                "build_command": build_command}
+        return {**DEV_RESULT, "self_build": {"ran": False, "passed": False, "note": ""},
+                "build_env_problem": {"is_env_problem": env_problem, "reason": reason}}
     return edit
+
+
+def build_setup_with(script=PASS, needs_human="", touch=None, passed=True):
+    def adapt(wd):
+        if script is not None:
+            (wd / ".req-build").mkdir(exist_ok=True)
+            (wd / ".req-build" / "build.cmd").write_bytes(script.encode("utf-8"))
+        if touch:
+            (wd / touch).write_text("changed by build_setup\n", encoding="utf-8")
+        return {"summary": "用 build.cmd 编译", "how": "调用编译工具编译工程", "needs_human": needs_human,
+                "self_test": {"ran": script is not None, "passed": passed, "note": "0 errors"}}
+    return adapt
+
+
+def doc_edit(wd):
+    from tests.test_steps import doc_edit as edit
+    return edit(wd)
+
+
+def until(wf, store, rid, status, limit=20):
+    for _ in range(limit):
+        if store.load(rid)["status"] == status:
+            return
+        wf.tick()
+    assert store.load(rid)["status"] == status, store.load(rid)["block_reason"]
 
 
 # ------------------------------------------------------------------ no SRS / SAD, no build command
@@ -30,7 +63,8 @@ def test_no_documents_and_no_build_command_still_reach_done(env, repo):
     h, cfg, store, wf, runner, rid = env
     cfg["projects"]["demo"]["docs"] = {"swdd_dir": "docs/swdd"}
     cfg["projects"]["demo"]["build"] = {}
-    runner.results["develop"] = develop_with("")
+    runner.results["develop"] = develop_with()
+    runner.results["build_setup"] = build_setup_with(PASS)
     runner.results["unit_verify"] = lambda wd: uv_edit(wd, deviation=["与方案原文不同：计数器放在 button 内"])
     to_approval(wf)
     wf.approve(rid, "B", "同意")
@@ -38,57 +72,120 @@ def test_no_documents_and_no_build_command_still_reach_done(env, repo):
     req = store.load(rid)
     assert req["status"] == "done", req["block_reason"]
     steps = [c["step"] for c in runner.calls]
-    assert "doc_update" not in steps                                     # nothing to update, no agent call
-    assert req["outputs"]["doc_update"]["skipped"] and req["outputs"]["build_check"]["skipped"]
+    assert "doc_update" not in steps and steps.index("develop") < steps.index("build_setup")
+    assert req["outputs"]["doc_update"]["skipped"] and req["outputs"]["build_check"]["exit_code"] == 0
     design = runner.calls[0]["prompt"]
-    assert "本工程没有软件需求规范（SRS）、软件架构设计（SAD）" in design and "开发步骤会从工程文件识别" in design
+    assert "本工程没有软件需求规范（SRS）、软件架构设计（SAD）" in design and "由编译适配步骤确定" in design
     dev = next(c for c in runner.calls if c["step"] == "develop")
-    assert "本工程没有 SRS / SAD" in dev["prompt"] and "build_command" in dev["prompt"]
+    assert "本工程没有 SRS / SAD" in dev["prompt"] and "还没有编译命令" in dev["prompt"]
     assert not any(t.startswith(("Bash", "PowerShell")) for t in dev["policy"].allowed_tools)   # nothing to run
-    assert "不要运行任何命令" in dev["rules"]
-    uv = next(c for c in runner.calls if c["step"] == "unit_verify")
-    assert "本工程没有 SAD" in uv["prompt"] and "编译门禁已跳过" in uv["prompt"]
-    out = req["outputs"]["unit_verify"]
-    assert out["design_deviation"] == "" and any("无 SAD" in n for n in out["notes"])
+    bs = next(c for c in runner.calls if c["step"] == "build_setup")
+    assert "工程还没有编译命令" in bs["prompt"] and "没有提供" in bs["prompt"] and "%CD%" in bs["prompt"]
+    assert "Bash(.req-build/build.cmd *)" in bs["policy"].allowed_tools and "Edit" in bs["policy"].allowed_tools
+    assert str(Path(repo).parent) in bs["policy"].add_dirs and ".req-build/" in bs["rules"]
+    out = req["outputs"]["build_setup"]
+    assert out["command"].endswith('build.cmd"') and out["saved_to_project"] is False   # projects.yaml: not rewritten
+    assert (Path(cfg["projects"]["demo"]["worktree_root"]) / "_build" / "build.cmd").read_bytes() == PASS.encode()
+    assert not any(f.startswith(".req-build") for f in gitops.tracked_files(repo, TARGET))   # never committed
     no_placeholders(runner)
 
 
-def test_build_command_recognised_by_develop_is_used_by_the_gate(env, repo):
+def test_build_setup_gets_the_reference_script_and_the_notes(env, repo, tmp_path):
     h, cfg, store, wf, runner, rid = env
-    cfg["projects"]["demo"]["build"] = {"timeout_s": 30}
-    runner.results["doc_update"] = lambda wd: __import__("tests.test_steps", fromlist=["doc_edit"]).doc_edit(wd)
-    runner.results["develop"] = develop_with("exit 3")                     # wrong command first
+    ref = tmp_path / "super" / "build_all.bat"
+    write(ref, "@echo off\r\nrem builds the bootloader and the application, then merges\r\n")
+    cfg["projects"]["demo"]["build"] = {"reference": str(ref), "notes": "只编 APP，Debug 配置"}
+    runner.results["doc_update"] = doc_edit
+    runner.results["develop"] = develop_with()
+    runner.results["build_setup"] = build_setup_with(PASS)
     to_approval(wf)
     wf.approve(rid, "B", "同意")
-    for _ in range(3):                                                    # doc_update, develop, build_check
-        wf.tick()
+    until(wf, store, rid, "unit_verify")
+    bs = next(c for c in runner.calls if c["step"] == "build_setup")
+    assert str(ref) in bs["prompt"] and "builds the bootloader and the application" in bs["prompt"]
+    assert "只编 APP，Debug 配置" in bs["prompt"] and str(ref.parent) in bs["policy"].add_dirs
+
+
+def test_environment_failure_gets_one_build_setup_then_a_person_then_works_after_resume(env, repo):
+    h, cfg, store, wf, runner, rid = env
+    cfg["projects"]["demo"]["build"] = {"command": "no_such_build_tool_xyz app.ewp", "timeout_s": 30}
+    runner.results["doc_update"] = doc_edit
+    runner.results["develop"] = develop_with()
+    runner.results["build_setup"] = build_setup_with(MISSING_TOOL)
+    to_approval(wf)
+    wf.approve(rid, "B", "同意")
+    until(wf, store, rid, "blocked")
+    req = store.load(rid)
+    assert [r["step"] for r in req["runs"]][-4:] == ["develop", "build_check", "build_setup", "build_check"]
+    assert "编译适配后仍未解决" in req["block_reason"] and "恢复到「编译适配」" in req["block_reason"]
+    assert req["counters"]["build_fail"] == 0                              # not the code's fault
+    bs = next(c for c in runner.calls if c["step"] == "build_setup")
+    assert "no_such_build_tool_xyz" in bs["prompt"]                       # it sees the failing command and its output
+    assert "不是内部或外部命令" in bs["prompt"] or "not recognized" in bs["prompt"]
+
+    runner.results["build_setup"] = build_setup_with(PASS)
+    wf.resume(rid, "build_setup", "参考脚本在 D:/super/build_all.bat，只编 APP")
+    until(wf, store, rid, "unit_verify")
+    last = [c for c in runner.calls if c["step"] == "build_setup"][-1]
+    assert "参考脚本在 D:/super/build_all.bat，只编 APP" in last["prompt"]          # the resume note reaches it
+    assert "（已有上次适配生成的版本" in last["prompt"]                          # improves the previous script
+
+
+def test_develop_can_say_a_build_failure_is_not_a_code_problem(env, repo):
+    h, cfg, store, wf, runner, rid = env
+    cfg["projects"]["demo"]["build"] = {"command": "exit 3", "timeout_s": 30}
+    runner.results["doc_update"] = doc_edit
+    runner.results["develop"] = develop_with()
+    to_approval(wf)
+    wf.approve(rid, "B", "同意")
+    until(wf, store, rid, "develop", 3)
+    until(wf, store, rid, "build_check", 3)
+    wf.tick()                                                              # exit 3: counted, back to develop
     req = store.load(rid)
     assert req["status"] == "develop" and req["counters"]["build_fail"] == 1
-    assert "exit 3" in req["outputs"]["develop"]["warnings"][-1]
-    runner.results["develop"] = develop_with(BUILD)                       # corrected after the feedback
+    runner.results["develop"] = develop_with(True, "日志显示编译脚本找不到依赖文件夹，代码没有错误")
     wf.tick()
-    feedback = runner.calls[-1]["prompt"]
-    assert "上一轮开发从工程文件识别" in feedback and "`exit 3`" in feedback
-    wf.tick()
+    rework = [c for c in runner.calls if c["step"] == "develop"][-1]
+    assert "build_env_problem" in rework["prompt"] and "不要修改代码" in rework["prompt"]
     req = store.load(rid)
-    assert req["status"] == "unit_verify", req["block_reason"]
-    assert "开发步骤从工程文件识别" in req["history"][-1]["note"]
-    no_placeholders(runner)
+    assert req["status"] == "build_setup" and req["counters"]["build_fail"] == 0
+    assert "代码没有错误" in req["history"][-1]["note"]
 
 
-def test_missing_build_tool_blocks_instead_of_reworking_the_code(env, repo):
-    """A tool that is not installed is an environment problem: three develop rounds cannot fix it."""
+def test_build_setup_may_not_touch_the_repository_and_says_what_a_person_must_provide(env, repo):
     h, cfg, store, wf, runner, rid = env
-    cfg["projects"]["demo"]["build"] = {"timeout_s": 30}
-    runner.results["doc_update"] = lambda wd: __import__("tests.test_steps", fromlist=["doc_edit"]).doc_edit(wd)
-    runner.results["develop"] = develop_with("no_such_build_tool_xyz app.ewp -build Debug")
+    cfg["projects"]["demo"]["build"] = {}
+    runner.results["doc_update"] = doc_edit
+    runner.results["develop"] = develop_with()
+    runner.results["build_setup"] = build_setup_with(None, needs_human="本机没有安装 IAR，请安装或提供编译服务器",
+                                                     touch="src/button/button.c")
     to_approval(wf)
     wf.approve(rid, "B", "同意")
-    for _ in range(3):
-        wf.tick()
+    until(wf, store, rid, "blocked")
     req = store.load(rid)
-    assert req["status"] == "blocked" and "编译工具不存在" in req["block_reason"]
-    assert req["counters"]["build_fail"] == 0
+    assert "本机没有安装 IAR" in req["block_reason"] and "恢复到「编译适配」" in req["block_reason"]
+    assert req["runs"][-1]["repo_changes_discarded"] == ["src/button/button.c"]
+    assert "changed by build_setup" not in (Path(req["worktree"]) / "src" / "button" / "button.c").read_text()
+
+
+def test_adapted_command_is_saved_for_a_page_registered_project_only(tmp_path):
+    from orchestrator.config import Home
+    h = Home(tmp_path / "home")
+    projects.save_project(h, "demo", {"repo": "D:/r", "target_branch": "main", "build": {"command": "", "notes": "只编 APP"}})
+    assert projects.save_build(h, "demo", {"command": '"C:/wt/_build/build.cmd"', "adapted": {"by": "BUG-001"}})
+    import yaml
+    text = (h.projects_dir / "demo.yaml").read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    assert data["build"] == {"command": '"C:/wt/_build/build.cmd"', "notes": "只编 APP", "adapted": {"by": "BUG-001"}}
+    assert text.startswith("# Registered from the web page")
+    assert projects.save_build(h, "written-by-hand", {"command": "x"}) is False
+
+
+def test_every_cmd_message_for_a_bad_tool_path_counts_as_an_environment_problem():
+    from orchestrator.executor import NOT_FOUND_MARKERS
+    for msg in ("'x' 不是内部或外部命令，也不是可运行的程序", "系统找不到指定的路径。", "The system cannot find the path specified.",
+                "文件名、目录名或卷标语法不正确。", "The filename, directory name, or volume label syntax is incorrect."):
+        assert any(m in msg for m in NOT_FOUND_MARKERS), msg
 
 
 def test_build_whose_tool_is_missing_is_offered_but_not_prefilled(tmp_path, home, monkeypatch):
@@ -99,17 +196,16 @@ def test_build_whose_tool_is_missing_is_offered_but_not_prefilled(tmp_path, home
     assert info["builds"][0]["note"] and info["build"]["command"] == ""
 
 
-def test_configured_build_command_wins_over_what_develop_reports(env, repo):
+def test_configured_build_command_may_be_run_by_develop(env, repo):
     h, cfg, store, wf, runner, rid = env
-    runner.results["doc_update"] = lambda wd: __import__("tests.test_steps", fromlist=["doc_edit"]).doc_edit(wd)
-    runner.results["develop"] = develop_with("rm -rf /")
+    runner.results["doc_update"] = doc_edit
+    runner.results["develop"] = develop_with()
     to_approval(wf)
     wf.approve(rid, "B", "同意")
     wf.tick(); wf.tick()
-    req = store.load(rid)
-    assert req["outputs"]["develop"]["build_command"] == "echo ok"
+    assert store.load(rid)["status"] == "build_check"                     # a command exists: no 编译适配
     dev = next(c for c in runner.calls if c["step"] == "develop")
-    assert "Bash(echo ok)" in dev["policy"].allowed_tools
+    assert "Bash(echo ok)" in dev["policy"].allowed_tools and "不要为了让编译通过去修改工程配置" in dev["prompt"]
 
 
 def test_only_sad_is_updated_when_the_project_has_no_srs(env, repo):
@@ -159,10 +255,12 @@ def test_detect_iar_keil_cmake_from_the_development_branch(tmp_path):
 
 
 def test_effective_build_order():
-    assert projects.effective_build({"build": {"command": "make", "clean_command": "make clean"}},
-                                    {"outputs": {"develop": {"build_command": "x"}}}) == ("make", "make clean", "config")
-    assert projects.effective_build({"build": {}}, {"outputs": {"develop": {"build_command": "IarBuild a.ewp"}}}) == \
-        ("IarBuild a.ewp", "", "develop")
+    cfg = {"build": {"command": "make", "clean_command": "make clean"}}
+    assert projects.effective_build(cfg, {"outputs": {}}) == ("make", "make clean", "config")
+    own = {"outputs": {"build_setup": {"command": '"C:/wt/_build/build.cmd"', "saved_to_project": False}}}
+    assert projects.effective_build(cfg, own) == ('"C:/wt/_build/build.cmd"', "", "build_setup")   # hand-written project
+    saved = {"outputs": {"build_setup": {"command": "old", "saved_to_project": True}}}
+    assert projects.effective_build(cfg, saved) == ("make", "make clean", "config")        # the page setting wins
     assert projects.effective_build({}, {"outputs": {}}) == ("", "", "")
 
 

@@ -46,27 +46,44 @@ def _ranges(nums: list[int]) -> str:
     return ','.join(out)
 
 
-def _uncovered_lines(build: Path, root: Path, filters: list[str]) -> dict:
-    """Uncovered line numbers per file, from gcovr's JSON report.
+def _line_details(build: Path, root: Path, filters: list[str]) -> dict:
+    """Per-file line and branch detail, from gcovr's JSON report.
 
-    They are what turns an unexplained "target not reached" row in the report
-    into a reviewable statement about which code is missing and why.
+    The uncovered line numbers turn an unexplained "target not reached" row in
+    the report into a reviewable statement about which code is missing and why.
+    The covered lines and the per-line branch counts let a caller judge only
+    part of a file - for example the lines a change touched - instead of the
+    whole module: `{file: {"uncovered": ranges, "covered": ranges,
+    "branches": {"<line>": [covered, total]}}}`.
     (The text report wraps long file names onto their own line, so it is not
     parsed; the JSON carries the same line data unambiguously.)
     """
     proc = subprocess.run(_gcovr_cmd(build, root, filters) + ['--json', '-'],
                           capture_output=True, text=True, errors='replace')
-    missing: dict[str, str] = {}
+    details: dict[str, dict] = {}
     try:
         data = json.loads(proc.stdout or '{}')
     except json.JSONDecodeError:
-        return missing
+        return details
     for f in data.get('files', []):
-        nums = sorted({int(l['line_number']) for l in f.get('lines', [])
-                       if not l.get('gcovr/noncode') and int(l.get('count', 0)) == 0})
-        if nums:
-            missing[f.get('file', '')] = _ranges(nums)
-    return missing
+        hits: dict[int, int] = {}
+        branches: dict[int, list[int]] = {}
+        for l in f.get('lines', []):
+            if l.get('gcovr/noncode'):
+                continue
+            n = int(l['line_number'])
+            hits[n] = hits.get(n, 0) + int(l.get('count', 0))
+            counts = [int(b.get('count', 0)) for b in l.get('branches', [])]
+            if counts:                    # the same line may be listed once per test executable
+                prev = branches.get(n, [])
+                merged = [a + b for a, b in zip(prev, counts)] + prev[len(counts):] + counts[len(prev):]
+                branches[n] = merged
+        details[f.get('file', '')] = {
+            'uncovered': _ranges(sorted(n for n, c in hits.items() if c == 0)),
+            'covered': _ranges(sorted(n for n, c in hits.items() if c > 0)),
+            'branches': {str(n): [sum(1 for c in b if c > 0), len(b)] for n, b in sorted(branches.items())},
+        }
+    return details
 
 
 def gcovr_summary(build: Path, root: Path, filters: list[str]) -> dict:
@@ -81,12 +98,15 @@ def gcovr_summary(build: Path, root: Path, filters: list[str]) -> dict:
     except json.JSONDecodeError as exc:
         return {'error': f'cannot parse gcovr output: {exc}'}
 
-    missing = _uncovered_lines(build, root, filters)
+    detail = _line_details(build, root, filters)
     files = []
     for f in data.get('files', []):
+        d = detail.get(f.get('filename'), {})
         files.append({
             'file': f.get('filename'),
-            'uncovered_lines': missing.get(f.get('filename'), ''),
+            'uncovered_lines': d.get('uncovered', ''),
+            'covered_lines': d.get('covered', ''),
+            'branch_lines': d.get('branches', {}),
             'line_percent': f.get('line_percent'),
             'branch_percent': f.get('branch_percent'),
             'lines_total': f.get('line_total'),
