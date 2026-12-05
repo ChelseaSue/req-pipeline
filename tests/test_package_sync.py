@@ -20,7 +20,7 @@ def dest(tmp_path):
 
 
 def sync(repo, dest, tmp_path):
-    return sync_dir(dest, repo=repo, docs_src=tmp_path / "no-docs", markers=[])
+    return sync_dir(dest, repo=repo, markers=[])
 
 
 def test_sync_writes_the_release_and_commits_nothing(tmp_path, repo, dest):

@@ -3,7 +3,7 @@
 req-pipeline-v<version>-<date>-<commit>.zip (+ .sha256) with:
     req-pipeline/            the committed program files (git archive HEAD: no .venv, caches or uncommitted changes)
     req-pipeline/VERSION     version, commit, date
-    req-pipeline/docs/workflow/   the workflow description and flow chart (from ../workflow/v1.0, when present)
+    req-pipeline/docs/workflow/   the workflow description, flow chart and implementation steps (committed with the program)
 The package must not carry personal data: the build stops when the local user name, git e-mail or the proxy
 configured in the working directory shows up in any text file.
 """
@@ -24,7 +24,7 @@ from orchestrator import __version__
 from orchestrator.config import CODE_ROOT
 
 PREFIX = "req-pipeline/"
-WORKFLOW_DOCS = ("需求自动化工作流说明_v1.0.md", "需求自动化工作流_v1.0.drawio")
+WORKFLOW_DOCS = ("需求自动化工作流说明_v1.0.md", "需求自动化工作流_v1.0.drawio", "落地实施步骤_v1.0.md")   # in docs/workflow/
 TEXT_EXT = {".py", ".md", ".yaml", ".yml", ".json", ".txt", ".ps1", ".cmd", ".toml", ".drawio", ".rb", ".c", ".h"}
 
 
@@ -68,10 +68,9 @@ def _scan(name: str, data: bytes, markers: list[str]) -> list[str]:
     return [f"{name}：含有 {m}" for m in markers if m.lower() in text]
 
 
-def _entries(repo: Path, docs_src: Path | None, markers: list[str] | None) -> tuple[dict[str, bytes], list[str], str]:
+def _entries(repo: Path, markers: list[str] | None) -> tuple[dict[str, bytes], list[str], str]:
     """What goes into a release (paths under PREFIX -> bytes), notes for the user, and the commit."""
     repo = Path(repo)
-    docs_src = Path(docs_src) if docs_src else repo.parent / "workflow" / "v1.0"
     commit = _git(repo, "rev-parse", "--short", "HEAD")
     notes = []
     # Not stripped: each porcelain line starts with a 2-column status (" M x"); stripping the whole output would
@@ -92,23 +91,19 @@ def _entries(repo: Path, docs_src: Path | None, markers: list[str] | None) -> tu
                 entries[info.filename] = src.read(info)
     entries[PREFIX + "VERSION"] = (f"req-pipeline {__version__}\ncommit {commit}\nbuilt {time.strftime('%Y-%m-%d %H:%M')}\n"
                                    ).encode("utf-8")
-    added = []
-    for name in WORKFLOW_DOCS:
-        f = docs_src / name
-        if f.is_file():
-            entries[f"{PREFIX}docs/workflow/{name}"] = f.read_bytes()
-            added.append(name)
-    notes.append("已附带工作流文档：" + "、".join(added) if added else f"⚠ 没找到工作流文档（{docs_src}），包里不含流程图")
+    missing = [n for n in WORKFLOW_DOCS if f"{PREFIX}docs/workflow/{n}" not in entries]
+    if missing:
+        notes.append("⚠ 提交里没有这些工作流文档（应在 docs/workflow/）：" + "、".join(missing))
     leaks = [hit for name, data in entries.items() for hit in _scan(name, data, markers)]
     if leaks:
         raise PackageError("包里含有个人信息，已停止打包：\n" + "\n".join(leaks[:20]))
     return entries, notes, commit
 
 
-def build(out_dir: Path, repo: Path = CODE_ROOT, docs_src: Path | None = None,
+def build(out_dir: Path, repo: Path = CODE_ROOT,
           markers: list[str] | None = None) -> tuple[Path, list[str]]:
     """Write the package; returns (zip path, notes for the user). Raises PackageError."""
-    entries, notes, commit = _entries(repo, docs_src, markers)
+    entries, notes, commit = _entries(repo, markers)
     date = time.strftime("%Y%m%d")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -153,7 +148,7 @@ def _with_eol(data: bytes, style: str | None) -> bytes:
     return lf if style == "lf" else lf.replace(b"\n", b"\r\n")
 
 
-def sync_dir(dest: Path, repo: Path = CODE_ROOT, docs_src: Path | None = None,
+def sync_dir(dest: Path, repo: Path = CODE_ROOT,
              markers: list[str] | None = None) -> list[str]:
     """Write the release into a directory (a git repository the user commits and pushes) instead of a zip.
 
@@ -161,7 +156,7 @@ def sync_dir(dest: Path, repo: Path = CODE_ROOT, docs_src: Path | None = None,
     Files the previous release had and this one does not are deleted, but only inside the release's own
     directories and root files, so anything else in the repository (.gitignore, .gitattributes, ...) is kept.
     Nothing is committed. Returns notes for the user. Raises PackageError."""
-    entries, notes, commit = _entries(repo, docs_src, markers)
+    entries, notes, commit = _entries(repo, markers)
     files = {name[len(PREFIX):]: data for name, data in entries.items()}
     dest = Path(dest)
     if not dest.is_dir():

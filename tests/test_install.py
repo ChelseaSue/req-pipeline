@@ -14,7 +14,7 @@ from tests.test_gitops import sh, write
 # ------------------------------------------------------------------ package
 @pytest.fixture
 def program(tmp_path):
-    """A small program folder under git, plus a workflow docs folder next to it."""
+    """A small program folder under git, with the workflow documents committed in docs/workflow/."""
     root = tmp_path / "src" / "req-pipeline"
     root.mkdir(parents=True)
     sh(root, "init", "-q", "-b", "main")
@@ -22,9 +22,9 @@ def program(tmp_path):
     write(root / "SKILL.md", "# skill\n"); write(root / "req.py", "print('x')\n")
     write(root / "install.cmd", "@echo off\n"); write(root / "docs" / "安装与使用说明.md", "# 安装\n")
     write(root / ".gitignore", ".venv/\n"); write(root / ".venv" / "python.exe", "binary")
+    for name in package.WORKFLOW_DOCS:
+        write(root / "docs" / "workflow" / name, "# doc\n")
     sh(root, "add", "-A"); sh(root, "commit", "-q", "-m", "v1")
-    docs = tmp_path / "src" / "workflow" / "v1.0"
-    write(docs / "需求自动化工作流说明_v1.0.md", "# 说明\n"); write(docs / "需求自动化工作流_v1.0.drawio", "<mxfile/>")
     return root
 
 
@@ -35,7 +35,9 @@ def test_package_contains_committed_files_version_and_workflow_docs(program, tmp
     assert any("：SKILL.md、draft.txt" in n for n in notes), notes                # names intact (was "KILL.md")
     names = set(zipfile.ZipFile(path).namelist())
     assert {"req-pipeline/SKILL.md", "req-pipeline/req.py", "req-pipeline/install.cmd", "req-pipeline/VERSION",
-            "req-pipeline/docs/安装与使用说明.md", "req-pipeline/docs/workflow/需求自动化工作流_v1.0.drawio"} <= names
+            "req-pipeline/docs/安装与使用说明.md", "req-pipeline/docs/workflow/需求自动化工作流_v1.0.drawio",
+            "req-pipeline/docs/workflow/落地实施步骤_v1.0.md"} <= names
+    assert not any("没有这些工作流文档" in n for n in notes)
     assert not any(".venv" in n or "draft.txt" in n for n in names)
     assert any("draft.txt" in n for n in notes)                                   # uncommitted work is pointed out
     assert path.name.startswith("req-pipeline-v1.0.0-") and path.with_name(path.name + ".sha256").exists()
