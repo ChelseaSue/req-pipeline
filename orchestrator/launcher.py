@@ -102,12 +102,89 @@ def _edge() -> str | None:
     return None
 
 
-def open_app(port: int = DEFAULT_PORT) -> None:
-    edge = _edge()
-    if edge:
-        subprocess.Popen([edge, f"--app={url(port)}", "--window-size=1320,900"], close_fds=True)
+APP_WINDOW_PX = (2200, 1500)       # the app window on screen, in real pixels (user, 2026-12-05)
+
+
+def window_args(size_px: tuple[int, int], scale: float, screen_px: tuple[int, int] | None) -> list[str]:
+    """Edge takes --window-size / --window-position in scaled pixels (DIPs): convert from real pixels at the display
+    scaling, keep the window on the screen (at most 92 % of it) and centre it."""
+    w, h = size_px
+    if screen_px:
+        w, h = min(w, int(screen_px[0] * 0.92)), min(h, int(screen_px[1] * 0.92))
+    args = [f"--window-size={round(w / scale)},{round(h / scale)}"]
+    if screen_px:
+        args.append(f"--window-position={round((screen_px[0] - w) / 2 / scale)},{round((screen_px[1] - h) / 2 / scale)}")
+    return args
+
+
+def _display() -> tuple[float, tuple[int, int] | None]:
+    """(display scaling, screen size in real pixels) on Windows; (1.0, None) when unknown."""
+    if sys.platform != "win32":
+        return 1.0, None
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()                     # real pixels from GetSystemMetrics (this short-lived process only)
+        dpi = user32.GetDpiForSystem() if hasattr(user32, "GetDpiForSystem") else 96
+        return (dpi or 96) / 96, (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
+    except Exception:                                   # noqa: BLE001 - a convenience: fall back to the plain size
+        return 1.0, None
+
+
+def _workbench_windows() -> dict[int, str]:
+    """Visible top-level windows whose title has 研发工作台 (hwnd -> title); Windows only."""
+    import ctypes
+    from ctypes import wintypes
+    user32, found = ctypes.windll.user32, {}
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, buf, 256)
+        if user32.IsWindowVisible(hwnd) and "研发工作台" in buf.value:
+            found[hwnd] = buf.value
+        return True
+    user32.EnumWindows(each, 0)
+    return found
+
+
+def _place(hwnd: int, size_px: tuple[int, int], screen_px: tuple[int, int]) -> None:
+    """Centre the window at size_px real pixels (its visible frame: the invisible resize borders are added)."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    w, h = min(size_px[0], int(screen_px[0] * 0.92)), min(size_px[1], int(screen_px[1] * 0.92))
+    x, y = (screen_px[0] - w) // 2, (screen_px[1] - h) // 2
+    user32.ShowWindow(hwnd, 9)                          # SW_RESTORE: a maximised window cannot be resized
+    outer, frame = wintypes.RECT(), wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(outer))
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(frame), ctypes.sizeof(frame)) == 0:
+        dl, dt = frame.left - outer.left, frame.top - outer.top             # DWMWA_EXTENDED_FRAME_BOUNDS
+        dr, db = outer.right - frame.right, outer.bottom - frame.bottom
     else:
+        dl = dt = dr = db = 0
+    user32.SetWindowPos(hwnd, 0, x - dl, y - dt, w + dl + dr, h + dt + db, 0x0004)   # SWP_NOZORDER
+
+
+def open_app(port: int = DEFAULT_PORT, wait_s: float = 20) -> None:
+    """Open the workbench as an Edge app window of APP_WINDOW_PX real pixels, centred. Edge remembers the last
+    size of an app window and then ignores --window-size, so the new window is also resized once it is there."""
+    edge = _edge()
+    if not edge:
         webbrowser.open(url(port))
+        return
+    scale, screen = _display()
+    before = _workbench_windows() if screen else {}
+    subprocess.Popen([edge, f"--app={url(port)}", *window_args(APP_WINDOW_PX, scale, screen)], close_fds=True)
+    if not screen:
+        return
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        new = [hwnd for hwnd in _workbench_windows() if hwnd not in before]
+        if new:
+            _place(new[0], APP_WINDOW_PX, screen)
+            return
+        time.sleep(0.3)
 
 
 LEGACY_SHORTCUTS = ("需求工作台",)                # earlier names of the same shortcut

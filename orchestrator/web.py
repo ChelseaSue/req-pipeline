@@ -1,27 +1,24 @@
 """研发工作台: web pages for entering requirements and bugs, uploading requirement sheets, project settings,
 and following progress.
 
-`Backend` holds all logic (testable without a browser); the NiceGUI page functions only build widgets.
-Pages: /  研发列表 · /new 录入（需求 | 问题） · /upload 上传需求表 · /project 项目信息 · /req/<id> 详情
+`Backend` holds all logic (testable without a browser); the pages (web_pages.py, UI v4) only build widgets.
+Pages: /  任务列表 · /new 新建任务（单条录入 | 批量导入） · /req/<id> 任务详情 · /project 项目信息 · /stats 数据统计
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-import base64
 import time
 import json
 import re
 
 import yaml
 
-from orchestrator import control, docconv, folder_picker, gitops, launcher, projects, reqsheet
+from orchestrator import control, docconv, gitops, launcher, projects, reqsheet
 from orchestrator.config import Home, load_config
-from orchestrator.report import STATUS_TEXT, review_lines
-from orchestrator.steps import IMAGE_EXTS
-from orchestrator.store import KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, Store, kind_of
+from orchestrator.report import STATUS_TEXT
+from orchestrator.store import KIND_LABEL, Store, kind_of
 
 
 KICK_GRACE_S = 30                    # after a kick, the loop gets this long to take the lock
@@ -213,6 +210,83 @@ class Backend:
     def resume_pipeline(self) -> str:
         return self._kick(self.home)
 
+    # ---------------------------------------------------------- human decisions (审核 / blocked 处理)
+    def review_data(self, rid: str) -> dict[str, Any]:
+        """What the 审核 panel shows for a pending_approval item: both proposals, both reviews, earlier rounds."""
+        from orchestrator.steps import doc_impact_text
+        r = self.store().load(rid)
+        sides = {}
+        for side in ("A", "B"):
+            d = r["design"].get(side) or {}
+            sides[side] = {"summary": d.get("summary", ""), "modules": d.get("modules") or [],
+                           "chars": d.get("chars"), "file": d.get("file", ""),
+                           "doc_impact": doc_impact_text(d["doc_impact"]) if d.get("doc_impact") else "",
+                           "impact": d.get("doc_impact") or {}}
+        reviews = []
+        for key, who in (("by_agent1", "agent1"), ("by_agent2", "agent2")):
+            v = r["reviews"].get(key)
+            if v:
+                t = v.get("totals", {})
+                reviews.append({"who": who, "recommend": v.get("recommend"), "A": t.get("A"), "B": t.get("B"),
+                                "must_fix": list(v.get("must_fix") or [])})
+        recs = {v["recommend"] for v in reviews if v["recommend"] in ("A", "B")}
+        return {"round": r["design"]["round"], "proposals": sides, "reviews": reviews, "consensus": r.get("consensus"),
+                "suggested": recs.pop() if len(recs) == 1 else None,
+                "previous": [{"round": p["round"], "comment": p.get("comment", "")} for p in r.get("previous_rounds") or []]}
+
+    def proposal_text(self, rid: str, side: str) -> str:
+        """Full text of proposal A / B of the current design round ("" when the file is gone)."""
+        f = (self.store().load(rid)["design"].get(side) or {}).get("file") or ""
+        try:
+            return Path(f).read_text(encoding="utf-8") if f else ""
+        except OSError:
+            return ""
+
+    def resume_choices(self, rid: str) -> tuple[dict[str, str], str]:
+        """(step -> label for the 恢复到 select, the step the item was blocked in) for a blocked item."""
+        from orchestrator.machine import ON_OK, RESUMABLE, blocked_step
+        order = list(ON_OK)                               # pipeline order: design_a, ..., review_b, doc_update, ...
+        order.insert(order.index("review_b") + 1, "pending_approval")
+        steps = [s for s in order if s in RESUMABLE]
+        r = self.store().load(rid)
+        origin = blocked_step(r)                          # lesson 39: blocked -> blocked notes are skipped
+        return ({s: STATUS_TEXT.get(s, s) + ("（卡住的步骤）" if s == origin else "") for s in steps},
+                origin if origin in steps else "develop")
+
+    def decide(self, rid: str, action: str, comment: str = "", selected: str = "", to: str = "",
+               reset_counters: bool = False) -> str:
+        """A human decision from the detail page: approve / return / reject (待审核), resume / abandon (blocked).
+        Same rules as the CLI (machine.Workflow); the pipeline is started again where work follows.
+        Raises ActionError / GitError / KeyError with a message for the page."""
+        from orchestrator.machine import ActionError
+        wf = self.workflow()
+        comment = (comment or "").strip()
+        if action == "approve":
+            wf.approve(rid, selected, comment)
+            return f"已通过，选定方案 {selected}；" + self._kick(self.home)
+        if action == "return":
+            wf.return_(rid, comment)
+            return "已退回，两个 agent 将按意见重新设计；" + self._kick(self.home)
+        if action == "reject":
+            wf.reject(rid, comment)
+            return "已拒绝"
+        if action == "resume":
+            wf.resume(rid, to, comment, reset_counters)
+            return f"已恢复到「{STATUS_TEXT.get(to, to)}」；" + self._kick(self.home)
+        if action == "abandon":
+            wf.abandon(rid, comment)
+            return "已放弃（worktree 和分支已删除）"
+        if action == "push":                        # 重新推送 an item that finished 未推送 (lesson 38)
+            return wf.repush(rid, comment)
+        raise ActionError(f"未知操作 {action}")
+
+    def attention(self) -> list[dict[str, str]]:
+        """Items waiting for a person (待审核 / 需要人工处理), oldest first, for the list page banner."""
+        return [{"id": r["id"], "title": r["title"], "status": r["status"],
+                 "text": STATUS_TEXT.get(r["status"], r["status"]) + ("（未推送）" if r.get("push_pending") else "")}
+                for r in self.store().all()
+                if r["status"] in ("pending_approval", "blocked") or (r["status"] == "done" and r.get("push_pending"))]
+
     # ---------------------------------------------------------- which project the pages pre-select
     def remember_view(self, view: dict[str, Any]) -> None:
         """Called when the 项目信息 page shows a repository: a registered one becomes the default project of the
@@ -225,10 +299,51 @@ class Backend:
             self.set_ui_state(unsaved_repo=view["repo"])
 
     def default_project(self) -> str | None:
-        """The project the entry / upload pages pre-select: the last one used, else the first registered."""
+        """The project new tasks go into ("录入使用的工程", set on the 项目信息 page); before one is set, the last one
+        used, else the first registered."""
         names = list(self.cfg()["projects"])
-        last = self.ui_state().get("last_project")
-        return last if last in names else (names[0] if names else None)
+        state = self.ui_state()
+        for name in (state.get("entry_project"), state.get("last_project")):
+            if name in names:
+                return name
+        return names[0] if names else None
+
+    def set_entry_project(self, name: str) -> None:
+        if name in self.cfg()["projects"]:
+            self.set_ui_state(entry_project=name)
+
+    # ---------------------------------------------------------- UI v4 data (see webdata.py)
+    def agent_names(self) -> dict[str, str]:
+        from orchestrator.webdata import agent_names
+        return agent_names(self.cfg())
+
+    def task_rows(self) -> list[dict[str, Any]]:
+        """Every item for the 任务列表, newest first; the page filters by tab / search / project / kind / status."""
+        from orchestrator import webdata as wd
+        rows = []
+        for r in reversed(self.store().all()):
+            c = r["counters"]
+            rows.append({"id": r["id"], "title": r["title"], "kind": KIND_LABEL[kind_of(r)], "raw_kind": kind_of(r),
+                         "source_req_id": r.get("source_req_id", ""), "project": r["project"],
+                         "status": r["status"], "status_text": wd.status_text(r), "tone": wd.tone(r),
+                         "push_pending": bool(r.get("push_pending")), "history": wd.is_history(r),
+                         "fails": f"{c.get('build_fail', 0)} / {c.get('unit_verify_fail', 0)}",
+                         "updated": wd.short_time(r.get("updated_at", ""))})
+        return rows
+
+    def activity(self, rid: str) -> list[dict[str, str]]:
+        """The agent's latest actions as rows (time, who, verb, target) for 最近执行动作."""
+        from orchestrator.webdata import parse_activity
+        return parse_activity(self.live_activity(rid, lines=8), self.agent_names())
+
+    def detail(self, rid: str) -> dict[str, Any]:
+        """Everything the task page shows besides the panels' own data."""
+        from orchestrator import webdata as wd
+        r = self.store().load(rid)
+        entry = self.cfg()["projects"].get(r["project"]) or {}
+        return {"req": r, "status_text": wd.status_text(r), "tone": wd.tone(r), "stages": wd.stages(r),
+                "branch": wd.branch_info(r, entry), "failure": wd.last_failure(r), "timeline": wd.timeline(r),
+                "where": wd.where(r)}
 
     def unsaved_repo(self) -> str:
         """A repository recognised on the 项目信息 page but not saved as a project yet ("" when none)."""
@@ -498,800 +613,11 @@ def doc_status_text(state: str, path: str) -> tuple[str, str]:
     return "✖ 只支持 Markdown（.md）或 Word（.docx）", "text-red-700"
 
 
-# ------------------------------------------------------------------ pages
-
-def register_pages(backend: Backend) -> None:
-    from nicegui import app, run, ui
-
-    @app.get(launcher.PING_PATH)
-    def ping() -> str:                          # lets `open` know the server is up
-        return launcher.PING_TEXT
-
-    def frame(title: str) -> None:
-        ui.page_title(f"{title} · 研发工作台")
-        # compact drop zone: header only, no empty file list underneath; dashed border shows it accepts drops
-        ui.add_css(".drop-zone .q-uploader__list{display:none} .drop-zone{border:2px dashed #94a3b8}"
-                   ".drop-zone .q-uploader__subtitle{display:none}")
-        with ui.header().classes("items-center gap-6 bg-slate-800"):
-            ui.label("研发工作台").classes("text-lg font-bold")
-            for text, target in (("研发列表", "/"), ("录入", "/new"), ("上传表格", "/upload"), ("项目信息", "/project")):
-                ui.link(text, target).classes("text-white no-underline")
-
-    def project_picker() -> Any:
-        """Select among the registered projects; choosing / registering a project is done on the 项目信息 page."""
-        choices = backend.project_choices()
-        with ui.row().classes("w-full items-end gap-2 no-wrap"):
-            sel = ui.select(choices, label="工程（开发和验证都在该工程里进行）",
-                            value=backend.default_project()).classes("grow min-w-0")      # the last one used
-            ui.button("项目信息", icon="folder_open",
-                      on_click=lambda: ui.navigate.to(f"/project?name={sel.value}" if sel.value else "/project")
-                      ).props("outline")
-        unsaved = backend.unsaved_repo()
-        if unsaved:            # recognised on the 项目信息 page, but "保存项目信息" was never clicked (step 8 feedback)
-            with ui.row().classes("w-full items-center gap-2 p-2 rounded bg-amber-50 text-amber-900"):
-                ui.icon("warning")
-                ui.label(f"项目信息页识别的 {unsaved} 还没有保存登记，所以这里选不到它。").classes("grow")
-                ui.button("去保存", on_click=lambda: ui.navigate.to("/project")).props("flat dense no-caps")
-        elif not choices:
-            ui.label("还没有登记任何工程：请先到“项目信息”页选择工程目录。").classes("text-orange-700")
-        return sel
-
-    @contextmanager
-    def card(title: str, icon: str):
-        with ui.card().classes("w-full gap-2"):
-            with ui.row().classes("items-center gap-2"):
-                ui.icon(icon).classes("text-xl text-slate-600")
-                ui.label(title).classes("text-base font-bold")
-            yield
-
-    def stall_banner() -> None:
-        """A red bar when items wait but the background loop is not running, with a button to start it again.
-        Refreshes itself, so it disappears once the loop has picked the work up."""
-        @ui.refreshable
-        def bar() -> None:
-            why = backend.pipeline_stall()
-            if not why:
-                return
-            with ui.row().classes("w-full items-center gap-3 p-3 rounded bg-red-50 text-red-800"):
-                ui.icon("error").classes("text-xl")
-                ui.label(why + "点「启动后台处理」重新启动它。").classes("grow whitespace-pre-wrap")
-
-                def resume() -> None:
-                    ui.notify(backend.resume_pipeline(), type="positive", multi_line=True)
-                    bar.refresh()
-                ui.button("启动后台处理", icon="restart_alt", on_click=resume).props("color=negative")
-        bar()
-        ui.timer(5.0, bar.refresh)
-
-    def error_box(text: str) -> None:
-        with ui.row().classes("w-full items-start no-wrap gap-2 p-3 rounded bg-red-50 text-red-800"):
-            ui.icon("error").classes("text-xl")
-            ui.label(text).classes("whitespace-pre-wrap")
-
-    async def native_pick(fn: Any, *args: Any) -> str | None:
-        """Run a native dialog in a worker thread; None when unavailable, busy or cancelled."""
-        if not folder_picker.available():
-            ui.notify("本机无法弹出选择框，请直接填写路径", type="warning")
-            return None
-        chosen = await run.io_bound(fn, *args)
-        if chosen == folder_picker.BUSY:
-            ui.notify("选择框已经打开了，请在那个窗口里选择（可能被其他窗口挡住）", type="warning")
-            return None
-        return chosen or None
-
-    @ui.page("/project")
-    def project_page(name: str = "") -> None:
-        frame("项目信息")
-        st: dict[str, Any] = {"view": None, "uploads": {}, "w": {}}
-        with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-3"):
-            ui.label("已登记的工程").classes("text-lg font-bold")
-            columns = [{"name": "name", "label": "工程", "field": "name", "align": "left"},
-                       {"name": "repo", "label": "仓库", "field": "repo", "align": "left",
-                        "style": "white-space: normal; word-break: break-all; min-width: 240px"},
-                       {"name": "branch", "label": "开发分支", "field": "branch", "align": "left"},
-                       {"name": "source", "label": "来源", "field": "source", "align": "left"},
-                       {"name": "status", "label": "状态", "field": "status", "align": "left",
-                        "style": "white-space: normal; min-width: 220px"}]
-            table = ui.table(columns=columns, rows=backend.project_rows(), row_key="name").classes("w-full")
-            table.on("rowClick", lambda e: show_registered(e.args[1]["repo"]))
-            ui.label("点一行查看或修改；登记新工程请在下面选择目录。").classes("text-gray-600 text-sm")
-            ui.separator()
-            ui.label("选择工程目录").classes("text-lg font-bold")
-            ui.label("选任意目录即可，不必是 git 仓库本身：会在它所在的仓库、或它下面 3 层子目录里查找 git 仓库，"
-                     "并识别需求文档、架构文档、编译方式和模块目录。").classes("text-gray-600")
-            with ui.row().classes("w-full items-end gap-2 no-wrap"):
-                last = "" if name else backend.ui_state().get("last_folder", "")     # remembered from last time
-                path = ui.input("目录", value=last, placeholder=r"例如 D:\work").classes("grow min-w-0")
-                path.on("keydown.enter", lambda: do_scan())
-                ui.button("选择目录…", icon="folder_open", on_click=lambda: choose_dir())
-                ui.button("识别", icon="search", on_click=lambda: do_scan()).props("outline")
-            msg = ui.column().classes("w-full")
-            detail = ui.column().classes("w-full gap-3")
-
-        async def choose_dir() -> None:
-            chosen = await native_pick(folder_picker.pick_folder, "选择工程目录",
-                                       path.value or backend.ui_state().get("last_folder") or None)
-            if chosen:
-                path.value = chosen
-                do_scan()
-
-        def do_scan() -> None:
-            msg.clear()
-            detail.clear()
-            st["view"] = None
-            s = backend.scan_folder(path.value or "")
-            if path.value and Path(path.value.strip().strip('"')).is_dir():
-                backend.set_ui_state(last_folder=path.value.strip().strip('"'))
-            with msg:
-                if s["fatal"]:
-                    error_box(s["fatal"])
-                    ui.notify("没有找到可用的 git 仓库，请重新选择", type="negative")
-                    return
-                if s["note"]:
-                    ui.label("ℹ " + s["note"]).classes("text-blue-800")
-                if len(s["repos"]) > 1:
-                    ui.radio(s["repos"], value=s["repos"][0], on_change=lambda e: open_repo(e.value))
-            open_repo(s["repos"][0])
-
-        def show_registered(repo: str) -> None:
-            path.value = repo
-            msg.clear()
-            open_repo(repo)
-
-        def open_repo(repo: str, target: str | None = None) -> None:
-            st["uploads"] = {}
-            st["view"] = backend.project_view(repo, target)
-            backend.remember_view(st["view"])
-            render()
-
-        def roots_list() -> list[str]:
-            return [r.strip() for r in (st["w"]["roots"].value or "").split(",") if r.strip()]
-
-        def render() -> None:
-            v, w = st["view"], {}
-            st["w"] = w
-            detail.clear()
-            with detail:
-                if v["fatal"]:
-                    error_box(v["fatal"])
-                    return
-                if v["registered"]:
-                    ui.label(f"该仓库已登记为工程 {v['registered']}" +
-                             ("。它写在 projects.yaml 里，页面只展示、不修改，请直接编辑该文件。" if v["readonly"]
-                              else "，可以在下面修改后保存。")).classes("text-blue-800")
-                else:                       # recognising is not registering: say so where it cannot be missed
-                    with ui.row().classes("w-full items-center gap-3 p-3 rounded bg-amber-50 text-amber-900"):
-                        ui.icon("info").classes("text-xl")
-                        ui.label("这个工程还没有登记。检查下面识别出的信息（可以修改），然后点「保存项目信息」，"
-                                 "保存后才能在录入、上传页选择它。").classes("grow")
-                        ui.button("保存项目信息", icon="save", on_click=lambda: save()).props("color=positive")
-                with card("Git 仓库", "account_tree"):
-                    ui.label(f"仓库：{v['repo']}")
-                    ui.label("当前检出：" + (v["current_branch"] or "（游离 HEAD）")
-                             + (f"，有 {v['dirty']} 个未提交的文件（不影响工作流，工作流在单独的 worktree 里开发）"
-                                if v["dirty"] else "，工作区干净")).classes("text-gray-700")
-                    if v["remote"]:
-                        ui.label(f"远程 origin：{v['remote']}").classes("text-gray-700")
-                    w["branch"] = ui.select(v["branches"], value=v["target_branch"], label="开发分支（需求在它上面开发，完成后合入它）",
-                                            on_change=lambda e: change_branch(e.value)).classes("w-full")
-                    w["last"] = ui.label(f"开发分支最新提交：{v['last_commit']}").classes("text-gray-600 text-sm")
-                    w["name"] = ui.input("工程名", value=v["name"]).classes("w-full")
-                    if v["registered"]:
-                        w["name"].props("readonly hint='已登记的工程不能改名（已有需求在用这个名字）'")
-                st["docs_box"] = ui.column().classes("w-full gap-3")
-                render_docs()
-                with card("编译与模块", "build"):
-                    ui.label("这一栏随时可以改：进行中或已暂停的条目不会因此从头开始，后续编译和单元验证直接用新设置。"
-                             ).classes("text-gray-600 text-sm")
-                    w["build"] = ui.input("编译命令（可选）", value=v["build"]["command"]).classes("w-full").props(
-                        "hint='不填时，开发完成后由「编译适配」步骤按下面的参考脚本和说明写出编译脚本，编译通过后自动填到这里'")
-                    adapted = v["build"].get("adapted") or {}
-                    if adapted:
-                        ui.label(f"ℹ 当前编译命令由编译适配生成（{adapted.get('by', '')}，"
-                                 f"{str(adapted.get('at', ''))[:16].replace('T', ' ')}）：{adapted.get('summary', '')}"
-                                 ).classes("text-gray-700 text-sm")
-                    w["clean"] = ui.input("清理命令（可选，编译门禁先执行它，保证全量编译）",
-                                          value=v["build"].get("clean_command", "")).classes("w-full")
-                    if v.get("builds"):
-                        with ui.row().classes("items-center gap-2 flex-wrap"):
-                            ui.label("识别到的编译方式（点一下填入）：").classes("text-gray-700 text-sm")
-                            for b in v["builds"]:
-                                def use(_: Any = None, b: dict[str, str] = b) -> None:
-                                    w["build"].value, w["clean"].value = b["command"], b["clean_command"]
-                                ui.button(b["label"], on_click=use).props("dense flat no-caps color=primary")
-                        for b in v["builds"]:
-                            if b["note"]:
-                                ui.label(f"⚠ {b['label']}：{b['note']}").classes("text-orange-700 text-sm")
-                    else:
-                        ui.label("ℹ 开发分支里没找到 Makefile / IAR / Keil / CMake 工程文件；可以手动填写，"
-                                 "或留空由编译适配步骤确定。").classes("text-gray-600 text-sm")
-                    with ui.row().classes("w-full items-center gap-2 no-wrap"):
-                        w["ref"] = ui.input("参考编译脚本 / 程序（可选，可以在仓库外）",
-                                            value=v["build"].get("reference", "")).classes("grow").props(
-                            "hint='编译适配会读它（以及它调用的脚本），写出能在需求 worktree 里编译的脚本；原文件不会被改动'")
-
-                        async def pick_ref() -> None:
-                            chosen = await native_pick(folder_picker.pick_file, "选择参考编译脚本 / 程序", v["repo"],
-                                                       (("脚本 / 程序", "*.bat *.cmd *.ps1 *.sh *.py *.exe"), ("所有文件", "*.*")))
-                            if chosen:
-                                w["ref"].value = chosen
-                        ui.button("选择文件…", icon="attach_file", on_click=pick_ref).props("outline")
-                    w["build_notes"] = ui.textarea("编译说明（可选）", value=v["build"].get("notes", "")).classes(
-                        "w-full").props("autogrow hint='例如：只编 APP、用 Debug 配置。编译不通过时在这里补充，再恢复到「编译适配」'")
-                    w["roots"] = ui.input("模块根目录 *（逗号分隔；根目录下每个文件夹是一个模块）",
-                                          value=", ".join(v["module_roots"])).classes("w-full")
-                    mods = ui.label().classes("text-gray-600 text-sm")
-
-                    def show_mods(*_: Any) -> None:
-                        found = projects.modules_under(v["repo"], w["branch"].value, roots_list())
-                        mods.text = ("开发分支里识别到的模块：" + "、".join(m.split("/")[-1] for m in found)) if found \
-                            else "⚠ 开发分支里，模块根目录下没有子文件夹"
-                    w["roots"].on_value_change(show_mods)
-                    st["show_mods"] = show_mods
-                    show_mods()
-                    w["swdd"] = ui.input("SWDD 目录（单元验证时写入，没有会自动新建）", value=v["swdd_dir"]).classes("w-full")
-                    w["wt"] = ui.input("worktree 根目录（每个需求一个工作目录）", value=v["worktree_root"]).classes("w-full")
-                st["problems_box"] = ui.column().classes("w-full")
-                with ui.row().classes("gap-2"):
-                    save_btn = ui.button("保存项目信息", icon="save", on_click=lambda: save()).props("color=positive")
-                    if v["readonly"]:
-                        save_btn.disable()
-                    if v["registered"]:
-                        ui.button("去录入", icon="edit_note", on_click=lambda: ui.navigate.to("/new")).props("flat")
-
-        def render_docs() -> None:
-            v, box = st["view"], st["docs_box"]
-            box.clear()
-            with box:
-                for kind, d in v["docs"].items():
-                    doc_card(kind, d)
-
-        def doc_card(kind: str, d: dict[str, Any]) -> None:
-            v = st["view"]
-            uploads: dict[str, bytes] = st["uploads"]
-
-            def option_label(p: str) -> str:
-                word = p.lower().endswith(".docx")
-                if word:
-                    return f"{p}（Word 版，保存时转换成 {docconv.md_path_for(p)}）"
-                if p in uploads:
-                    return f"{p}（新加入，保存时提交到开发分支）"
-                hit = next((c for c in d["candidates"] if c["path"] == p), None)
-                return p if hit and hit["in_branch"] else f"{p}（开发分支里没有，保存时提交）"
-
-            with card(d["label"] + "（可选）", "description"):
-                opts = {c["path"]: option_label(c["path"]) for c in d["candidates"]}
-                sel = ui.select(opts, value=d["value"] or None, label="使用的文件（相对仓库根目录；Markdown 或 Word）",
-                                clearable=True).classes("w-full")
-                status = ui.label()
-
-                def update_status(*_: Any) -> None:
-                    p = sel.value or ""
-                    text, color = doc_status_text(projects.doc_state(v["repo"], st["w"]["branch"].value, p, uploads), p)
-                    status.text = text
-                    status.classes(replace=color)
-                sel.on_value_change(update_status)
-                st["w"][f"doc_{kind}"] = sel
-                update_status()
-
-                def add_doc(filename: str, data: bytes | None, source: str | None) -> None:
-                    if not filename.lower().endswith(projects.DOC_EXTS):
-                        ui.notify("只支持 Markdown（.md）或 Word（.docx）文件；旧版 .doc 请先另存为 .docx",
-                                  type="negative", multi_line=True)
-                        return
-                    others = [st["w"][f"doc_{k}"].value for k in v["docs"] if k != kind and st["w"].get(f"doc_{k}")]
-                    rel = projects.doc_target(v["repo"], filename, source, [o for o in others if o])
-                    if data is not None:
-                        uploads[rel] = data
-                        branch = st["w"]["branch"].value
-                        if gitops.exists_in(v["repo"], branch, rel):
-                            ui.notify(f"开发分支里已经有 {rel}，保存时会用新文件覆盖（旧版本仍在 git 历史里）",
-                                      type="warning", multi_line=True)
-                    opts[rel] = option_label(rel)
-                    sel.set_options(opts, value=rel)
-                    update_status()
-
-                async def pick_doc() -> None:
-                    start = v["repo"] + "/docs" if Path(v["repo"], "docs").is_dir() else v["repo"]
-                    chosen = await native_pick(folder_picker.pick_file, f"选择 {d['label']}（.md / .docx）", start,
-                                               (("Markdown / Word", "*.md *.docx"), ("所有文件", "*.*")))
-                    if chosen:
-                        inside = projects.relative_in(v["repo"], chosen)
-                        add_doc(Path(chosen).name, None if inside else Path(chosen).read_bytes(), chosen)
-
-                async def on_upload(e: Any) -> None:
-                    add_doc(e.file.name, await e.file.read(), None)
-                    up.reset()
-
-                if v["readonly"]:
-                    return
-                with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                    ui.button("选择文件…", icon="attach_file", on_click=pick_doc).props("outline")
-                    up = ui.upload(label=f"或把 {kind.upper()} 文件（.md / .docx）拖到这里（也可点右侧 +）", auto_upload=True,
-                                   on_upload=on_upload).props("accept=.md,.docx flat bordered color=grey-2 text-color=grey-9"
-                                                              ).classes("grow drop-zone")
-
-        def change_branch(branch: str) -> None:
-            v = st["view"]
-            current = {k: (st["w"][f"doc_{k}"].value or "") for k in v["docs"] if st["w"].get(f"doc_{k}")}
-            v["target_branch"] = branch
-            v["docs"] = projects.doc_info(v["repo"], branch, current)
-            st["w"]["last"].text = f"开发分支最新提交：{projects.last_commit(v['repo'], branch)}"
-            render_docs()
-            st["show_mods"]()
-
-        def gather() -> dict[str, Any]:
-            v, w = st["view"], st["w"]
-            return {"name": w["name"].value, "repo": v["repo"], "target_branch": w["branch"].value,
-                    "worktree_root": (w["wt"].value or "").strip(),
-                    "build": {"command": (w["build"].value or "").strip(), "clean_command": (w["clean"].value or "").strip(),
-                              "timeout_s": v["build"].get("timeout_s", 300),
-                              "reference": (w["ref"].value or "").strip().strip('"'),
-                              "notes": (w["build_notes"].value or "").strip(),
-                              # where the command came from, while it is still the adapted one
-                              **({"adapted": v["build"]["adapted"]} if v["build"].get("adapted") and
-                                 (w["build"].value or "").strip() == v["build"].get("command") else {})},
-                    "docs": {"srs": w["doc_srs"].value or "", "sad": w["doc_sad"].value or "",
-                             "swdd_dir": (w["swdd"].value or "").strip()},
-                    "module_roots": roots_list(),
-                    "unit_test": v.get("unit_test") or {"root": "unit_test", "deliverables": False}}
-
-        def show_problems(problems: list[str]) -> None:
-            box = st["problems_box"]
-            box.clear()
-            with box:
-                for p in problems:
-                    ui.label(f"✖ {p}").classes("text-red-700")
-
-        def save() -> None:
-            entry = gather()
-            try:
-                converted, files = backend.doc_files(entry, st["uploads"])
-            except docconv.ConversionError as e:
-                show_problems([str(e)])
-                return
-            problems = projects.validate_project(converted, pending=set(files))
-            show_problems(problems)
-            if problems:
-                ui.notify("还不能保存，请先处理红色的问题", type="negative")
-                return
-            impact = backend.restart_preview(converted, bool(files))
-            if not files and not impact["restart"] and not impact["paused"]:
-                do_save(entry)
-                return
-            with ui.dialog() as dlg, ui.card().classes("max-w-3xl"):
-                if files:
-                    ui.label(f"保存时会把下面的文件提交到开发分支 {entry['target_branch']}：").classes("font-bold")
-                    media = [f for f in files if not f.lower().endswith(".md")]
-                    for kind in projects.DOC_KINDS:
-                        src = converted["docs"].get(f"{kind}_source")
-                        if src:
-                            ui.label(f"• {converted['docs'][kind]}（由 Word 版 {Path(src).name} 转换）")
-                    for f in files:
-                        if f.lower().endswith(".md") and f not in [converted["docs"].get(k) for k in projects.DOC_KINDS
-                                                                   if converted["docs"].get(f"{k}_source")]:
-                            ui.label(f"• {f}")
-                    if media:
-                        ui.label(f"• 文档里的 {len(media)} 张图片（{Path(media[0]).parent.parent.as_posix()}/）")
-                    ui.label("只提交这些文件，不动工作区里的其他改动。工作流在开发分支上建 worktree，"
-                             "文档必须在开发分支里才能被用到。").classes("text-gray-600 text-sm")
-                if impact["restart"]:
-                    ui.label("保存后，下面进行中的条目会从头开始（已做的方案、代码作废，按新设置重新做）：").classes(
-                        "font-bold text-orange-800")
-                    for line in impact["restart"]:
-                        ui.label(f"• {line}")
-                if impact["paused"]:
-                    ui.label("下面已暂停的条目，点「继续」时会从头开始：").classes("font-bold text-orange-800")
-                    for line in impact["paused"]:
-                        ui.label(f"• {line}")
-                if impact["restart"] or impact["paused"]:
-                    ui.label("只改「编译与模块」这一栏不会让条目重新开始；仓库、开发分支、SRS/SAD 改了才会。").classes(
-                        "text-gray-600 text-sm")
-                with ui.row():
-                    ui.button("提交并保存" if files else "保存", on_click=lambda: (dlg.close(), do_save(entry))
-                              ).props("color=positive")
-                    ui.button("取消", on_click=dlg.close).props("flat")
-            dlg.open()
-
-        def do_save(entry: dict[str, Any]) -> None:
-            saved, problems, sha = backend.save_project_info(entry, st["uploads"])
-            show_problems(problems)
-            if problems:
-                ui.notify("保存失败：" + "；".join(problems), type="negative", multi_line=True)
-                return
-            table.update_rows(backend.project_rows())
-            ui.notify(f"已保存工程 {saved}" + (f"，文档已提交到 {entry['target_branch']}（{sha[:8]}）" if sha else "")
-                      + ("；" + "；".join(backend.restart_notes) if backend.restart_notes else ""),
-                      type="positive", multi_line=bool(backend.restart_notes))
-            open_repo(entry["repo"])
-
-        if name:
-            entry = backend.cfg()["projects"].get(name)
-            if entry and entry.get("repo"):
-                show_registered(entry["repo"])
-        elif path.value:            # the remembered folder: show what it is (registered or not) right away
-            do_scan()
-
-    def field_widgets(fields: list[dict[str, Any]]) -> dict[str, Any]:
-        """Form widgets for text / textarea / select fields (attachments are handled by attachment_box)."""
-        widgets: dict[str, Any] = {}
-        grid = ui.grid().classes("w-full grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1")
-        fields = [f for f in fields if f["type"] != "attachments"]
-        for f in fields:
-            label = f["label"] + (" *" if f.get("required") else "")
-            if f["type"] == "select":
-                # with_input + add-unique: values outside the (draft) option list can still be typed in
-                w = ui.select(f.get("options", []), label=label, value=f.get("default"),
-                              with_input=True, new_value_mode="add-unique", clearable=True)
-            elif f["type"] == "textarea":       # the hint is shown below the field, not as a placeholder
-                w = ui.textarea(label).props("autogrow")   # (a placeholder looked like an entered value)
-            else:
-                w = ui.input(label)
-            w.classes("w-full" + (" md:col-span-2" if f["type"] == "textarea" or f["key"] == "source_req_id" else ""))
-            if f.get("hint"):                   # set the prop value directly: a hint with quotes broke props("hint=...")
-                w._props["hint"] = str(f["hint"])
-            w.move(grid)
-            widgets[f["key"]] = w
-
-        def refresh_visibility(*_: Any) -> None:
-            values = {k: (w.value or "") for k, w in widgets.items()}
-            for f in fields:
-                widgets[f["key"]].set_visibility(reqsheet.visible(f, values))
-        for f in fields:
-            for dep in (f.get("show_if") or {}):
-                widgets[dep].on_value_change(refresh_visibility)
-        refresh_visibility()
-        return widgets
-
-    def attachment_box(f: dict[str, Any]) -> list[tuple[str, bytes]]:
-        """Attachments field: drop / pick several files, or paste images anywhere on the page (Ctrl+V).
-        Pasted files are handed to the same uploader (HTTP upload, no websocket size limit)."""
-        files: list[tuple[str, bytes]] = []
-        ui.label(f["label"]).classes("text-base font-bold mt-2")
-        if f.get("hint"):
-            ui.label(f["hint"]).classes("text-gray-600 text-sm")
-
-        @ui.refreshable
-        def listing() -> None:
-            for i, (name, data) in enumerate(files):
-                with ui.row().classes("items-center gap-3 w-full"):
-                    if Path(name).suffix.lower() in IMAGE_EXTS:
-                        ui.image(f"data:image/{Path(name).suffix[1:]};base64,{base64.b64encode(data).decode()}"
-                                 ).classes("w-24 h-16 object-contain border rounded")
-                    else:
-                        ui.icon("description").classes("text-3xl text-slate-500")
-                    ui.label(f"{name}（{len(data) // 1024 + 1} KB）").classes("grow")
-                    ui.button(icon="delete", on_click=lambda _=None, i=i: (files.pop(i), listing.refresh())
-                              ).props("flat dense color=negative")
-
-        async def on_upload(e: Any) -> None:
-            if len(files) >= MAX_ATTACHMENTS:
-                ui.notify(f"附件最多 {MAX_ATTACHMENTS} 个", type="warning")
-                return
-            files.append((e.file.name, await e.file.read()))
-            listing.refresh()
-
-        up = ui.upload(label="把文件拖到这里，点右侧 + 选择，或直接在页面上粘贴截图（Ctrl+V）", multiple=True, auto_upload=True,
-                       max_file_size=MAX_ATTACHMENT_BYTES, on_upload=on_upload,
-                       on_rejected=lambda: ui.notify(f"有文件超过 {MAX_ATTACHMENT_BYTES // 1024 // 1024} MB，未加入", type="warning")
-                       ).props("flat bordered color=grey-2 text-color=grey-9").classes("w-full drop-zone")
-        ui.add_body_html("<script>document.addEventListener('paste', (ev) => {"
-                         " const files = ev.clipboardData && ev.clipboardData.files; if (!files || !files.length) return;"
-                         f" const up = getElement({up.id}); if (!up) return;"
-                         " const t = new Date().toTimeString().slice(0, 8).replaceAll(':', '');"
-                         " const named = Array.from(files).map((f, i) => (f.name && f.name !== 'image.png') ? f :"
-                         "   new File([f], '截图-' + t + (i ? '-' + i : '') + '.' + ((f.type.split('/')[1]) || 'png'), {type: f.type}));"
-                         " up.$refs.qRef.addFiles(named); ev.preventDefault(); });</script>")
-        listing()
-        return files
-
-    @app.get("/attachments/{rid}/{name}")
-    def attachment(rid: str, name: str):                    # only files inside attachments/<id>/ are served
-        from fastapi.responses import FileResponse, PlainTextResponse
-        path = backend.store().attachment_path(f"{rid}/{name}")
-        return FileResponse(path) if path else PlainTextResponse("not found", status_code=404)
-
-    @ui.page("/")
-    def index() -> None:
-        frame("研发列表")
-        columns = [{"name": "id", "label": "编号", "field": "id", "sortable": True, "align": "left"},
-                   {"name": "kind", "label": "类型", "field": "kind", "align": "left"},
-                   {"name": "source_req_id", "label": "需求/问题ID", "field": "source_req_id", "align": "left"},
-                   {"name": "title", "label": "标题", "field": "title", "align": "left"},
-                   {"name": "project", "label": "工程", "field": "project", "align": "left"},
-                   {"name": "status", "label": "状态", "field": "status", "align": "left"},
-                   {"name": "fails", "label": "失败计数", "field": "fails", "align": "left"},
-                   {"name": "updated", "label": "更新时间", "field": "updated", "align": "left"}]
-        with ui.column().classes("w-full p-4"):
-            ui.label("需求和问题按提交顺序逐个处理；待审核、需要人工处理的会高亮。审核请在 Claude Code 里用 req-pipeline skill 操作。"
-                     ).classes("text-gray-600")
-            stall_banner()
-            table = ui.table(columns=columns, rows=backend.requirements(), row_key="id").classes("w-full")
-            table.add_slot("body-cell-status", r'''
-                <q-td :props="props">
-                  <q-badge :color="{pending_approval:'orange', blocked:'red', done:'green', push_pending:'amber', rejected:'grey', paused:'purple', cancelled:'grey-6'}[props.row.raw_status] || 'blue'">
-                    {{ props.value }}</q-badge>
-                </q-td>''')
-            table.add_slot("body-cell-kind", r'''
-                <q-td :props="props">
-                  <q-badge outline :color="props.row.raw_kind === 'bug' ? 'deep-orange' : 'teal'">{{ props.value }}</q-badge>
-                </q-td>''')
-            table.on("rowClick", lambda e: ui.navigate.to(f"/req/{e.args[1]['id']}"))
-            ui.timer(5.0, lambda: table.update_rows(backend.requirements()))
-
-    @ui.page("/new")
-    def new_page(kind: str = "requirement") -> None:
-        kind = kind if kind in KIND_LABEL else "requirement"
-        frame(f"录入{KIND_LABEL[kind]}")
-        fields = backend.fields(kind)
-        with ui.column().classes("w-full max-w-4xl mx-auto p-4 gap-2"):
-            with ui.row().classes("items-center gap-3"):
-                ui.label("录入类型：").classes("text-base")
-                ui.toggle({"requirement": "需求", "bug": "问题"}, value=kind,
-                          on_change=lambda e: ui.navigate.to(f"/new?kind={e.value}")).props("no-caps")
-                ui.label("需求：新功能开发；问题：缺陷修复（先分析根因，不涉及需求/架构变更时不更新 SRS/SAD）"
-                         ).classes("text-gray-600 text-sm")
-            sel = project_picker()
-            title = ui.input("标题（可选，默认取" + ("问题现象" if kind == "bug" else "描述") + "的第一句）").classes("w-full")
-            widgets = field_widgets(fields)
-            files: list[tuple[str, bytes]] = []
-            for f in fields:
-                if f["type"] == "attachments":
-                    files = attachment_box(f)
-
-            def submit() -> None:
-                values = {k: str(w.value or "") for k, w in widgets.items() if w.visible}
-                rid, check = backend.submit(values, sel.value, title.value or "", kind, list(files))
-                if not rid:
-                    ui.notify("不能提交：" + "；".join(check.errors), type="negative", multi_line=True)
-                    return
-                ui.notify(f"已提交 {rid}，工作流已触发", type="positive")
-                for w in check.warnings[:-1]:
-                    ui.notify(w, type="warning")
-                ui.navigate.to(f"/req/{rid}")
-            ui.button("提交并触发工作流", on_click=submit).props("color=primary size=lg")
-
-    @ui.page("/upload")
-    def upload_page(kind: str = "requirement") -> None:
-        kind = kind if kind in KIND_LABEL else "requirement"
-        label = KIND_LABEL[kind]
-        frame(f"上传{label}表")
-        state: dict[str, Any] = {"rows": []}
-        with ui.column().classes("w-full p-4 gap-2"):
-            with ui.row().classes("items-center gap-3"):
-                ui.label("表格类型：").classes("text-base")
-                ui.toggle({"requirement": "需求表", "bug": "问题表"}, value=kind,
-                          on_change=lambda e: ui.navigate.to(f"/upload?kind={e.value}")).props("no-caps")
-                ui.button(f"下载{label}表模板", icon="download",
-                          on_click=lambda: ui.download.content(backend.template(kind), f"{label}表模板.xlsx")
-                          ).props("flat no-caps")
-            sel = project_picker()
-            ui.label(f"上传 .xlsx {label}表：按表头识别列（列的顺序不限），示例行默认不导入；解析后先预览，勾选要导入的行再提交。"
-                     + ("表格导入不含附件，需要截图、日志等附件的问题请在“录入”页提交。" if kind == "bug" else "")
-                     ).classes("text-gray-700")
-
-            async def on_upload(e: Any) -> None:
-                data = await e.file.read()
-                rows, sheet_problems = backend.parse_upload(data, e.file.name, kind)
-                state["rows"] = rows
-                problems_box.clear()
-                with problems_box:
-                    for p in sheet_problems:
-                        ui.label(f"⚠ {p}").classes("text-orange-700")
-                table.rows = [{"row": r.row, "source_req_id": r.values.get("source_req_id", ""),
-                               "type": r.values.get("severity" if kind == "bug" else "type", ""),
-                               "description": r.values.get("description", "")[:60],
-                               "criteria": len(reqsheet.criteria_lines(r.values.get("verification_criteria", "")))
-                               or ("自动生成" if kind == "bug" else 0),
-                               "check": "；".join(["✖ " + x for x in r.check.errors] + ["⚠ " + x for x in r.check.warnings]) or "✔"}
-                              for r in rows]
-                table.selected = [t for t, r in zip(table.rows, rows) if not r.check.errors and not r.example]
-                table.update()
-                ui.notify(f"解析出 {len(rows)} 行，已勾选 {len(table.selected)} 行", type="info")
-
-            ui.upload(label="选择或拖入 .xlsx 文件", auto_upload=True, on_upload=on_upload).props("accept=.xlsx,.xls").classes("w-full max-w-xl")
-            problems_box = ui.column()
-            columns = [{"name": "row", "label": "行", "field": "row"},
-                       {"name": "source_req_id", "label": reqsheet.ID_LABEL[kind], "field": "source_req_id", "align": "left"},
-                       {"name": "type", "label": "严重程度" if kind == "bug" else "类型", "field": "type", "align": "left"},
-                       {"name": "description", "label": "问题现象" if kind == "bug" else "描述", "field": "description", "align": "left",
-                        "style": "white-space: normal; min-width: 200px"},
-                       {"name": "criteria", "label": "验证准则", "field": "criteria"},
-                       {"name": "check", "label": "校验", "field": "check", "align": "left",
-                        "style": "white-space: normal; min-width: 260px"}]
-            table = ui.table(columns=columns, rows=[], row_key="row", selection="multiple").classes("w-full")
-
-
-            def do_import() -> None:
-                chosen = {t["row"] for t in table.selected}
-                rows = [r.values for r in state["rows"] if r.row in chosen]
-                if not rows:
-                    ui.notify("没有勾选任何行", type="warning")
-                    return
-                created, messages = backend.import_rows(rows, sel.value, kind)
-                if not created:
-                    ui.notify(f"没有导入任何{label}：" + "；".join(messages), type="negative", multi_line=True)
-                    return
-                ui.notify(f"已导入 {len(created)} 条：{', '.join(created)}，工作流已触发（按顺序处理）", type="positive")
-                for m in messages[:-1]:
-                    ui.notify(m, type="warning", multi_line=True)
-                ui.navigate.to("/")
-            ui.button("导入勾选的行并触发工作流", on_click=do_import).props("color=primary size=lg")
-
-    @ui.page("/req/{rid}")
-    def detail_page(rid: str) -> None:
-        frame(rid)
-        dialogs = ui.element("div")          # outside the refreshing body: an open dialog survives the 5 s refresh
-
-        def act(action: str) -> None:
-            from orchestrator.machine import ActionError
-            try:
-                msg = backend.control(rid, action)
-            except (ActionError, KeyError) as e:
-                ui.notify(str(e), type="negative", multi_line=True)
-            else:
-                ui.notify(msg, type="positive", multi_line=True)
-            body.refresh()
-
-        def confirm(text: str, action: str, label: str, color: str = "primary") -> None:
-            dialogs.clear()
-            with dialogs, ui.dialog() as dlg, ui.card():
-                ui.label(text).classes("whitespace-pre-wrap max-w-xl")
-                with ui.row():
-                    ui.button(label, on_click=lambda: (dlg.close(), act(action))).props(f"color={color}")
-                    ui.button("返回", on_click=dlg.close).props("flat")
-            dlg.open()
-
-        def open_edit() -> None:
-            req = backend.store().load(rid)
-            kind = kind_of(req)
-            fields = backend.fields(kind)
-            title0, values = backend.edit_values(rid)
-            dialogs.clear()
-            with dialogs, ui.dialog().props("persistent") as dlg, ui.card().classes("w-[900px] max-w-full max-h-[90vh] overflow-auto"):
-                ui.label(f"修改信息：{rid}").classes("text-lg font-bold")
-                if req["status"] == "paused":
-                    ui.label("保存修改后再点「继续」，会从头开始（和取消后重新提交的效果一样）。").classes("text-amber-800")
-                with ui.row().classes("w-full items-end gap-3 no-wrap"):
-                    proj = ui.select(backend.project_choices(), value=req["project"],
-                                     label="工程（开发和验证都在该工程里进行）").classes("grow min-w-0")
-                    branch = ui.select(backend.branch_choices(req["project"]), value=req.get("dev_branch") or "",
-                                       label="开发分支（本条目）").classes("w-80")
-                proj.on_value_change(lambda e: branch.set_options(backend.branch_choices(e.value), value=""))
-                ui.label("分支列表是仓库里的本地分支；新分支请先在仓库里创建。工程本身的目录和默认开发分支在「项目信息」页修改。"
-                         ).classes("text-gray-600 text-sm")
-                title = ui.input("标题", value=title0).classes("w-full")
-                widgets = field_widgets(fields)
-                for k, w in widgets.items():
-                    v = values.get(k)
-                    if v:
-                        if isinstance(w, ui.select) and v not in (w.options or []):
-                            w.set_options(list(w.options or []) + [v])
-                        w.value = v
-                files: list[tuple[str, bytes]] = []
-                if any(f["type"] == "attachments" for f in fields):
-                    if req.get("attachments"):
-                        ui.label("已有附件：" + "、".join(a["name"] for a in req["attachments"])).classes("text-gray-600")
-                    files = attachment_box(next(f for f in fields if f["type"] == "attachments"))
-
-                def save() -> None:
-                    vals = {k: str(w.value or "") for k, w in widgets.items() if w.visible}
-                    ok, msgs = backend.update_item(rid, vals, title.value or "", list(files),
-                                                   project=proj.value, dev_branch=branch.value or "")
-                    if not ok:
-                        ui.notify("不能保存：" + "；".join(msgs), type="negative", multi_line=True)
-                        return
-                    dlg.close()
-                    ui.notify("已保存修改", type="positive")
-                    body.refresh()
-                with ui.row():
-                    ui.button("保存修改", icon="save", on_click=save).props("color=positive")
-                    ui.button("放弃", on_click=dlg.close).props("flat")
-            dlg.open()
-
-        def control_bar(r: dict[str, Any]) -> None:
-            """Pause / continue / cancel / edit. Locked while a pause or cancel is still being carried out."""
-            status = r["status"]
-            if status in ("done", "rejected", "cancelled"):
-                return
-            ctl = backend.pending_control(rid)
-            with ui.row().classes("items-center gap-2"):
-                if ctl:
-                    ui.spinner(size="sm")
-                    ui.label(f"正在{control.LABEL[ctl['action']]}，等待当前步骤停止…（完成前不能进行其他操作）"
-                             ).classes("text-amber-800")
-                buttons = []
-                if status == "paused":
-                    buttons.append(ui.button("修改信息", icon="edit", on_click=open_edit).props("outline"))
-                    restart = backend.workflow().would_restart(r)
-                    text = ("暂停期间修改过信息（这个条目的信息或工程设置），继续将**从头开始**：删除 worktree 和分支，"
-                            "作废已有方案，从设计重新做。" if restart else
-                            f"暂停期间没有修改信息，将从中断处（{STATUS_TEXT.get(r.get('paused_from') or '', r.get('paused_from') or '排队')}）继续，"
-                            "这一步从头重做。").replace("**", "")
-                    buttons.append(ui.button("继续", icon="play_arrow",
-                                             on_click=lambda: confirm(text, "continue", "继续")).props("color=primary"))
-                else:
-                    if status == "new":
-                        buttons.append(ui.button("修改信息", icon="edit", on_click=open_edit).props("outline"))
-                    buttons.append(ui.button("暂停", icon="pause",
-                                             on_click=lambda: act("pause")).props("outline color=primary"))
-                buttons.append(ui.button("取消", icon="stop", on_click=lambda: confirm(
-                    f"取消 {rid}：结束正在进行的工作，删除它的 worktree 和分支。取消后不能再继续。", "cancel",
-                    "确认取消", "negative")).props("outline color=negative"))
-                if ctl:
-                    for b in buttons:
-                        b.disable()
-
-        @ui.refreshable
-        def body() -> None:
-            try:
-                r = backend.store().load(rid)
-            except KeyError:
-                ui.label(f"没有这个需求或问题：{rid}")
-                return
-            kind = kind_of(r)
-            fields = {f["key"]: f for f in backend.fields(kind)}
-            with ui.row().classes("items-center gap-3"):
-                ui.badge(KIND_LABEL[kind], color="deep-orange" if kind == "bug" else "teal").props("outline")
-                ui.label(f"{r['id']}  {r['title']}").classes("text-xl font-bold")
-            entry = backend.cfg()["projects"].get(r["project"]) or {}
-            eff = projects.item_branch(r, entry)
-            why = "本条目指定" if r.get("dev_branch") and not r.get("target_branch") else (
-                "开发中" if r.get("target_branch") else "跟随工程设置")
-            ui.label(f"状态：{STATUS_TEXT.get(r['status'], r['status'])}{'（未推送）' if r.get('push_pending') else ''}    工程：{r['project']}    开发分支：{eff}（{why}）"
-                     + (f"    {reqsheet.ID_LABEL[kind]}：{r['source_req_id']}" if r.get("source_req_id") else "")
-                     ).classes("text-base")
-            if r.get("block_reason"):
-                ui.label(f"blocked 原因：{r['block_reason']}").classes("text-red-700")
-            control_bar(r)
-            activity = backend.live_activity(rid)
-            if activity:
-                with ui.column().classes("w-full gap-0 p-2 rounded bg-slate-50 text-slate-700"):
-                    ui.label("正在进行（agent 最近的动作，每 5 秒刷新；设计、编码、单元验证每步通常 5～30 分钟）"
-                             ).classes("text-sm font-bold")
-                    for line in activity:
-                        ui.label(line).classes("text-sm font-mono")
-            with ui.expansion("问题内容" if kind == "bug" else "需求内容", value=True).classes("w-full"):
-                if kind == "bug":
-                    ui.label(fields.get("description", {}).get("label", "问题现象")).classes("font-bold")
-                ui.label(r["description"]).classes("whitespace-pre-wrap")
-                attrs = r.get("attributes") or {}
-                for k, v in attrs.items():
-                    if fields.get(k, {}).get("type") == "textarea":
-                        ui.label(fields[k]["label"]).classes("font-bold mt-2")
-                        ui.label(v).classes("whitespace-pre-wrap")
-                for i, c in enumerate(r["acceptance_criteria"], 1):
-                    ui.label(f"验证准则 {i}：{c}")
-                for k, v in attrs.items():
-                    if fields.get(k, {}).get("type") != "textarea":
-                        ui.label(f"{fields.get(k, {}).get('label', k)}：{v}").classes("text-gray-700")
-            if r.get("attachments"):
-                with ui.expansion(f"附件（{len(r['attachments'])}）", value=True).classes("w-full"):
-                    with ui.row().classes("gap-4 flex-wrap"):
-                        for a in r["attachments"]:
-                            url = f"/attachments/{a['file']}"
-                            with ui.column().classes("items-center gap-1"):
-                                if Path(a["name"]).suffix.lower() in IMAGE_EXTS:
-                                    with ui.link(target=url, new_tab=True):
-                                        ui.image(url).classes("w-48 h-32 object-contain border rounded")
-                                else:
-                                    ui.icon("description").classes("text-5xl text-slate-500")
-                                ui.link(a["name"], url, new_tab=True).classes("text-sm")
-            if r["status"] == "pending_approval":
-                with ui.expansion("审核摘要（请在 Claude Code 里用 req-pipeline skill 审核）", value=True).classes("w-full"):
-                    ui.label("\n".join(review_lines(r))).classes("whitespace-pre-wrap")
-            with ui.expansion("时间线", value=True).classes("w-full"):
-                for h in reversed(r["history"]):
-                    ui.label(f"{h['time'][5:19].replace('T', ' ')}  {h['actor']}  "
-                             f"{STATUS_TEXT.get(h['from'] or '', h['from'] or '-')} → {STATUS_TEXT.get(h['to'], h['to'])}  {h['note'][:300]}")
-        with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-2"):
-            stall_banner()
-            body()
-        ui.timer(5.0, body.refresh)
-
 
 def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = False) -> None:
     from nicegui import app, ui
+
+    from orchestrator.web_pages import register_pages          # the pages (UI v4); this module holds the logic
     register_pages(Backend(home))
     if open_window:
         app.on_startup(lambda: launcher.open_app(port))

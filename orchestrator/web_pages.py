@@ -1,0 +1,1800 @@
+"""研发工作台 pages, UI v4 (req-pipeline-ui-design-v4): 任务列表 · 新建任务 · 任务详情 · 项目信息 · 数据统计.
+
+Only widgets live here; what is shown comes from web.Backend, webdata (item -> display data) and stats.
+Routes: /  任务列表 · /new 新建任务（单条录入 | 批量导入）· /upload -> /new?tab=batch · /req/<id> 任务详情 ·
+/project 项目信息 · /stats 数据统计
+"""
+from __future__ import annotations
+
+import base64
+import html
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+from orchestrator import control, docconv, folder_picker, gitops, launcher, projects, reqsheet, stats
+from orchestrator import webdata as wd
+from orchestrator.steps import IMAGE_EXTS
+from orchestrator.store import KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, kind_of
+from orchestrator.web_style import CSS, PRIMARY
+
+NAV = (("任务列表", "/"), ("新建任务", "/new"), ("项目信息", "/project"), ("数据统计", "/stats"))
+# fields shown outside "其他…属性" on the entry form and in 修改任务信息 (the rest is folded away)
+PRIMARY_FIELDS = {"requirement": ("type", "nfr_category", "function_module", "asil", "priority"),
+                  "bug": ("severity",)}
+OPEN_TEXTAREAS = {"requirement": ("description", "verification_criteria"),
+                  "bug": ("description", "expected", "steps", "verification_criteria")}
+CURRENT_STATUS = {"": "全部状态", "running": "执行中", "new": "排队中", "pending_approval": "待审核",
+                  "paused": "已暂停", "blocked": "阻塞"}
+HISTORY_STATUS = {"": "全部状态", "done": "已完成", "push_pending": "未推送", "rejected": "已拒绝",
+                  "cancelled": "已取消"}
+PAGE_SIZE = 20
+
+
+def esc(s: Any) -> str:
+    return html.escape(str(s or ""))
+
+
+def chip_html(text: str, tone: str) -> str:
+    return f'<span class="chip chip-{tone}">{esc(text)}</span>'
+
+
+def impact_text(impact: dict[str, Any]) -> str:
+    if not impact:
+        return ""
+    yes = lambda k: "需更新" if impact.get(k) else "无需更新"
+    return f"SRS {yes('srs')} · SAD {yes('sad')}"
+
+
+def register_pages(backend: Any) -> None:
+    from nicegui import app, run, ui
+
+    @app.get(launcher.PING_PATH)
+    def ping() -> str:                          # lets `open` know the server is up
+        return launcher.PING_TEXT
+
+    @app.get("/attachments/{rid}/{name}")
+    def attachment(rid: str, name: str):        # only files inside attachments/<id>/ are served
+        from fastapi.responses import FileResponse, PlainTextResponse
+        path = backend.store().attachment_path(f"{rid}/{name}")
+        return FileResponse(path) if path else PlainTextResponse("not found", status_code=404)
+
+    # ================================================================== building blocks
+    def frame(title: str, active: str) -> None:
+        ui.page_title(f"{title} · 研发工作台")
+        ui.colors(primary=PRIMARY)
+        ui.add_css(CSS)
+        with ui.header().classes("wb-header items-center px-16 no-wrap"):
+            with ui.row().classes("wb-brand items-center no-wrap"):
+                with ui.element("div").classes("wb-logo"):
+                    ui.icon("bar_chart").classes("text-2xl")
+                ui.label("研发工作台")
+            with ui.row().classes("wb-nav items-center gap-2 no-wrap"):
+                for text, target in NAV:
+                    ui.link(text, target).classes("active" if target == active else "")
+            ui.space()
+            with ui.button("菜单").classes("wb-outline wb-menu-btn").props("unelevated"):
+                with ui.menu():
+                    for text, target in NAV:
+                        ui.menu_item(text, on_click=lambda _=None, t=target: ui.navigate.to(t))
+
+    @contextmanager
+    def page():
+        with ui.column().classes("wb-page") as col:
+            yield col
+
+    @contextmanager
+    def card(classes: str = "", style: str = ""):
+        with ui.column().classes(f"wb-card gap-3 {classes}").style(style) as c:
+            yield c
+
+    def chip(text: str, tone: str) -> None:
+        ui.html(chip_html(text, tone), sanitize=False)
+
+    def btn(text: str, on_click: Any = None, kind: str = "outline", icon: str | None = None) -> Any:
+        # no Quasar colour except for the primary button: its bg-* class would win over the outline / danger style
+        b = ui.button(text, on_click=on_click, icon=icon, color="primary" if kind == "primary" else None
+                      ).props("unelevated no-caps").classes(f"wb-{kind}")
+        return b
+
+    @contextmanager
+    def labeled(text: str, classes: str = "w-full"):
+        with ui.column().classes(f"gap-1 {classes}") as c:
+            ui.label(text).classes("wb-label")
+            yield c
+
+    def readonly_box(text: str) -> None:
+        ui.label(text or "—").classes("wb-readonly")
+
+    def banner(title: str, text: str = "", tone: str = "amber") -> Any:
+        with ui.row().classes(f"wb-banner wb-banner-{tone} items-center no-wrap gap-4") as row:
+            with ui.column().classes("gap-1 grow"):
+                ui.label(title).classes("wb-banner-title")
+                if text:
+                    ui.label(text).classes("wb-pre")
+        return row
+
+    def stall_banner() -> None:
+        """Red bar when items wait but the background loop is not running (lesson 29), with 启动后台处理."""
+        @ui.refreshable
+        def bar() -> None:
+            why = backend.pipeline_stall()
+            if not why:
+                return
+            with banner("后台处理没有在运行", why, "red"):
+                def resume() -> None:
+                    ui.notify(backend.resume_pipeline(), type="positive", multi_line=True)
+                    bar.refresh()
+                btn("启动后台处理", resume, "primary", "restart_alt")
+        bar()
+        ui.timer(5.0, bar.refresh)
+
+    def error_box(text: str) -> None:
+        banner("出错了", text, "red")
+
+    async def native_pick(fn: Any, *args: Any) -> str | None:
+        """Run a native dialog in a worker thread; None when unavailable, busy or cancelled."""
+        if not folder_picker.available():
+            ui.notify("本机无法弹出选择框，请直接填写路径", type="warning")
+            return None
+        chosen = await run.io_bound(fn, *args)
+        if chosen == folder_picker.BUSY:
+            ui.notify("选择框已经打开了，请在那个窗口里选择（可能被其他窗口挡住）", type="warning")
+            return None
+        return chosen or None
+
+    def confirm_dialog(title: str, lines: list[str], ok: str, on_ok: Any, tone: str = "primary",
+                       note: dict[str, str] | None = None, note_label: str = "备注（可选）") -> None:
+        """A confirmation: title, explanation, optional note field, 返回 / ok."""
+        with ui.dialog() as dlg, ui.card().classes("wb-card gap-4").style("max-width:720px;width:92vw"):
+            ui.label(title).classes("wb-h2 text-2xl")
+            for i, line in enumerate(lines):
+                ui.label(line).classes("wb-pre" + (" font-bold text-lg" if i == 0 else " wb-muted"))
+            if note is not None:
+                with labeled(note_label):
+                    ui.textarea(placeholder="填写需传给后续步骤的信息").props("outlined autogrow").classes(
+                        "w-full").bind_value(note, "text")
+            ui.separator()
+            with ui.row().classes("w-full justify-end gap-3"):
+                btn("返回", dlg.close)
+                btn(ok, lambda: (dlg.close(), on_ok()), "danger" if tone == "danger" else "primary")
+        dlg.open()
+
+    # ---------------------------------------------------------- form fields (entry and 修改任务信息)
+    def field_widgets(fields: list[dict[str, Any]], kind: str, values: dict[str, str] | None = None,
+                      extra: Any = None) -> dict[str, Any]:
+        """Widgets for the configured fields (attachments excluded): primary fields and textareas in the open,
+        the rest under "其他需求属性 / 其他问题属性". `extra(grid)` may add a widget next to the primary ones."""
+        values = values or {}
+        widgets: dict[str, Any] = {}
+        fields = [f for f in fields if f["type"] != "attachments"]
+        by_key = {f["key"]: f for f in fields}
+        primary = [by_key[k] for k in PRIMARY_FIELDS[kind] if k in by_key]
+        texts = [by_key[k] for k in OPEN_TEXTAREAS[kind] if k in by_key]
+        shown = {f["key"] for f in primary + texts} | {"source_req_id"}
+        others = [f for f in fields if f["key"] not in shown]
+
+        def make(f: dict[str, Any]) -> Any:
+            with labeled(f["label"] + (" *" if f.get("required") else "")) as box:
+                if f["type"] == "select":
+                    w = ui.select(f.get("options", []), value=f.get("default"), with_input=True,
+                                  new_value_mode="add-unique", clearable=True).props("outlined dense")
+                elif f["type"] == "textarea":
+                    w = ui.textarea().props("outlined autogrow")
+                else:
+                    w = ui.input().props("outlined dense")
+                w.classes("w-full")
+                if f.get("hint"):
+                    w._props["hint"] = str(f["hint"])
+                v = values.get(f["key"])
+                if v:
+                    if f["type"] == "select" and v not in (f.get("options") or []):
+                        w.set_options(list(f.get("options") or []) + [v])
+                    w.value = v
+            widgets[f["key"]] = w
+            w.box = box
+            return w
+
+        if primary or extra:
+            with ui.element("div").classes("wb-grid-4") as grid:
+                for f in primary:
+                    make(f)
+                if extra:
+                    extra(grid)
+        with ui.element("div").classes("wb-grid-2"):
+            for f in texts:
+                make(f)
+        if others:
+            name = "其他问题属性" if kind == "bug" else "其他需求属性"
+            hint = "、".join(f["label"] for f in others[:3]) + ("等" if len(others) > 3 else "")
+            with ui.expansion(f"{name}　{hint}").classes("w-full text-primary").props("dense header-class=text-primary"):
+                with ui.element("div").classes("wb-grid-4"):
+                    for f in others:
+                        if f["type"] != "textarea":
+                            make(f)
+                with ui.element("div").classes("wb-grid-2"):
+                    for f in others:
+                        if f["type"] == "textarea":
+                            make(f)
+
+        def refresh_visibility(*_: Any) -> None:
+            vals = {k: (w.value or "") for k, w in widgets.items()}
+            for f in fields:
+                if f["key"] in widgets:
+                    widgets[f["key"]].box.set_visibility(reqsheet.visible(f, vals))
+        for f in fields:
+            for dep in (f.get("show_if") or {}):
+                if dep in widgets:
+                    widgets[dep].on_value_change(refresh_visibility)
+        refresh_visibility()
+        return widgets
+
+    def field_values(widgets: dict[str, Any]) -> dict[str, str]:
+        return {k: str(w.value or "") for k, w in widgets.items() if w.box.visible}
+
+    def attachment_box(f: dict[str, Any], existing: list[dict[str, Any]] | None = None) -> list[tuple[str, bytes]]:
+        """Attachments: drop / pick several files, or paste screenshots anywhere on the page (Ctrl+V)."""
+        files: list[tuple[str, bytes]] = []
+        names = "、".join(a["name"] for a in existing or [])
+        ui.label(f["label"] + (f" · {names}" if names else "")).classes("wb-label")
+
+        @ui.refreshable
+        def listing() -> None:
+            for i, (name, data) in enumerate(files):
+                with ui.row().classes("items-center gap-3 w-full"):
+                    if Path(name).suffix.lower() in IMAGE_EXTS:
+                        ui.image(f"data:image/{Path(name).suffix[1:]};base64,{base64.b64encode(data).decode()}"
+                                 ).classes("w-24 h-16 object-contain border rounded")
+                    else:
+                        ui.icon("description").classes("text-3xl text-slate-500")
+                    ui.label(f"{name}（{len(data) // 1024 + 1} KB）").classes("grow")
+                    ui.button(icon="delete", on_click=lambda _=None, i=i: (files.pop(i), listing.refresh())
+                              ).props("flat dense color=negative")
+
+        async def on_upload(e: Any) -> None:
+            if len(files) + len(existing or []) >= MAX_ATTACHMENTS:
+                ui.notify(f"附件最多 {MAX_ATTACHMENTS} 个", type="warning")
+                return
+            files.append((e.file.name, await e.file.read()))
+            listing.refresh()
+
+        up = ui.upload(label=("追加附件 · " if existing else "") + "拖入文件，或粘贴截图（Ctrl+V）；点右侧 + 选择文件",
+                       multiple=True, auto_upload=True, max_file_size=MAX_ATTACHMENT_BYTES, on_upload=on_upload,
+                       on_rejected=lambda: ui.notify(f"有文件超过 {MAX_ATTACHMENT_BYTES // 1024 // 1024} MB，未加入",
+                                                     type="warning")
+                       ).props("flat bordered").classes("w-full drop-zone")
+        ui.add_body_html("<script>document.addEventListener('paste', (ev) => {"
+                         " const files = ev.clipboardData && ev.clipboardData.files; if (!files || !files.length) return;"
+                         f" const up = getElement({up.id}); if (!up) return;"
+                         " const t = new Date().toTimeString().slice(0, 8).replaceAll(':', '');"
+                         " const named = Array.from(files).map((f, i) => (f.name && f.name !== 'image.png') ? f :"
+                         "   new File([f], '截图-' + t + (i ? '-' + i : '') + '.' + ((f.type.split('/')[1]) || 'png'), {type: f.type}));"
+                         " up.$refs.qRef.addFiles(named); ev.preventDefault(); });</script>")
+        listing()
+        return files
+
+    def tabs(options: dict[str, str], value: str, on_change: Any) -> Any:
+        t = ui.tabs(value=value, on_change=lambda e: on_change(e.value)).classes("wb-tabs w-full").props(
+            "align=left no-caps inline-label")
+        with t:
+            for key, text in options.items():
+                ui.tab(key, text)
+        return t
+
+    # ================================================================== 任务列表
+    @ui.page("/")
+    def list_page(tab: str = "current", q: str = "", project: str = "", kind: str = "", status: str = "",
+                  page_no: int = 1) -> None:
+        frame("任务列表", "/")
+        st = {"tab": tab if tab in ("current", "history") else "current", "q": q, "project": project,
+              "kind": kind, "status": status, "page": max(1, page_no)}
+
+        def remember() -> None:              # the filters live in the address, so 返回 brings them back
+            ui.navigate.history.replace("/?" + urlencode({k if k != "page" else "page_no": v
+                                                          for k, v in st.items() if v not in ("", 1, "current")}))
+
+        def filtered() -> list[dict[str, Any]]:
+            q = st["q"].strip().lower()
+            out = []
+            for r in backend.task_rows():
+                if r["history"] != (st["tab"] == "history"):
+                    continue
+                if q and q not in (r["id"] + " " + r["source_req_id"] + " " + r["title"]).lower():
+                    continue
+                if st["project"] and r["project"] != st["project"]:
+                    continue
+                if st["kind"] and r["raw_kind"] != st["kind"]:
+                    continue
+                s = st["status"]
+                if s == "running" and (r["status"] in ("new", "pending_approval", "paused", "blocked")):
+                    continue
+                if s == "push_pending" and not r["push_pending"]:
+                    continue
+                if s not in ("", "running", "push_pending") and r["status"] != s:
+                    continue
+                out.append(r)
+            return out
+
+        with page():
+            with ui.row().classes("w-full items-center"):
+                ui.label("任务列表").classes("wb-title")
+                ui.space()
+                btn("新建任务", lambda: ui.navigate.to("/new"), "primary")
+            stall_banner()
+            with card("gap-5"):
+                def set_tab(v: str) -> None:
+                    st.update(tab=v, status="", page=1)
+                    status_sel.set_options(CURRENT_STATUS if v == "current" else HISTORY_STATUS, value="")
+                    refresh()
+                tabs({"current": "当前任务", "history": "历史任务"}, st["tab"], set_tab)
+                with ui.element("div").classes("w-full").style(
+                        "display:grid;grid-template-columns:2fr 1.1fr .9fr 1fr;gap:16px 24px") as filters:
+                    filters.classes("wb-grid-filters")
+                    with labeled("搜索"):
+                        ui.input(placeholder="搜索任务编号、来源 ID 或标题", value=st["q"],
+                                 on_change=lambda e: (st.update(q=e.value or "", page=1), refresh())
+                                 ).props("outlined dense clearable").classes("w-full")
+                    with labeled("工程"):
+                        ui.select({"": "全部工程", **{n: n for n in backend.cfg()["projects"]}}, value=st["project"],
+                                  on_change=lambda e: (st.update(project=e.value or "", page=1), refresh())
+                                  ).props("outlined dense").classes("w-full")
+                    with labeled("类型"):
+                        ui.select({"": "全部类型", "requirement": "需求", "bug": "问题"}, value=st["kind"],
+                                  on_change=lambda e: (st.update(kind=e.value or "", page=1), refresh())
+                                  ).props("outlined dense").classes("w-full")
+                    with labeled("状态"):
+                        status_sel = ui.select(CURRENT_STATUS if st["tab"] == "current" else HISTORY_STATUS,
+                                               value=st["status"],
+                                               on_change=lambda e: (st.update(status=e.value or "", page=1), refresh())
+                                               ).props("outlined dense").classes("w-full")
+                ui.add_css("@media (max-width:900px){.wb-grid-filters{grid-template-columns:1fr!important}}")
+
+                @ui.refreshable
+                def todo() -> None:
+                    if st["tab"] != "current":
+                        return
+                    items = backend.attention()
+                    if not items:
+                        return
+                    groups = {"pending_approval": ("待审核", []), "blocked": ("阻塞", []), "push": ("未推送", [])}
+                    for it in items:
+                        key = "push" if it["status"] == "done" else it["status"]
+                        groups[key][1].append(it)
+                    with banner(f"{len(items)} 项需要人工处理",
+                                "选择分类查看待办，未推送任务可从待办进入「重新推送」。", "amber"):
+                        for key, (text, members) in groups.items():
+                            if members:
+                                btn(f"{text} {len(members)} 项", lambda _=None, k=key, m=members: open_group(k, m))
+                todo()
+
+                def open_group(key: str, members: list[dict[str, str]]) -> None:
+                    if len(members) == 1:
+                        ui.navigate.to(f"/req/{members[0]['id']}")
+                        return
+                    if key == "push":
+                        st.update(tab="history", status="push_pending", page=1)
+                        ui.navigate.to("/?" + urlencode({"tab": "history", "status": "push_pending"}))
+                        return
+                    st.update(status=key, page=1)
+                    status_sel.value = key
+
+                @ui.refreshable
+                def table() -> None:
+                    rows = filtered()
+                    pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
+                    st["page"] = min(st["page"], pages)
+                    shown = rows[(st["page"] - 1) * PAGE_SIZE: st["page"] * PAGE_SIZE]
+                    with ui.element("div").classes("w-full overflow-auto"):
+                        with ui.element("table").classes("wb-table"):
+                            with ui.element("tr"):
+                                for h in ("编号", "标题", "类型", "工程", "状态 / 当前阶段", "编译 / 单元验证失败", "更新时间"):
+                                    with ui.element("th"):
+                                        ui.label(h)
+                            for r in shown:
+                                with ui.element("tr").classes("clickable").on(
+                                        "click", lambda _=None, i=r["id"]: ui.navigate.to(f"/req/{i}")):
+                                    with ui.element("td"):
+                                        ui.label(r["id"]).classes("id")
+                                    with ui.element("td"):
+                                        ui.label(r["title"])
+                                    with ui.element("td"):
+                                        ui.label(r["kind"])
+                                    with ui.element("td"):
+                                        ui.label(r["project"])
+                                    with ui.element("td"):
+                                        with ui.row().classes("gap-2 no-wrap"):
+                                            chip(r["status_text"], "green" if r["status"] == "done" else r["tone"])
+                                            if r["push_pending"]:
+                                                chip("未推送", "amber")
+                                    with ui.element("td"):
+                                        ui.label(r["fails"])
+                                    with ui.element("td"):
+                                        ui.label(r["updated"])
+                    if not rows:
+                        ui.label("没有符合条件的任务").classes("wb-muted w-full text-center p-6")
+                    with ui.row().classes("w-full items-center"):
+                        ui.label(f"共 {len(rows)} 项").classes("wb-muted")
+                        ui.space()
+                        if pages > 1:
+                            ui.pagination(1, pages, value=st["page"],
+                                          on_change=lambda e: (st.update(page=e.value), refresh())).props("direction-links")
+                        ui.label(f"每页 {PAGE_SIZE} 项 · 第 {st['page']} 页").classes("wb-muted")
+                table()
+
+        def refresh() -> None:
+            remember()
+            todo.refresh()
+            table.refresh()
+
+        ui.timer(5.0, lambda: (todo.refresh(), table.refresh()))
+
+    # ================================================================== 新建任务
+    @ui.page("/upload")
+    def upload_redirect(kind: str = "requirement") -> None:
+        ui.navigate.to(f"/new?tab=batch&kind={kind}")
+
+    @ui.page("/new")
+    def new_page(tab: str = "single", kind: str = "requirement") -> None:
+        kind = kind if kind in KIND_LABEL else "requirement"
+        tab = tab if tab in ("single", "batch") else "single"
+        frame("新建任务", "/new")
+        project = backend.default_project()
+        problems = backend.project_problems(project) if project else ["未设置工程"]
+        with page():
+            ui.label("新建任务").classes("wb-title")
+            with card("gap-5"):
+                tabs({"single": "单条录入", "batch": "批量导入"}, tab,
+                     lambda v: ui.navigate.to(f"/new?tab={v}&kind={kind}"))
+                if not project or problems:
+                    with banner("未设置工程" if not project else f"工程 {project} 不可用",
+                                "在顶部「项目信息」登记工程，并设为「录入使用的工程」后再新建任务。" if not project
+                                else "；".join(problems), "amber"):
+                        btn("项目信息", lambda: ui.navigate.to("/project"))
+                if tab == "single":
+                    single_form(kind, project, bool(problems))
+                else:
+                    batch_form(kind, project, bool(problems))
+
+    def type_toggle(options: dict[str, str], value: str, on_change: Any) -> None:
+        with ui.row().classes("gap-3 no-wrap"):
+            for key, text in options.items():
+                b = btn(text, lambda _=None, k=key: on_change(k), "soft" if key == value else "outline")
+                b.style("min-width:130px")
+
+    def single_form(kind: str, project: str | None, blocked: bool) -> None:
+        fields = backend.fields(kind)
+        with ui.row().classes("w-full items-end gap-8 wb-cols"):
+            with labeled("所属工程", "w-[440px] max-w-full"):
+                readonly_box(project or "未设置工程")
+            with labeled("任务类型", "w-auto"):
+                type_toggle({"requirement": "需求", "bug": "问题"}, kind,
+                            lambda k: ui.navigate.to(f"/new?tab=single&kind={k}"))
+        ui.separator()
+        id_field = next((f for f in fields if f["key"] == "source_req_id"), None)
+        with ui.element("div").classes("wb-grid-2"):
+            with labeled("标题"):
+                title = ui.input(placeholder="可选，留空时取" + ("问题现象" if kind == "bug" else "描述") + "的第一句"
+                                 ).props("outlined dense").classes("w-full")
+            id_w = None
+            if id_field:
+                with labeled(id_field["label"].replace("ID", " ID")):
+                    id_w = ui.input().props("outlined dense").classes("w-full")
+        widgets = field_widgets([f for f in fields if f["key"] != "source_req_id"], kind)
+        files: list[tuple[str, bytes]] = []
+        att = next((f for f in fields if f["type"] == "attachments"), None)
+        if att:
+            files = attachment_box(att)
+        ui.separator()
+
+        def submit() -> None:
+            values = field_values(widgets)
+            if id_w is not None:
+                values["source_req_id"] = id_w.value or ""
+            rid, check = backend.submit(values, project or "", title.value or "", kind, list(files))
+            if not rid:
+                ui.notify("不能提交：" + "；".join(check.errors), type="negative", multi_line=True)
+                return
+            ui.notify(f"已提交 {rid}，已加入队列", type="positive")
+            for w in check.warnings[:-1]:
+                ui.notify(w, type="warning")
+            ui.navigate.to(f"/req/{rid}")
+        with ui.row().classes("w-full items-center"):
+            ui.label(f"附件随此任务保存。每个文件最多 {MAX_ATTACHMENT_BYTES // 1024 // 1024} MB，最多 {MAX_ATTACHMENTS} 个。"
+                     if att else "提交后生成任务编号，并按提交顺序入队。").classes("wb-muted")
+            ui.space()
+            b = btn("提交并入队", submit, "primary")
+            if blocked:
+                b.disable()
+
+    def batch_form(kind: str, project: str | None, blocked: bool) -> None:
+        label = KIND_LABEL[kind]
+        state: dict[str, Any] = {"rows": [], "chosen": set(), "file": "", "problems": []}
+        with ui.row().classes("w-full items-end gap-8 wb-cols"):
+            with labeled("所属工程", "w-[440px] max-w-full"):
+                readonly_box(project or "未设置工程")
+            with labeled("表格类型", "w-auto"):
+                type_toggle({"requirement": "需求表", "bug": "问题表"}, kind,
+                            lambda k: ui.navigate.to(f"/new?tab=batch&kind={k}"))
+            ui.space()
+            btn("下载表格模板", lambda: ui.download.content(backend.template(kind), f"{label}表模板.xlsx"))
+        ui.separator()
+        if kind == "bug":
+            ui.label("表格导入不含附件：需要截图、日志等附件的问题，请用「单条录入」提交。").classes("wb-muted")
+
+        async def on_upload(e: Any) -> None:
+            data = await e.file.read()
+            rows, problems = backend.parse_upload(data, e.file.name, kind)
+            state.update(rows=rows, problems=problems, file=e.file.name,
+                         chosen={r.row for r in rows if not r.check.errors and not r.example})
+            body.refresh()
+
+        @ui.refreshable
+        def body() -> None:
+            rows = state["rows"]
+            if not state["file"]:
+                with ui.column().classes("w-full items-center gap-2 p-6 rounded-xl").style(
+                        "background:#EAF0FE;border:1px dashed #9DB4E8"):
+                    ui.icon("upload").classes("text-4xl text-primary")
+                    ui.label("拖入 Excel 文件").classes("text-2xl font-bold")
+                    ui.label("支持 .xlsx。按中英文表头识别列，列顺序不限。").classes("wb-muted")
+                    ui.upload(label="拖到这里，或点右侧 + 选择文件", auto_upload=True, on_upload=on_upload
+                              ).props("accept=.xlsx,.xls flat bordered").classes("drop-zone w-[480px] max-w-full")
+                ui.label("上传后先预览校验结果，再选择要导入的行。").classes("wb-muted")
+            else:
+                with ui.row().classes("w-full items-center rounded-xl p-4 no-wrap").style("background:#EEF2F8"):
+                    chip("XLSX", "green")
+                    ui.label(state["file"]).classes("text-lg font-bold grow")
+                    ui.upload(label="更换文件", auto_upload=True, on_upload=on_upload
+                              ).props("accept=.xlsx,.xls flat bordered").classes("drop-zone w-64")
+                for p in state["problems"]:
+                    banner("表格有问题", p, "red")
+                errors = sum(1 for r in rows if r.check.errors)
+                examples = sum(1 for r in rows if r.example)
+                with ui.row().classes("items-baseline gap-6"):
+                    ui.label("识别预览").classes("wb-h2 text-2xl")
+                    ui.label(f"识别 {len(rows)} 行 · 已选 {len(state['chosen'])} 行 · {errors} 行有错误 · {examples} 行为示例"
+                             ).classes("wb-muted")
+                with ui.element("table").classes("wb-table"):
+                    with ui.element("tr"):
+                        for h in ("", "行号", reqsheet.ID_LABEL[kind], "问题现象" if kind == "bug" else "描述", "校验结果"):
+                            with ui.element("th"):
+                                ui.label(h)
+                    for r in rows:
+                        with ui.element("tr"):
+                            with ui.element("td"):
+                                cb = ui.checkbox(value=r.row in state["chosen"],
+                                                 on_change=lambda e, n=r.row: toggle(n, e.value))
+                                if r.check.errors:
+                                    cb.disable()
+                            for v in (r.row, r.values.get("source_req_id", ""), r.values.get("description", "")[:60]):
+                                with ui.element("td"):
+                                    ui.label(str(v))
+                            with ui.element("td"):
+                                with ui.row().classes("items-center gap-3 no-wrap"):
+                                    if r.check.errors:
+                                        dup = any("重复" in x for x in r.check.errors)
+                                        chip("ID 重复" if dup else "有错误", "red")
+                                        ui.label("；".join(r.check.errors)).classes("text-red-700")
+                                    elif r.example:
+                                        chip("默认跳过", "grey")
+                                    else:
+                                        chip("通过", "green")
+                                        if r.check.warnings:
+                                            ui.label("；".join(r.check.warnings)).classes("wb-small")
+                if errors:
+                    ui.label("请在原表更正错误行，再重新上传。").classes("wb-muted")
+            ui.separator()
+            with ui.row().classes("w-full"):
+                ui.space()
+                n = len(state["chosen"])
+                b = btn(f"导入所选 {n} 条" if n else "导入所选条目", do_import, "primary")
+                if blocked or not n:
+                    b.disable()
+
+        def toggle(row: int, on: bool) -> None:
+            (state["chosen"].add if on else state["chosen"].discard)(row)
+            body.refresh()
+
+        def do_import() -> None:
+            rows = [r.values for r in state["rows"] if r.row in state["chosen"]]
+            created, messages = backend.import_rows(rows, project or "", kind)
+            if not created:
+                ui.notify(f"没有导入任何{label}：" + "；".join(messages), type="negative", multi_line=True)
+                return
+            ui.notify(f"已导入 {len(created)} 条：{', '.join(created)}，已按表格顺序入队", type="positive", multi_line=True)
+            for m in messages[:-1]:
+                ui.notify(m, type="warning", multi_line=True)
+            ui.navigate.to("/")
+        body()
+
+    # ================================================================== 任务详情
+    @ui.page("/req/{rid}")
+    def detail_page(rid: str) -> None:
+        frame(rid, "/")
+        dialogs = ui.element("div")          # outside the refreshing body: an open dialog survives the refresh
+        drafts: dict[str, Any] = {"comment": "", "selected": None, "sel_init": False, "to": None, "reset": None,
+                                  "resume_note": ""}
+
+        def act(action: str, note: str = "") -> None:
+            from orchestrator.machine import ActionError
+            try:
+                msg = backend.control(rid, action, note)
+            except (ActionError, KeyError) as e:
+                ui.notify(str(e), type="negative", multi_line=True)
+            else:
+                ui.notify(msg, type="positive", multi_line=True)
+            body.refresh()
+
+        def do_decide(action: str, comment: str = "", **kw: Any) -> None:
+            from orchestrator.gitops import GitError
+            from orchestrator.machine import ActionError
+            try:
+                msg = backend.decide(rid, action, comment=comment, **kw)
+            except (ActionError, GitError, KeyError) as e:
+                ui.notify(f"操作失败：{e}", type="negative", multi_line=True)
+                body.refresh()
+                return
+            drafts.update(comment="", selected=None, sel_init=False, to=None, reset=None, resume_note="")
+            ui.notify(msg, type="positive", multi_line=True)
+            body.refresh()
+
+        def show_text(title: str, text: str, markdown: bool = True) -> None:
+            dialogs.clear()
+            with dialogs, ui.dialog().props("maximized") as dlg, ui.card().classes("w-full"):
+                with ui.row().classes("w-full items-center"):
+                    ui.label(title).classes("wb-h2 grow")
+                    ui.button(icon="close", on_click=dlg.close).props("flat round")
+                if not text:
+                    ui.label("内容不存在或无法读取").classes("text-red-700")
+                elif markdown:
+                    ui.markdown(text).classes("w-full max-w-5xl mx-auto")
+                else:
+                    ui.label(text).classes("wb-pre w-full max-w-5xl mx-auto")
+            dlg.open()
+
+        def all_timeline(items: list[dict[str, str]]) -> None:
+            dialogs.clear()
+            with dialogs, ui.dialog() as dlg, ui.card().classes("wb-card").style("max-width:900px;width:94vw;max-height:88vh"):
+                with ui.row().classes("w-full items-center"):
+                    ui.label(f"{rid} 状态时间线（共 {len(items)} 条）").classes("wb-h2 grow")
+                    ui.button(icon="close", on_click=dlg.close).props("flat round")
+                with ui.scroll_area().classes("w-full").style("height:70vh"):
+                    timeline_items(items, full=True)
+            dlg.open()
+
+        def timeline_items(items: list[dict[str, str]], full: bool = False) -> None:
+            for i, t in enumerate(items):
+                with ui.column().classes("wb-tl-item gap-1 w-full" + (" first" if i == 0 else "")):
+                    ui.label(f"{t['full_time'] if full else t['time']}  {t['from']} → {t['to']}").classes("head")
+                    note = t["note"] if full else t["note"][:160] + ("…" if len(t["note"]) > 160 else "")
+                    if note:
+                        ui.label(note + (f"（{t['actor']}）" if full else "")).classes("note")
+
+        def timeline_card(d: dict[str, Any], n: int = 4) -> None:
+            with card("gap-4"):
+                with ui.row().classes("w-full items-center"):
+                    ui.label("状态时间线").classes("wb-h2 text-2xl grow")
+                    btn("查看全部", lambda: all_timeline(d["timeline"]))
+                ui.separator()
+                timeline_items(d["timeline"][:n])
+
+        def content_dialog(r: dict[str, Any]) -> None:
+            kind = kind_of(r)
+            fields = {f["key"]: f for f in backend.fields(kind)}
+            dialogs.clear()
+            with dialogs, ui.dialog() as dlg, ui.card().classes("wb-card gap-3").style(
+                    "max-width:960px;width:94vw;max-height:88vh;overflow:auto"):
+                with ui.row().classes("w-full items-center"):
+                    ui.label(("问题内容" if kind == "bug" else "需求内容") + f" · {rid}").classes("wb-h2 grow")
+                    ui.button(icon="close", on_click=dlg.close).props("flat round")
+                content_body(r, fields)
+            dlg.open()
+
+        def content_body(r: dict[str, Any], fields: dict[str, Any]) -> None:
+            kind = kind_of(r)
+            ui.label(fields.get("description", {}).get("label", "问题现象" if kind == "bug" else "描述")).classes("wb-label")
+            ui.label(r["description"]).classes("wb-pre")
+            attrs = r.get("attributes") or {}
+            for k, v in attrs.items():
+                if fields.get(k, {}).get("type") == "textarea":
+                    ui.label(fields[k]["label"]).classes("wb-label mt-2")
+                    ui.label(v).classes("wb-pre")
+            for i, c in enumerate(r["acceptance_criteria"], 1):
+                ui.label(f"验证准则 {i}：{c}")
+            if r.get("source_req_id"):
+                ui.label(f"{reqsheet.ID_LABEL[kind]}：{r['source_req_id']}").classes("wb-muted")
+            for k, v in attrs.items():
+                if fields.get(k, {}).get("type") != "textarea":
+                    ui.label(f"{fields.get(k, {}).get('label', k)}：{v}").classes("wb-muted")
+            if r.get("attachments"):
+                ui.label(f"附件（{len(r['attachments'])}）").classes("wb-label mt-2")
+                with ui.row().classes("gap-4 flex-wrap"):
+                    for a in r["attachments"]:
+                        url = f"/attachments/{a['file']}"
+                        with ui.column().classes("items-center gap-1"):
+                            if Path(a["name"]).suffix.lower() in IMAGE_EXTS:
+                                with ui.link(target=url, new_tab=True):
+                                    ui.image(url).classes("w-48 h-32 object-contain border rounded")
+                            else:
+                                ui.icon("description").classes("text-5xl text-slate-500")
+                            ui.link(a["name"], url, new_tab=True).classes("text-sm")
+
+        # ---------------------------------------------------------- header actions
+        def ask_continue(r: dict[str, Any]) -> None:
+            restart = backend.workflow().would_restart(r)
+            frm = r.get("paused_from") or "new"
+            note = {"text": ""}
+            if restart:
+                lines = ["任务信息或影响流程的工程设置已修改，将从设计阶段重新开始。",
+                         "继续后删除 worktree、临时分支和已有方案，重新排队后从设计方案 A 开始。"]
+            else:
+                lines = [f"回到「{wd.label(frm)}」并从步骤开头重做。" if frm != "new" else "回到队列，按顺序处理。",
+                         "任务信息和影响重跑的工程设置未修改。"]
+            confirm_dialog(f"继续 {rid}", lines, "确认继续", lambda: act("continue", note["text"]), note=note)
+
+        def ask_cancel() -> None:
+            confirm_dialog(f"取消 {rid}", ["取消后任务结束，不能再继续。",
+                                         "将结束正在进行的工作，并清理该任务的 worktree 和临时分支。"],
+                           "确认取消", lambda: act("cancel"), tone="danger")
+
+        def ask_repush(r: dict[str, Any]) -> None:
+            note = {"text": ""}
+            confirm_dialog(f"重新推送 {rid}", [f"把临时分支 {r.get('feature_branch') or ''} 和开发分支推送到远程。",
+                                           "推送前会先和远程开发分支同步；推送成功后删除本地临时分支，清除「未推送」标记。"],
+                           "确认推送", lambda: do_decide("push", note["text"]), note=note)
+
+        def header(d: dict[str, Any], ctl: dict[str, Any] | None) -> None:
+            r = d["req"]
+            s = r["status"]
+            ui.label("‹ 返回任务列表").classes("wb-back").on("click", lambda: ui.navigate.back())
+            with ui.row().classes("w-full items-start no-wrap wb-cols gap-4"):
+                with ui.column().classes("gap-3 grow"):
+                    ui.label(f"{r['id']} {r['title']}").classes("wb-title")
+                    with ui.row().classes("items-center gap-4"):
+                        chip(wd.label(s), "green" if s == "done" else d["tone"])
+                        if r.get("push_pending"):
+                            chip("未推送", "amber")
+                        sub = subtitle(d)
+                        if sub:
+                            ui.label(sub).classes("wb-muted text-base")
+                    with ui.row().classes("items-center gap-12 wb-muted text-base"):
+                        ui.label(f"工程 {r['project']} · 类型 {KIND_LABEL[kind_of(r)]}")
+                        b = d["branch"]
+                        ui.label(f"{b['label'] if b['label'] != '将使用' else '开发分支 将使用'} {b['branch']} · {b['source']}")
+                with ui.row().classes("gap-3 no-wrap"):
+                    buttons = []
+                    if s == "paused":
+                        buttons += [btn("修改信息", lambda: open_edit()), btn("继续", lambda: ask_continue(r), "primary")]
+                    elif s not in wd.HISTORY:
+                        if s == "new":
+                            buttons.append(btn("修改信息", lambda: open_edit()))
+                        buttons.append(btn("暂停", lambda: act("pause")))
+                    if s not in wd.HISTORY:
+                        buttons.append(btn("取消任务", ask_cancel, "danger"))
+                    if s == "done" and r.get("push_pending"):
+                        buttons.append(btn("重新推送", lambda: ask_repush(r), "primary"))
+                    if ctl:
+                        for x in buttons:
+                            x.disable()
+            if ctl:
+                with banner(f"正在{control.LABEL[ctl['action']]}，等待后台确认…",
+                            f"当前步骤（{wd.label(s)}）结束后完成；完成前不能进行其他任务操作。", "blue"):
+                    ui.spinner(size="lg")
+
+        def subtitle(d: dict[str, Any]) -> str:
+            r, s = d["req"], d["req"]["status"]
+            if s == "pending_approval":
+                return f"第 {r['design']['round']} 轮"
+            if s in ("paused", "blocked"):
+                return f"停在{wd.label(d['where'])}" if d["where"] != "new" else "停在排队中"
+            if s == "develop":
+                frm = (r.get("feedback") or {}).get("from")
+                return {"build_check": "编译失败后返工", "unit_verify": "单元验证失败后返工",
+                        "merging": "合并冲突后返工"}.get(frm, "")
+            return ""
+
+        def stage_bar(d: dict[str, Any]) -> None:
+            parts = []
+            for st in d["stages"]:
+                mark = "✓" if st["state"] == "done" else ""
+                notes = "".join(f'<div class="note">{esc(n)}</div>' for n in st["notes"])
+                parts.append(f'<div class="wb-stage {st["state"]} tone-{st["tone"] or "blue"}"><div class="dot">{mark}</div>'
+                             f'<div class="name">{esc(st["name"])}</div>{notes}</div>')
+            with card():
+                ui.html(f'<div class="wb-stages">{"".join(parts)}</div>', sanitize=False).classes("w-full")
+
+        # ---------------------------------------------------------- panels per state
+        def activity_card(r: dict[str, Any]) -> None:
+            with card("gap-3 grow"):
+                with ui.row().classes("w-full items-center"):
+                    ui.label("最近执行动作").classes("wb-h2 text-2xl grow")
+                    stamp = ui.label().classes("wb-small")
+                ui.separator()
+
+                @ui.refreshable
+                def rows() -> None:
+                    stamp.text = "每 5 秒刷新 · " + datetime.now().strftime("%H:%M:%S")
+                    acts = backend.activity(rid)
+                    if not acts:
+                        ui.label("暂无新动态").classes("wb-muted p-2")
+                    else:
+                        with ui.element("table").classes("wb-table"):
+                            for a in acts:
+                                with ui.element("tr"):
+                                    for v, cls in ((a["time"], "wb-muted"), (a["who"], ""), (a["verb"], "text-primary font-bold"),
+                                                   (a["target"], "wb-pre")):
+                                        with ui.element("td"):
+                                            ui.label(v).classes(cls)
+                    from orchestrator.machine import AGENT_STEPS
+                    who = backend.agent_names().get(AGENT_STEPS.get(r["status"], ""), "")
+                    ui.label(f"当前步骤由 {who} 执行。" if who else
+                             "编译门禁和合并由编排程序执行，以记录的步骤状态与结果为准。" if r["status"] in ("build_check", "merging")
+                             else "").classes("wb-muted")
+                rows()
+                ui.timer(5.0, rows.refresh)
+
+        def failure_card(d: dict[str, Any]) -> None:
+            r, f = d["req"], d["failure"]
+            c = r.get("counters") or {}
+            with card("gap-3"):
+                open_ = {"v": bool(f)}
+                with ui.row().classes("w-full items-center gap-4 no-wrap wb-cols"):
+                    with ui.row().classes("items-center gap-1 grow cursor-pointer") as head:
+                        ui.label("最近一次失败详情").classes("wb-h2 text-xl")
+                        arrow = ui.icon("expand_less" if open_["v"] else "expand_more").classes("text-xl wb-muted")
+                    chip(f"编译门禁 {c.get('build_fail', 0)} / 3", "amber" if c.get("build_fail") else "grey")
+                    chip(f"单元验证 {c.get('unit_verify_fail', 0)} / 3", "amber" if c.get("unit_verify_fail") else "grey")
+                    btn("查看需求内容", lambda: content_dialog(r))
+                exp = ui.column().classes("w-full gap-2")
+                exp.set_visibility(open_["v"])
+
+                def flip() -> None:
+                    open_["v"] = not open_["v"]
+                    exp.set_visibility(open_["v"])
+                    arrow.name = "expand_less" if open_["v"] else "expand_more"
+                head.on("click", flip)
+                with exp:
+                    if not f:
+                        ui.label("还没有失败记录").classes("wb-muted")
+                    else:
+                        meta = [wd.short_time(f["time"]), f["step_label"]]
+                        if f["exit_code"]:
+                            meta.append(f"退出码 {f['exit_code']}")
+                        if f["log"]:
+                            meta.append(f["log"])
+                        ui.label(" · ".join(meta)).classes("wb-muted")
+                        ui.label(f["detail"][-1500:]).classes("wb-mono w-full")
+
+        def review_panel(d: dict[str, Any]) -> None:
+            data = backend.review_data(rid)
+            names = backend.agent_names()
+            bug = kind_of(d["req"]) == "bug"
+            if data["previous"]:
+                with card():
+                    with ui.row().classes("w-full items-center no-wrap gap-8"):
+                        ui.label("历轮退回意见").classes("wb-h2")
+                        last = data["previous"][-1]
+                        ui.label(f"第 {last['round']} 轮 · {last['comment']}").classes("wb-muted grow wb-pre")
+
+                        def show_all() -> None:
+                            show_text("历轮退回意见", "\n\n".join(f"第 {p['round']} 轮：{p['comment']}"
+                                                                for p in data["previous"]), markdown=False)
+                        btn("查看历轮意见", show_all)
+            recs = {v["recommend"] for v in data["reviews"]}
+            with ui.row().classes("w-full gap-6 no-wrap wb-cols"):
+                for side in ("A", "B"):
+                    p = data["proposals"][side]
+                    with card("gap-2", style="flex:1;min-width:0"):
+                        with ui.row().classes("w-full items-center no-wrap"):
+                            ui.label(f"方案 {side}" + (" 根因分析 + 修复方案" if bug else "")).classes("wb-h2 text-2xl grow")
+                            backers = [v for v in data["reviews"] if v["recommend"] == side]
+                            if len(backers) == len(data["reviews"]) and backers:
+                                chip("一致推荐", "blue")
+                            elif backers:
+                                chip(" / ".join(names.get(v["who"], v["who"]) for v in backers) + " 推荐", "blue")
+                        ui.label(p["summary"]).classes("wb-pre text-base")
+                        ui.label("涉及模块 " + ("、".join(p["modules"]) or "无")).classes("wb-muted")
+                        imp = p.get("impact") or {}
+                        if imp:
+                            ui.label("文档影响 " + impact_text(imp)).classes("font-bold")
+                            if imp.get("reason"):
+                                ui.label(imp["reason"]).classes("wb-muted")
+                        with ui.row().classes("w-full"):
+                            ui.space()
+                            btn("查看全文", lambda _=None, s=side: show_text(f"{rid} 方案 {s} 全文", backend.proposal_text(rid, s)))
+            with card("gap-2"):
+                ui.label("双方评审 · 必须处理").classes("wb-h2")
+                with ui.row().classes("w-full gap-8 no-wrap wb-cols"):
+                    for v in data["reviews"]:
+                        with ui.column().classes("gap-1").style("flex:1;min-width:0"):
+                            ui.label(f"{names.get(v['who'], v['who'])} 推荐 {v['recommend']} · A {v['A']}/50 B {v['B']}/50"
+                                     ).classes("font-bold text-base")
+                            items = v["must_fix"]
+                            if not items:
+                                ui.label("没有必须处理的事项").classes("wb-muted")
+                            for i, m in enumerate(items[:3], 1):
+                                ui.label(f"{i}. {m}").classes("wb-pre")
+                            if len(items) > 3:
+                                with ui.expansion(f"展开其余 {len(items) - 3} 条").props("dense"):
+                                    for i, m in enumerate(items[3:], 4):
+                                        ui.label(f"{i}. {m}").classes("wb-pre")
+            if not drafts["sel_init"]:
+                drafts["selected"], drafts["sel_init"] = data["suggested"], True
+            with card():
+                with ui.row().classes("w-full gap-8 no-wrap wb-cols"):
+                    with labeled("审核意见（通过可选，退回必填）", "grow"):
+                        ui.textarea(placeholder="填写审核决定或需要确认的事项").props("outlined autogrow").classes(
+                            "w-full").bind_value(drafts, "comment")
+                    with ui.column().classes("gap-3").style("min-width:420px"):
+                        hint = ("双方一致推荐 " + data["suggested"]) if data["consensus"] else "双方推荐不一致，请选择"
+                        ui.label(f"选定方案 · {hint}").classes("wb-label")
+
+                        @ui.refreshable
+                        def picker() -> None:
+                            with ui.row().classes("gap-3"):
+                                for s in ("A", "B"):
+                                    btn(f"方案 {s}", lambda _=None, s=s: (drafts.update(selected=s), picker.refresh()),
+                                        "soft" if drafts["selected"] == s else "outline").style("min-width:130px")
+                        picker()
+                        with ui.row().classes("gap-3 no-wrap"):
+                            btn("退回", ask_return)
+                            btn("拒绝", ask_reject, "danger")
+                            btn("通过并开始开发", ask_approve, "primary").classes("grow")
+
+        def ask_approve() -> None:
+            s = drafts["selected"]
+            if s not in ("A", "B"):
+                ui.notify("请先选定方案 A 或 B", type="warning")
+                return
+            lines = [f"通过 {rid}，选定方案 {s}。",
+                     "之后自动执行：建分支 → 按需更新 SRS/SAD → 编码 → 编译门禁 → SWDD 与单元验证 → 合并与推送（约 10～25 分钟）。"]
+            if drafts["comment"].strip():
+                lines.append("审核意见：" + drafts["comment"].strip())
+            confirm_dialog("确认通过", lines, "通过并开始开发", lambda: do_decide("approve", drafts["comment"], selected=s))
+
+        def ask_return() -> None:
+            if not drafts["comment"].strip():
+                ui.notify("退回必须填写审核意见：说明要怎么改", type="warning")
+                return
+            confirm_dialog("确认退回", [f"退回 {rid}：两份方案作废，两个 agent 按你的意见重新设计和评审（约 10 分钟）。",
+                                        "审核意见：" + drafts["comment"].strip()], "确认退回",
+                           lambda: do_decide("return", drafts["comment"]))
+
+        def ask_reject() -> None:
+            confirm_dialog("确认拒绝", [f"拒绝 {rid}：不做这项任务，流程结束，不能再继续。"], "确认拒绝",
+                           lambda: do_decide("reject", drafts["comment"]), tone="danger")
+
+        def blocked_panel(d: dict[str, Any]) -> None:
+            r = d["req"]
+            choices, origin = backend.resume_choices(rid)
+            choices = {k: v.replace(wd.STATUS_TEXT.get(k, k), wd.label(k), 1) for k, v in choices.items()}
+            if drafts["to"] not in choices:
+                drafts["to"] = origin
+            if drafts["reset"] is None:
+                drafts["reset"] = any(r["counters"].values())
+            with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
+                with card("gap-4", style="flex:1.4;min-width:0"):
+                    banner("需要人工处理", r.get("block_reason") or "（未记录原因）", "red")
+                    if r.get("defect_report"):
+                        with ui.expansion("缺陷报告摘要").classes("w-full").props("dense"):
+                            ui.label(r["defect_report"]).classes("wb-pre wb-small")
+                    with ui.row().classes("w-full items-center no-wrap"):
+                        ui.label("在项目信息补充参考脚本或编译说明，再恢复任务。" if d["where"] in ("build_setup", "build_check")
+                                 else "先处理好原因（如额度恢复、网络、工具安装），再选择从哪一步恢复；方向不对时放弃。"
+                                 ).classes("wb-muted grow")
+                        if d["where"] in ("build_setup", "build_check"):
+                            btn("项目信息", lambda: ui.navigate.to(f"/project?name={r['project']}"))
+                    with ui.row().classes("w-full items-end gap-6 wb-cols"):
+                        with labeled("恢复到", "w-[400px] max-w-full"):
+                            ui.select(choices).props("outlined dense").classes("w-full").bind_value(drafts, "to")
+                        ui.checkbox("清零编译和单元验证失败计数").bind_value(drafts, "reset")
+                    with labeled("备注（可选）"):
+                        ui.textarea(placeholder="记入时间线，后续步骤也会看到").props("outlined autogrow").classes(
+                            "w-full").bind_value(drafts, "resume_note")
+                    ui.separator()
+
+                    def resume() -> None:
+                        to, reset = drafts["to"], bool(drafts["reset"])
+                        confirm_dialog(f"恢复 {rid}", [f"恢复到「{wd.label(to)}」并继续流程" + ("，失败计数清零" if reset else "") + "。"],
+                                       "确认恢复", lambda: do_decide("resume", drafts["resume_note"], to=to, reset_counters=reset))
+
+                    def abandon() -> None:
+                        confirm_dialog(f"放弃 {rid}", ["放弃后删除它的 worktree 和临时分支，状态改为已拒绝，不能再继续。"],
+                                       "确认放弃", lambda: do_decide("abandon", drafts["resume_note"]), tone="danger")
+                    with ui.row().classes("w-full justify-end gap-3"):
+                        btn("放弃", abandon, "danger")
+                        btn("确认恢复", resume, "primary")
+                with ui.column().style("flex:1;min-width:0").classes("gap-0"):
+                    timeline_card(d)
+
+        def push_panel(d: dict[str, Any]) -> None:
+            r = d["req"]
+            with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
+                with ui.column().classes("gap-6").style("flex:1.4;min-width:0"):
+                    banner("已合并到本地开发分支", "推送到远程失败。任务已结束，本地临时分支仍保留。", "amber")
+                    with card():
+                        ui.label("推送失败详情").classes("wb-h2 text-2xl")
+                        done = next((h for h in reversed(r["history"]) if h["to"] == "done"), {})
+                        ui.label(f"{wd.short_time(done.get('time', ''))} 合并与推送").classes("text-base")
+                        ui.label(r.get("push_problem") or "（未记录原因）").classes("wb-pre wb-muted")
+                        ui.label("检查网络 / VPN 和 ssh 密钥（命令行 git ls-remote origin 能通即可）；远程开发分支和本地冲突时，"
+                                 "先在开发分支上手动合并远程，再点「重新推送」。").classes("wb-small")
+                with ui.column().style("flex:1;min-width:0"):
+                    timeline_card(d)
+
+        def result_panel(d: dict[str, Any]) -> None:
+            r = d["req"]
+            s = r["status"]
+            with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
+                with card("gap-3", style="flex:1.4;min-width:0"):
+                    ui.label("结果").classes("wb-h2 text-2xl")
+                    merge = (r.get("artifacts") or {}).get("merge_commit", "")
+                    if s == "done":
+                        ui.label(f"已合入 {r.get('target_branch') or ''}（{merge[:8]}）"
+                                 + ("，已推送到远程" if not r.get("push_pending") else "")).classes("text-base")
+                    elif s == "rejected":
+                        ui.label(r.get("review_comment") or "已拒绝").classes("wb-pre")
+                    elif s == "cancelled":
+                        ui.label("已取消，worktree 和临时分支已清理。").classes("wb-pre")
+                    with ui.expansion("需求内容" if kind_of(r) != "bug" else "问题内容").classes("w-full").props("dense"):
+                        content_body(r, {f["key"]: f for f in backend.fields(kind_of(r))})
+                with ui.column().style("flex:1;min-width:0"):
+                    timeline_card(d)
+
+        def paused_panel(d: dict[str, Any]) -> None:
+            with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
+                with ui.column().classes("gap-6").style("flex:1.4;min-width:0"):
+                    banner("任务已暂停", "继续后将重新排队。暂停期间仍可修改任务信息。", "purple")
+                    failure_card(d)
+                with ui.column().style("flex:1;min-width:0"):
+                    timeline_card(d)
+
+        def running_panel(d: dict[str, Any]) -> None:
+            with ui.row().classes("w-full gap-6 no-wrap wb-cols items-stretch"):
+                with ui.column().style("flex:1.4;min-width:0"):
+                    activity_card(d["req"])
+                with ui.column().style("flex:1;min-width:0"):
+                    timeline_card(d)
+            failure_card(d)
+
+        # ---------------------------------------------------------- 修改任务信息
+        def open_edit() -> None:
+            req = backend.store().load(rid)
+            kind = kind_of(req)
+            fields = backend.fields(kind)
+            title0, values = backend.edit_values(rid)
+            dialogs.clear()
+            with dialogs, ui.dialog().props("persistent") as dlg, ui.card().classes("wb-card gap-4").style(
+                    "max-width:1100px;width:94vw;max-height:92vh;overflow:auto"):
+                ui.label(f"修改任务信息 · {rid}").classes("wb-h2 text-2xl")
+                with ui.row().classes("w-full items-center"):
+                    if req["status"] == "paused":
+                        ui.label("暂停期间保存任务信息后，任务在继续时从设计阶段重新开始。").style("color:var(--purple)")
+                    ui.space()
+                    ui.label(f"工程 {req['project']} · 类型 {KIND_LABEL[kind]}").classes("wb-muted")
+                id_field = next((f for f in fields if f["key"] == "source_req_id"), None)
+                with ui.element("div").classes("wb-grid-2"):
+                    with labeled("标题"):
+                        title = ui.input(value=title0).props("outlined dense").classes("w-full")
+                    id_w = None
+                    if id_field:
+                        with labeled(id_field["label"].replace("ID", " ID")):
+                            id_w = ui.input(value=values.get("source_req_id", "")).props("outlined dense").classes("w-full")
+                holder: dict[str, Any] = {}
+
+                def branch_widget(grid: Any) -> None:
+                    with labeled("开发分支"):
+                        holder["branch"] = ui.select(backend.branch_choices(req["project"]),
+                                                     value=req.get("dev_branch") or "").props("outlined dense").classes("w-full")
+                        holder["branch"]._props["hint"] = ("本任务指定。可切换至「跟随工程设置」。" if req.get("dev_branch")
+                                                           else "默认跟随工程设置；也可以选仓库里的本地分支。")
+                widgets = field_widgets([f for f in fields if f["key"] != "source_req_id"], kind, values, extra=branch_widget)
+                files: list[tuple[str, bytes]] = []
+                att = next((f for f in fields if f["type"] == "attachments"), None)
+                if att:
+                    files = attachment_box(att, req.get("attachments") or [])
+                ui.separator()
+
+                def save() -> None:
+                    vals = field_values(widgets)
+                    if id_w is not None:
+                        vals["source_req_id"] = id_w.value or ""
+                    ok, msgs = backend.update_item(rid, vals, title.value or "", list(files),
+                                                   dev_branch=holder["branch"].value or "")
+                    if not ok:
+                        ui.notify("不能保存：" + "；".join(msgs), type="negative", multi_line=True)
+                        return
+                    dlg.close()
+                    ui.notify("已保存修改", type="positive")
+                    body.refresh()
+                with ui.row().classes("w-full justify-end gap-3"):
+                    btn("返回", dlg.close)
+                    btn("保存修改", save, "primary")
+            dlg.open()
+
+        @ui.refreshable
+        def body() -> None:
+            try:
+                d = backend.detail(rid)
+            except KeyError:
+                ui.label(f"没有这个任务：{rid}").classes("wb-title")
+                return
+            r = d["req"]
+            ctl = backend.pending_control(rid) if r["status"] not in wd.HISTORY else None
+            header(d, ctl)
+            stage_bar(d)
+            s = r["status"]
+            if s == "pending_approval":
+                review_panel(d)
+            elif s == "blocked":
+                blocked_panel(d)
+            elif s == "paused":
+                paused_panel(d)
+            elif s == "done" and r.get("push_pending"):
+                push_panel(d)
+            elif s in wd.HISTORY:
+                result_panel(d)
+            else:
+                running_panel(d)
+
+        def signature() -> tuple:
+            """Rebuild the page only when something visible changed (a blind refresh wiped a half-typed comment)."""
+            try:
+                r = backend.store().load(rid)
+            except KeyError:
+                return ()
+            return (r["updated_at"], r["status"], bool(control.pending(backend.home.runs, rid)))
+
+        seen = {"sig": None}
+
+        def tick() -> None:
+            s = signature()
+            if s != seen["sig"]:
+                seen["sig"] = s
+                body.refresh()
+
+        with page():
+            stall_banner()
+            body()
+        seen["sig"] = signature()
+        ui.timer(5.0, tick)
+
+    # ================================================================== 项目信息
+    @ui.page("/project")
+    def project_page(name: str = "", new: int = 0) -> None:
+        frame("项目信息", "/project")
+        st: dict[str, Any] = {"view": None, "uploads": {}, "w": {}, "new": bool(new)}
+        registered = list(backend.cfg()["projects"])
+        if not name and not new:
+            name = backend.default_project() or ""
+        with page():
+            with ui.row().classes("w-full items-center"):
+                ui.label("项目信息").classes("wb-title")
+                ui.space()
+                save_top = btn("保存项目信息", lambda: save(), "primary")
+            with card():
+                with ui.row().classes("w-full items-end no-wrap gap-8 wb-cols"):
+                    with ui.row().classes("items-end gap-4 no-wrap").style("flex:1"):
+                        with labeled("查看或编辑工程", "grow"):
+                            ui.select({n: n for n in registered}, value=name if name in registered else None,
+                                      on_change=lambda e: ui.navigate.to(f"/project?name={e.value}") if e.value != name else None
+                                      ).props("outlined dense").classes("w-full")
+                        btn("新增工程", lambda: ui.navigate.to("/project?new=1"))
+                    ui.element("div").style("width:1px;align-self:stretch;background:var(--line)").classes("wb-hide-narrow")
+                    with labeled("录入使用的工程", "grow"):
+                        ui.select({n: n for n in registered}, value=backend.default_project(),
+                                  on_change=lambda e: (backend.set_entry_project(e.value),
+                                                       ui.notify(f"新任务将录入到工程 {e.value}", type="positive"))
+                                  ).props("outlined dense").classes("w-full")
+            notice = ui.column().classes("w-full gap-3")
+            with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
+                left = ui.column().classes("gap-6").style("flex:1;min-width:0")
+                right = ui.column().classes("gap-6").style("flex:1.25;min-width:0")
+            problems_box = ui.column().classes("w-full")
+
+        with left:
+            with card("gap-4"):
+                ui.label("工程与分支").classes("wb-h2 text-2xl")
+                with labeled("工程目录 *"):
+                    with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                        path = ui.input(placeholder=r"例如 D:\work\fw", value="" if name else
+                                        (backend.ui_state().get("last_folder", "") if new else "")
+                                        ).props("outlined dense").classes("grow")
+                        path.on("keydown.enter", lambda: do_scan())
+                        btn("选择目录", lambda: choose_dir())
+                    ui.label("可以选任意目录：会在它所在的仓库、或下面 3 层子目录里查找 git 仓库，并识别文档、编译方式和模块目录。"
+                             ).classes("wb-small")
+                repo_box = ui.column().classes("w-full gap-3")
+            docs_card = ui.column().classes("w-full gap-6")
+        with right:
+            build_card = ui.column().classes("w-full gap-6")
+
+        async def choose_dir() -> None:
+            chosen = await native_pick(folder_picker.pick_folder, "选择工程目录",
+                                       path.value or backend.ui_state().get("last_folder") or None)
+            if chosen:
+                path.value = chosen
+                do_scan()
+
+        def clear() -> None:
+            for box in (notice, repo_box, docs_card, build_card, problems_box):
+                box.clear()
+
+        def do_scan() -> None:
+            clear()
+            st["view"] = None
+            s = backend.scan_folder(path.value or "")
+            if path.value and Path(path.value.strip().strip('"')).is_dir():
+                backend.set_ui_state(last_folder=path.value.strip().strip('"'))
+            if s["fatal"]:
+                with notice:
+                    error_box(s["fatal"])
+                return
+            with repo_box:
+                if s["note"]:
+                    ui.label(s["note"]).classes("wb-small")
+                if len(s["repos"]) > 1:
+                    with labeled("识别到多个仓库，请选择"):
+                        ui.radio(s["repos"], value=s["repos"][0], on_change=lambda e: open_repo(e.value))
+                st["repo_choice_box"] = ui.column().classes("w-full gap-3")
+            open_repo(s["repos"][0])
+
+        def open_repo(repo: str, target: str | None = None) -> None:
+            st["uploads"] = {}
+            st["view"] = backend.project_view(repo, target)
+            backend.remember_view(st["view"])
+            render()
+
+        def roots_list() -> list[str]:
+            return [r.strip() for r in (st["w"]["roots"].value or "").split(",") if r.strip()]
+
+        def render() -> None:
+            v, w = st["view"], {}
+            st["w"] = w
+            for box in (notice, docs_card, build_card, problems_box):
+                box.clear()
+            box = st.get("repo_choice_box") or repo_box
+            box.clear()
+            if v["fatal"]:
+                with notice:
+                    error_box(v["fatal"])
+                return
+            path.value = v["repo"]
+            with notice:
+                if v["readonly"]:
+                    banner(f"工程 {v['registered']} 写在 projects.yaml 里", "页面只展示、不修改，请直接编辑该文件。", "blue")
+                elif not v["registered"]:
+                    with banner("这个工程还没有登记", "检查下面识别出的信息（可以修改），然后点「保存项目信息」，"
+                                "保存后才能设为录入使用的工程。", "amber"):
+                        btn("保存项目信息", lambda: save(), "primary")
+            save_top.set_enabled(not v["readonly"])
+            with box:
+                with labeled("开发分支 *"):
+                    w["branch"] = ui.select(v["branches"], value=v["target_branch"],
+                                            on_change=lambda e: change_branch(e.value)).props("outlined dense").classes("w-full")
+                ui.label("开发分支用于读取项目文档及合入任务改动。").classes("wb-small")
+                w["last"] = ui.label(f"最新提交：{v['last_commit']}").classes("wb-small")
+                info = ("当前检出：" + (v["current_branch"] or "（游离 HEAD）")
+                        + (f"，有 {v['dirty']} 个未提交的文件（不影响工作流）" if v["dirty"] else "，工作区干净")
+                        + (f"；远程 origin：{v['remote']}" if v["remote"] else ""))
+                ui.label(info).classes("wb-small")
+                with labeled("工程名"):
+                    w["name"] = ui.input(value=v["name"]).props("outlined dense").classes("w-full")
+                    if v["registered"]:
+                        w["name"].props("readonly")
+                        w["name"]._props["hint"] = "已登记的工程不能改名（已有任务在用这个名字）"
+            render_docs()
+            render_build()
+
+        def render_docs() -> None:
+            v = st["view"]
+            docs_card.clear()
+            with docs_card:
+                with card("gap-4"):
+                    with ui.row().classes("w-full items-center"):
+                        ui.label("项目文档").classes("wb-h2 text-2xl grow")
+                        ui.label("支持 .md / .docx").classes("wb-muted")
+                    for i, (kind, d) in enumerate(v["docs"].items()):
+                        if i:
+                            ui.separator()
+                        doc_block(kind, d)
+
+        def doc_block(kind: str, d: dict[str, Any]) -> None:
+            v = st["view"]
+            uploads: dict[str, bytes] = st["uploads"]
+
+            def option_label(p: str) -> str:
+                return p
+            opts = {c["path"]: option_label(c["path"]) for c in d["candidates"]}
+            with ui.row().classes("w-full items-center"):
+                ui.label(d["label"] + "（可选）").classes("wb-label grow")
+                status_chip = ui.html("", sanitize=False)
+            with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                sel = ui.select(opts, value=d["value"] or None, clearable=True).props("outlined dense").classes("grow")
+                pick = btn("选择文件", lambda: pick_doc())
+            up = None
+            if not v["readonly"]:
+                async def on_upload(e: Any) -> None:
+                    add_doc(e.file.name, await e.file.read(), None)
+                    up.reset()
+                up = ui.upload(label=f"或将 {kind.upper()} 的 .md / .docx 拖到此处", auto_upload=True, on_upload=on_upload
+                               ).props("accept=.md,.docx flat bordered").classes("w-full drop-zone")
+            else:
+                pick.disable()
+            status = ui.label().classes("wb-small")
+
+            def update_status(*_: Any) -> None:
+                p = sel.value or ""
+                branch = st["w"]["branch"].value
+                state = projects.doc_state(v["repo"], branch, p, uploads)
+                text, tone = doc_chip(state)
+                status_chip.content = chip_html(text, tone)
+                status.text = doc_sentence(state, p, branch)
+            sel.on_value_change(update_status)
+            st["w"][f"doc_{kind}"] = sel
+            update_status()
+
+            def add_doc(filename: str, data: bytes | None, source: str | None) -> None:
+                if not filename.lower().endswith(projects.DOC_EXTS):
+                    ui.notify("只支持 Markdown（.md）或 Word（.docx）文件；旧版 .doc 请先另存为 .docx",
+                              type="negative", multi_line=True)
+                    return
+                others = [st["w"][f"doc_{k}"].value for k in v["docs"] if k != kind and st["w"].get(f"doc_{k}")]
+                rel = projects.doc_target(v["repo"], filename, source, [o for o in others if o])
+                if data is not None:
+                    uploads[rel] = data
+                    if gitops.exists_in(v["repo"], st["w"]["branch"].value, rel):
+                        ui.notify(f"开发分支里已经有 {rel}，保存时会用新文件覆盖（旧版本仍在 git 历史里）",
+                                  type="warning", multi_line=True)
+                opts[rel] = option_label(rel)
+                sel.set_options(opts, value=rel)
+                update_status()
+
+            async def pick_doc() -> None:
+                start = v["repo"] + "/docs" if Path(v["repo"], "docs").is_dir() else v["repo"]
+                chosen = await native_pick(folder_picker.pick_file, f"选择 {d['label']}（.md / .docx）", start,
+                                           (("Markdown / Word", "*.md *.docx"), ("所有文件", "*.*")))
+                if chosen:
+                    inside = projects.relative_in(v["repo"], chosen)
+                    add_doc(Path(chosen).name, None if inside else Path(chosen).read_bytes(), chosen)
+
+        def render_build() -> None:
+            v, w = st["view"], st["w"]
+            build_card.clear()
+            with build_card:
+                with card("gap-4"):
+                    ui.label("编译与模块").classes("wb-h2 text-2xl")
+                    with labeled("编译命令（可选）"):
+                        w["build"] = ui.input(value=v["build"]["command"]).props("outlined dense").classes("w-full")
+                        ui.label("编译门禁执行此命令。留空时由流程按需进入编译适配。").classes("wb-small")
+                    adapted = v["build"].get("adapted") or {}
+                    if adapted:
+                        ui.label(f"当前编译命令由编译适配生成（{adapted.get('by', '')}，"
+                                 f"{str(adapted.get('at', ''))[:16].replace('T', ' ')}）：{adapted.get('summary', '')}"
+                                 ).classes("wb-small")
+                    if v.get("builds"):
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                            ui.label("识别到的编译方式（点一下填入）：").classes("wb-small")
+                            for b in v["builds"]:
+                                def use(_: Any = None, b: dict[str, str] = b) -> None:
+                                    w["build"].value, w["clean"].value = b["command"], b["clean_command"]
+                                btn(b["label"], use, "link")
+                        for b in v["builds"]:
+                            if b["note"]:
+                                ui.label(f"{b['label']}：{b['note']}").classes("text-orange-700 text-sm")
+                    with labeled("参考编译脚本路径（可选）"):
+                        with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                            w["ref"] = ui.input(value=v["build"].get("reference", "")).props("outlined dense").classes("grow")
+
+                            async def pick_ref() -> None:
+                                chosen = await native_pick(folder_picker.pick_file, "选择参考编译脚本 / 程序", v["repo"],
+                                                           (("脚本 / 程序", "*.bat *.cmd *.ps1 *.sh *.py *.exe"), ("所有文件", "*.*")))
+                                if chosen:
+                                    w["ref"].value = chosen
+                            btn("选择文件", pick_ref)
+                        ui.label("留空编译命令时，编译适配可参考此脚本及编译说明（原文件不会被改动）。").classes("wb-small")
+                    with ui.element("div").classes("wb-grid-2"):
+                        with labeled("清理命令（可选）"):
+                            w["clean"] = ui.input(value=v["build"].get("clean_command", "")).props("outlined dense").classes("w-full")
+                        with labeled("模块根目录 *"):
+                            w["roots"] = ui.input(value=", ".join(v["module_roots"])).props("outlined dense").classes("w-full")
+                    mods = ui.label().classes("wb-small")
+
+                    def show_mods(*_: Any) -> None:
+                        found = projects.modules_under(v["repo"], w["branch"].value, roots_list())
+                        mods.text = ("开发分支里识别到的模块：" + "、".join(m.split("/")[-1] for m in found)) if found \
+                            else "开发分支里，模块根目录下没有子文件夹（多个根目录用逗号分隔）"
+                    w["roots"].on_value_change(show_mods)
+                    st["show_mods"] = show_mods
+                    show_mods()
+                    with labeled("编译说明（可选）"):
+                        w["build_notes"] = ui.textarea(value=v["build"].get("notes", "")).props("outlined autogrow").classes("w-full")
+                    with ui.expansion("高级设置　SWDD 目录、worktree 根目录").classes("w-full").props("dense header-class=text-primary"):
+                        with labeled("SWDD 目录（单元验证时写入，没有会自动新建）"):
+                            w["swdd"] = ui.input(value=v["swdd_dir"]).props("outlined dense").classes("w-full")
+                        with labeled("worktree 根目录（每个任务一个工作目录）"):
+                            w["wt"] = ui.input(value=v["worktree_root"]).props("outlined dense").classes("w-full")
+                    ui.label("只改这一栏不会让进行中或已暂停的任务从头开始，后续步骤直接用新设置。").classes("wb-small")
+
+        def change_branch(branch: str) -> None:
+            v = st["view"]
+            current = {k: (st["w"][f"doc_{k}"].value or "") for k in v["docs"] if st["w"].get(f"doc_{k}")}
+            v["target_branch"] = branch
+            v["docs"] = projects.doc_info(v["repo"], branch, current)
+            st["w"]["last"].text = f"最新提交：{projects.last_commit(v['repo'], branch)}"
+            render_docs()
+            st["show_mods"]()
+
+        def gather() -> dict[str, Any]:
+            v, w = st["view"], st["w"]
+            return {"name": w["name"].value, "repo": v["repo"], "target_branch": w["branch"].value,
+                    "worktree_root": (w["wt"].value or "").strip(),
+                    "build": {"command": (w["build"].value or "").strip(), "clean_command": (w["clean"].value or "").strip(),
+                              "timeout_s": v["build"].get("timeout_s", 300),
+                              "reference": (w["ref"].value or "").strip().strip('"'),
+                              "notes": (w["build_notes"].value or "").strip(),
+                              **({"adapted": v["build"]["adapted"]} if v["build"].get("adapted") and
+                                 (w["build"].value or "").strip() == v["build"].get("command") else {})},
+                    "docs": {"srs": w["doc_srs"].value or "", "sad": w["doc_sad"].value or "",
+                             "swdd_dir": (w["swdd"].value or "").strip()},
+                    "module_roots": roots_list(),
+                    "unit_test": v.get("unit_test") or {"root": "unit_test", "deliverables": False}}
+
+        def show_problems(problems: list[str]) -> None:
+            problems_box.clear()
+            if problems:
+                with problems_box:
+                    banner("还不能保存", "\n".join(problems), "red")
+
+        def save() -> None:
+            if not st["view"] or st["view"].get("fatal"):
+                ui.notify("请先选择工程目录", type="warning")
+                return
+            entry = gather()
+            try:
+                converted, files = backend.doc_files(entry, st["uploads"])
+            except docconv.ConversionError as e:
+                show_problems([str(e)])
+                return
+            problems = projects.validate_project(converted, pending=set(files))
+            show_problems(problems)
+            if problems:
+                ui.notify("还不能保存，请先处理红色的问题", type="negative")
+                return
+            impact = backend.restart_preview(converted, bool(files))
+            old = (backend.cfg()["projects"].get(st["view"].get("registered") or "") or {}).get("target_branch")
+            if not files and not impact["restart"] and not impact["paused"]:
+                do_save(entry)
+                return
+            with ui.dialog() as dlg, ui.card().classes("wb-card gap-4").style("max-width:820px;width:94vw;max-height:88vh;overflow:auto"):
+                ui.label("确认保存项目信息").classes("wb-h2 text-2xl")
+                if old and old != entry["target_branch"]:
+                    ui.label(f"开发分支将从 {old} 改为 {entry['target_branch']}。").classes("font-bold text-lg")
+                if files:
+                    ui.separator()
+                    ui.label(f"保存时提交到开发分支 {entry['target_branch']} 的文件").classes("font-bold")
+                    converted_md = [converted["docs"].get(k) for k in projects.DOC_KINDS if converted["docs"].get(f"{k}_source")]
+                    for k in projects.DOC_KINDS:
+                        src = converted["docs"].get(f"{k}_source")
+                        if src:
+                            ui.label(f"{converted['docs'][k]}（由 Word 源文件 {Path(src).name} 转换）")
+                    for f in files:
+                        if f.lower().endswith(".md") and f not in converted_md:
+                            ui.label(f)
+                    media = [f for f in files if not f.lower().endswith(".md")]
+                    if media:
+                        ui.label(f"转换生成的 {len(media)} 个附件（{Path(media[0]).parent.as_posix()}/）")
+                    ui.label("只提交这些文件，不动工作区里的其他改动。").classes("wb-small")
+                if impact["restart"]:
+                    ui.separator()
+                    ui.label("保存后将重新开始").classes("font-bold").style("color:var(--amber)")
+                    for line in impact["restart"]:
+                        ui.label(line)
+                if impact["paused"]:
+                    ui.label("继续任务时将重新开始").classes("font-bold").style("color:var(--purple)")
+                    for line in impact["paused"]:
+                        ui.label(line)
+                ui.separator()
+                with ui.row().classes("w-full justify-end gap-3"):
+                    btn("返回", dlg.close)
+                    btn("确认保存", lambda: (dlg.close(), do_save(entry)), "primary")
+            dlg.open()
+
+        def do_save(entry: dict[str, Any]) -> None:
+            saved, problems, sha = backend.save_project_info(entry, st["uploads"])
+            show_problems(problems)
+            if problems:
+                ui.notify("保存失败：" + "；".join(problems), type="negative", multi_line=True)
+                return
+            ui.notify(f"已保存工程 {saved}" + (f"，文档已提交到 {entry['target_branch']}（{sha[:8]}）" if sha else "")
+                      + ("；" + "；".join(backend.restart_notes) if backend.restart_notes else ""),
+                      type="positive", multi_line=bool(backend.restart_notes))
+            ui.navigate.to(f"/project?name={saved}")
+
+        if name and not new:
+            entry = backend.cfg()["projects"].get(name)
+            if entry and entry.get("repo"):
+                path.value = entry["repo"]
+                open_repo(entry["repo"])
+        elif path.value:
+            do_scan()
+
+    def doc_chip(state: str) -> tuple[str, str]:
+        return {"branch": ("已在开发分支", "green"), "commit": ("待提交", "blue"), "convert": ("Word 版待转换", "amber"),
+                "none": ("不使用", "grey"), "missing": ("找不到文件", "red")}.get(state, ("格式不支持", "red"))
+
+    def doc_sentence(state: str, path: str, branch: str) -> str:
+        if state == "branch":
+            return f"已存在于 {branch} 分支。"
+        if state == "commit":
+            return f"保存时提交到 {branch}。"
+        if state == "convert":
+            return f"保存时转换为 {docconv.md_path_for(path)} 并提交到 {branch}。"
+        if state == "none":
+            return "不使用：设计和开发以需求本身和现有代码为依据，流程中不更新这份文档。"
+        if state == "missing":
+            return "没有找到这个文件。"
+        return "只支持 Markdown（.md）或 Word（.docx）。"
+
+    # ================================================================== 数据统计
+    @ui.page("/stats")
+    def stats_page(tab: str = "overall", start: str = "", end: str = "", project: str = "", kind: str = "",
+                   end_status: str = "", task: str = "") -> None:
+        frame("数据统计", "/stats")
+        today = date.today()
+        st = {"start": start or (today - timedelta(days=29)).isoformat(), "end": end or today.isoformat(),
+              "project": project, "kind": kind, "end_status": end_status, "task": task}
+        with page():
+            ui.label("数据统计").classes("wb-title")
+            tabs({"overall": "综合统计", "single": "单任务明细"}, tab if tab in ("overall", "single") else "overall",
+                 lambda v: ui.navigate.to(f"/stats?tab={v}"))
+            if tab == "single":
+                single_stats(st)
+            else:
+                overall_stats(st)
+
+    def bar(value: float | None, maximum: float, color: str = "blue") -> None:
+        pct = 0 if not value or not maximum else max(2, min(100, value / maximum * 100))
+        ui.html(f'<div class="wb-bar"><span class="bar-{color}" style="width:{pct:.1f}%"></span></div>',
+                sanitize=False).classes("w-full")
+
+    def kpi(title: str, value: str, sub: str) -> None:
+        with card("wb-kpi gap-0", style="flex:1;min-width:220px"):
+            ui.label(title).classes("k")
+            ui.label(value).classes("v")
+            ui.label(sub).classes("wb-small")
+
+    KIND_COLOR = {"人为中断": "purple", "失败返工": "blue", "阻塞": "red", "推送失败": "amber"}
+
+    def coverage_dialog(res: dict[str, Any] | None) -> None:
+        with ui.dialog() as dlg, ui.card().classes("wb-card gap-2").style("max-width:860px;width:94vw;max-height:88vh;overflow:auto"):
+            ui.label("口径与数据覆盖").classes("wb-h2 text-2xl")
+            for line in (stats.__doc__ or "").split("\n\n")[1:]:
+                ui.label(" ".join(line.split())).classes("wb-pre")
+            if res:
+                cov = res["coverage"]
+                ui.separator()
+                if cov["first_end"]:
+                    ui.label(f"当前样本的结束时间：{cov['first_end']:%Y-%m-%d} 至 {cov['last_end']:%Y-%m-%d}")
+                ui.label("缺少有效耗时记录的任务：" + ("、".join(cov["missing_time_tasks"]) or "无"))
+                ui.label(f"原因未知的中断：{cov['unknown_reason']} 次")
+            btn("关闭", dlg.close)
+        dlg.open()
+
+    def overall_stats(st: dict[str, Any]) -> None:
+        def go() -> None:
+            ui.navigate.to("/stats?" + urlencode({k: v for k, v in st.items() if v and k != "task"}))
+        with card():
+            with ui.row().classes("w-full items-end gap-6 wb-cols"):
+                with labeled("任务结束日期", "w-auto"):
+                    with ui.row().classes("items-center gap-2 no-wrap"):
+                        ui.input(value=st["start"]).props("outlined dense type=date").bind_value(st, "start")
+                        ui.label("至")
+                        ui.input(value=st["end"]).props("outlined dense type=date").bind_value(st, "end")
+                with labeled("工程", "w-48"):
+                    ui.select({"": "全部工程", **{n: n for n in backend.cfg()["projects"]}}).props(
+                        "outlined dense").classes("w-full").bind_value(st, "project")
+                with labeled("任务类型", "w-40"):
+                    ui.select({"": "需求与问题", "requirement": "需求", "bug": "问题"}).props(
+                        "outlined dense").classes("w-full").bind_value(st, "kind")
+                with labeled("结束状态", "w-44"):
+                    ui.select({"": "全部结束状态", "done": "已完成", "rejected": "已拒绝", "cancelled": "已取消"}).props(
+                        "outlined dense").classes("w-full").bind_value(st, "end_status")
+                ui.space()
+                btn("重置", lambda: ui.navigate.to("/stats"))
+                btn("查询", go, "primary")
+        try:
+            start, end = date.fromisoformat(st["start"]), date.fromisoformat(st["end"])
+        except ValueError:
+            start = end = None
+        res = stats.overall(backend.store().all(), start, end, st["project"], st["kind"], st["end_status"])
+        with ui.row().classes("w-full gap-6 wb-cols"):
+            kpi("已结束任务", f"{res['count']} 项", "完成、拒绝与取消")
+            kpi("平均总历时", stats.duration_text(res["avg_total_s"]),
+                f"总历时中位数 {stats.duration_text(res['median_total_s'])}")
+            kpi("任务中断次数", f"{res['interrupts']} 次", f"需人工处理的中断数 {res['human_interrupts']} 次")
+            pct = f"{res['interrupted_tasks'] / res['count'] * 100:.1f}%" if res["count"] else "—"
+            kpi("发生中断的任务", f"{res['interrupted_tasks']} / {res['count']} 项", f"占当前样本 {pct}")
+        if not res["count"]:
+            with card():
+                ui.label("当前筛选范围内没有已结束的任务。").classes("wb-muted")
+        with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
+            with card("gap-3", style="flex:1.3;min-width:0"):
+                ui.label("各步骤耗时").classes("wb-h2 text-2xl")
+                ui.label("按任务累计每一步，再对有有效记录的任务统计。").classes("wb-muted")
+                # scale by the automatic steps: the review wait (often hours) would flatten every other bar
+                top = max([s["avg_s"] or 0 for s in res["steps"] if s["key"] != "pending_approval"] + [1])
+                with ui.element("table").classes("wb-table"):
+                    with ui.element("tr"):
+                        for h in ("工作流步骤", "任务数", "平均耗时（分钟）", "", "P90（分钟）"):
+                            with ui.element("th"):
+                                ui.label(h)
+                    for s in res["steps"]:
+                        with ui.element("tr"):
+                            with ui.element("td").classes("wb-nowrap"):
+                                ui.label(s["label"])
+                            with ui.element("td"):
+                                ui.label(str(s["n"]))
+                            with ui.element("td").style("width:45%"):
+                                bar(s["avg_s"], top, "brown" if s["key"] == "pending_approval" else "blue")
+                            with ui.element("td"):
+                                ui.label(stats.minutes(s["avg_s"])).classes("font-bold")
+                            with ui.element("td"):
+                                ui.label(stats.minutes(s["p90_s"]))
+                ui.label("P90 为 90% 的有效样本在该值以内。人工审核一行统计等待时间。").classes("wb-small")
+            with card("gap-3", style="flex:1;min-width:0"):
+                ui.label("各步骤任务中断次数").classes("wb-h2 text-2xl")
+                with ui.row().classes("gap-6"):
+                    for k, c in KIND_COLOR.items():
+                        ui.html(f'<span class="wb-legend"><i class="bar-{c}"></i>{k}</span>', sanitize=False)
+                top = max([r["total"] for r in res["interrupt_steps"]] + [1])
+                with ui.element("table").classes("wb-table"):
+                    with ui.element("tr"):
+                        for h in ("工作流步骤", "中断次数", ""):
+                            with ui.element("th"):
+                                ui.label(h)
+                    for row in res["interrupt_steps"]:
+                        segs = "".join(f'<span class="bar-{KIND_COLOR[k]}" style="width:{n / top * 100:.1f}%"></span>'
+                                       for k, n in row["by_kind"].items() if n)
+                        tr = ui.element("tr").classes("clickable" if row["total"] else "")
+                        with tr:
+                            with ui.element("td"):
+                                ui.label(row["label"])
+                            with ui.element("td").style("width:55%"):
+                                ui.html(f'<div class="wb-bar">{segs}</div>', sanitize=False).classes("w-full")
+                            with ui.element("td"):
+                                ui.label(str(row["total"])).classes("font-bold")
+                        if row["total"]:
+                            tr.on("click", lambda _=None, k=row["key"], lbl=row["label"]: drill_dialog(res, k, lbl))
+                with ui.row().classes("w-full items-center"):
+                    ui.label("点击柱条查看相关任务和中断记录。").classes("wb-small grow")
+                    btn("口径与数据覆盖 ›", lambda: coverage_dialog(res), "link")
+
+    def drill_dialog(res: dict[str, Any], key: str, title: str) -> None:
+        rows = stats.drill(res, key)
+        with ui.dialog() as dlg, ui.card().classes("wb-card gap-3").style("max-width:1000px;width:94vw;max-height:88vh;overflow:auto"):
+            ui.label(f"{title} · 中断记录（{len(rows)} 次）").classes("wb-h2 text-2xl")
+            with ui.element("table").classes("wb-table"):
+                with ui.element("tr"):
+                    for h in ("任务", "时间", "分类", "原因", "处置"):
+                        with ui.element("th"):
+                            ui.label(h)
+                for r in rows:
+                    with ui.element("tr").classes("clickable").on("click", lambda _=None, i=r["id"]: ui.navigate.to(f"/req/{i}")):
+                        with ui.element("td"):
+                            ui.label(f"{r['id']} {r['title']}").classes("id")
+                        with ui.element("td"):
+                            ui.label(wd.short_time(r["time"]))
+                        with ui.element("td"):
+                            chip(r["kind"], {"人为中断": "purple", "失败返工": "blue", "阻塞": "red", "推送失败": "amber"}[r["kind"]])
+                        with ui.element("td"):
+                            ui.label(r["reason"]).classes("wb-pre")
+                        with ui.element("td"):
+                            ui.label("、".join(x["action"] for x in r["handlings"]) or "—")
+            btn("关闭", dlg.close)
+        dlg.open()
+
+    def single_stats(st: dict[str, Any]) -> None:
+        res = stats.overall(backend.store().all())
+        tasks = {t["id"]: t for t in res["tasks"]}
+        options = {t["id"]: f"{t['id']} {t['title']}" for t in sorted(res["tasks"], key=lambda t: t["end"], reverse=True)}
+        current = st["task"] if st["task"] in tasks else next(iter(options), "")
+        t = tasks.get(current)
+        with card():
+            with ui.row().classes("w-full items-end gap-6 wb-cols"):
+                with labeled("任务编号或标题", "w-[560px] max-w-full"):
+                    sel = ui.select(options, value=current or None, with_input=True).props("outlined dense").classes("w-full")
+                if t:
+                    ui.label(f"工程 {t['project']} · 结束于 {t['end']:%m-%d %H:%M}").classes("wb-muted text-base")
+                ui.space()
+                btn("查询", lambda: ui.navigate.to("/stats?" + urlencode({"tab": "single", "task": sel.value or ""})), "primary")
+                b = btn("查看任务详情", lambda: ui.navigate.to(f"/req/{sel.value}"))
+                if not current:
+                    b.disable()
+        if not t:
+            with card():
+                ui.label("还没有已结束的任务。").classes("wb-muted")
+            return
+        steps = t["steps"]
+        multi = [stats.STEP_LABEL[k] for k, v in steps.items() if k != "pending_approval" and len(v["segments"]) > 1]
+        review = steps["pending_approval"]["segments"]
+        with ui.row().classes("w-full gap-6 wb-cols"):
+            kpi("任务总历时", stats.duration_text(t["total_s"]), f"{t['created']:%H:%M} 录入 · {t['end']:%H:%M} 结束")
+            kpi("自动步骤耗时", stats.duration_text(t["auto_s"]), ("含" + "、".join(multi) + "多次执行") if multi else "各步骤均执行一次")
+            kpi("人工审核等待", stats.duration_text(t["review_s"]),
+                f"{_hm(review[0]['start'])} 至 {_hm(review[-1]['end'])}" if review else "没有经过人工审核")
+            human = sum(1 for e in t["interruptions"] if e["kind"] != "失败返工")
+            kpi("任务中断次数", f"{len(t['interruptions'])} 次", f"需人工处理 {human} 次")
+        with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
+            with card("gap-3", style="flex:1.3;min-width:0"):
+                with ui.row().classes("w-full items-center gap-3"):
+                    ui.label("步骤耗时明细").classes("wb-h2 text-2xl grow")
+                    chip(wd.label(t["status"]), "green" if t["status"] == "done" else "grey")
+                    if t["push_pending"]:
+                        chip("未推送", "amber")
+                ui.label("按工作流顺序展示多次执行的累计耗时；点有多段的步骤查看各段起止时间。").classes("wb-muted")
+                top = max([v["seconds"] for k, v in steps.items() if k != "pending_approval"] + [1])
+                per_step = {k: sum(1 for e in t["interruptions"] if e["step"] == k) for k in stats.STEP_ROWS}
+                with ui.element("table").classes("wb-table"):
+                    with ui.element("tr"):
+                        for h in ("工作流步骤", "时段数", "累计耗时（分钟）", "", "中断"):
+                            with ui.element("th"):
+                                ui.label(h)
+                    for k in stats.STEP_ROWS:
+                        v = steps[k]
+                        segs = v["segments"]
+                        tr = ui.element("tr").classes("clickable" if len(segs) > 1 else "")
+                        with tr:
+                            with ui.element("td"):
+                                ui.label(stats.STEP_LABEL[k]).classes("font-bold" if per_step[k] else "")
+                            with ui.element("td"):
+                                ui.label(str(len(segs)) if segs else "—")
+                            with ui.element("td").style("width:45%"):
+                                if k in t["skipped"]:
+                                    ui.label("已跳过").classes("wb-muted")
+                                elif not segs:
+                                    ui.label("未执行").classes("wb-muted")
+                                else:
+                                    bar(v["seconds"], top, "brown" if k == "pending_approval" else "blue")
+                            with ui.element("td"):
+                                ui.label(stats.minutes(v["seconds"]) if v["known"] else "—").classes("font-bold")
+                            with ui.element("td"):
+                                ui.label(str(per_step[k])).style("color:var(--purple)" if per_step[k] else "")
+                        if len(segs) > 1:
+                            text = f"{stats.STEP_LABEL[k]}执行 {len(segs)} 段 · " + " · ".join(
+                                f"{_hm(s['start'])}–{_hm(s['end'])}（{stats.minutes(s['seconds'])} 分，{s['outcome'] or '—'}）"
+                                for s in segs)
+                            tr.on("click", lambda _=None, x=text: ui.notify(x, multi_line=True, timeout=12000))
+            with card("gap-3", style="flex:1;min-width:0"):
+                with ui.row().classes("w-full items-center"):
+                    ui.label("中断记录").classes("wb-h2 text-2xl grow")
+                    chip(f"{len(t['interruptions'])} 次", "purple")
+                ui.separator()
+                if not t["interruptions"]:
+                    ui.label("记录完整，没有中断。").classes("wb-muted")
+                for e in t["interruptions"]:
+                    with ui.row().classes("w-full no-wrap gap-6 items-start"):
+                        ui.label(_hm(e["time"])).classes("text-primary font-bold text-lg").style("min-width:56px")
+                        with ui.column().classes("gap-1"):
+                            with ui.row().classes("items-center gap-2"):
+                                chip(e["kind"], KIND_COLOR[e["kind"]])
+                                ui.label(f"{e['step_label']} · {e['reason']}").classes("font-bold")
+                            for x in e["handlings"]:
+                                ui.label(f"{_hm(x['time'])} {x['action']}" + (f"：{x['note'][:80]}" if x["note"] else "")
+                                         ).classes("wb-muted")
+                ui.separator()
+                ui.label("其他等待时间").classes("wb-h2 text-xl")
+                for key, text in (("new", "排队"), ("paused", "暂停"), ("blocked", "阻塞")):
+                    with ui.row().classes("w-full"):
+                        ui.label(text).classes("wb-muted grow")
+                        ui.label(stats.duration_text(t["waits"][key]))
+                btn("口径与数据覆盖 ›", lambda: coverage_dialog(None), "link")
+
+
+def _hm(iso: str) -> str:
+    try:
+        return datetime.fromisoformat(iso).strftime("%H:%M")
+    except (TypeError, ValueError):
+        return "—"

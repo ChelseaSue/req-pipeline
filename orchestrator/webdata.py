@@ -1,0 +1,196 @@
+"""What the workbench pages (UI v4) show about a work item, as plain data: status text and colour, the stage bar,
+the development branch and where it comes from, the last failure, the agent's recent actions, the timeline.
+
+Pure functions of an item (and its project entry / agent config), so they are tested without a browser.
+The web pages call the item a "任务"; the CLI and the notifications keep their own words (report.STATUS_TEXT).
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from orchestrator.machine import blocked_step
+from orchestrator.report import STATUS_TEXT
+
+# Labels on the pages: "阻塞" for blocked (the CLI says 需要人工处理), and the review steps by what they review.
+WEB_STATUS = {**STATUS_TEXT, "blocked": "阻塞", "doc_update": "文档更新",
+              "review_a": "评审方案 B", "review_b": "评审方案 A"}
+HISTORY = ("done", "rejected", "cancelled")            # 历史任务; everything else is a 当前任务
+
+# The stage bar: six stages, each a group of workflow states.
+STAGES = (
+    ("方案与评审", ("design_a", "design_b", "review_a", "review_b")),
+    ("人工审核", ("pending_approval",)),
+    ("文档与编码", ("doc_update", "develop")),
+    ("编译", ("build_setup", "build_check")),
+    ("单元验证", ("unit_verify",)),
+    ("合并", ("merging",)),
+)
+STAGE_OF = {s: i for i, (_, states) in enumerate(STAGES) for s in states}
+
+CLI_NAMES = {"claude": "Claude Code", "codex": "Codex"}
+TOOL_VERBS = {"Read": "读取", "NotebookRead": "读取", "Glob": "查找", "Grep": "查找", "LS": "查找",
+              "Edit": "修改", "MultiEdit": "修改", "Write": "修改", "NotebookEdit": "修改",
+              "Bash": "执行", "PowerShell": "执行", "Task": "子任务", "Agent": "子任务", "TodoWrite": "计划",
+              "WebFetch": "查询", "WebSearch": "查询"}
+FAILED_OUTCOMES = ("fail", "conflict", "timeout", "agent_error", "env", "blocked")
+
+
+def label(state: str | None) -> str:
+    return WEB_STATUS.get(state or "", state or "-")
+
+
+def is_history(req: dict[str, Any]) -> bool:
+    return req["status"] in HISTORY
+
+
+def tone(req: dict[str, Any]) -> str:
+    """Colour of the status chip: blue running, amber review / not pushed, purple paused, red blocked,
+    green done, grey queued or other end states (v4 样式规范)."""
+    s = req["status"]
+    if s == "done":
+        return "amber" if req.get("push_pending") else "green"
+    return {"pending_approval": "amber", "paused": "purple", "blocked": "red",
+            "new": "grey", "rejected": "grey", "cancelled": "grey"}.get(s, "blue")
+
+
+def where(req: dict[str, Any]) -> str:
+    """The workflow state an item is at: its status, or for paused / blocked the state it stopped in,
+    for rejected the review, for cancelled the last state it was in before."""
+    s = req["status"]
+    if s == "paused":
+        return req.get("paused_from") or "new"
+    if s == "blocked":
+        return blocked_step(req) or "new"
+    if s == "rejected":
+        return "pending_approval"
+    if s == "cancelled":
+        frm = next((h["from"] for h in reversed(req.get("history") or [])
+                    if h.get("to") == "cancelled" and h.get("from")), "new")
+        return where({**req, "status": frm}) if frm in ("paused", "blocked") else frm
+    return s
+
+
+def status_text(req: dict[str, Any]) -> str:
+    """'编码', '已暂停 · 设计方案 B', '阻塞 · 编译适配' … (the 未推送 mark is a separate chip)."""
+    s = req["status"]
+    text = label(s)
+    if s in ("paused", "blocked"):
+        at = where(req)
+        if at and at != "new":
+            text += " · " + label(at)
+    return text
+
+
+def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
+    """The six stages with state done / current / todo, the colour of the current one, and short notes
+    (rework count, skipped document update, build setup)."""
+    at, s = where(req), req["status"]
+    hist = req.get("history") or []
+    if s == "done":
+        cur = len(STAGES)
+    elif at in STAGE_OF:
+        cur = STAGE_OF[at]
+    else:
+        cur = -1                                            # queued: nothing started
+    rework = sum(1 for h in hist if h.get("to") == "develop" and h.get("from") in ("build_check", "unit_verify", "merging"))
+    skipped_docs = bool((req.get("outputs") or {}).get("doc_update", {}).get("skipped"))
+    setup = any(h.get("to") == "build_setup" for h in hist)
+    out = []
+    for i, (name, _) in enumerate(STAGES):
+        state = "done" if i < cur else ("current" if i == cur else "todo")
+        if s == "rejected" and i > cur:
+            state = "skipped"
+        notes = []
+        if state in ("done", "current"):                    # nothing to say about a stage not reached yet
+            if i == 2 and skipped_docs:
+                notes.append("文档更新已跳过")
+            if i == 2 and rework:
+                notes.append(f"返工 {rework} 次")
+            if i == 3 and setup:
+                notes.append("含编译适配")
+        out.append({"name": name, "state": state, "notes": notes,
+                    "tone": tone(req) if state == "current" else ""})
+    return out
+
+
+def branch_info(req: dict[str, Any], entry: dict[str, Any]) -> dict[str, str]:
+    """The development branch line: before approval '将使用 X', after the temporary branch was created
+    '本次使用的开发分支 X' (kept after the item ends), with where it comes from."""
+    source = "本任务指定" if req.get("dev_branch") else "跟随工程设置"
+    if req.get("target_branch"):
+        return {"label": "本次使用的开发分支", "branch": req["target_branch"], "source": source}
+    return {"label": "将使用", "branch": req.get("dev_branch") or entry.get("target_branch") or "（未设置）",
+            "source": source}
+
+
+def last_failure(req: dict[str, Any]) -> dict[str, Any] | None:
+    """The latest failed run: when, which step, exit code, log file name and the tail / defect report."""
+    for r in reversed(req.get("runs") or []):
+        if r.get("outcome") not in FAILED_OUTCOMES:
+            continue
+        msg = str(r.get("message") or "")
+        code = re.search(r"退出码 (-?\d+)", msg)
+        tail = msg.split("末尾：", 1)[1].strip() if "末尾：" in msg else msg.strip()
+        logs = r.get("logs") or []
+        return {"time": r.get("ended_at", ""), "step": r.get("step", ""), "step_label": label(r.get("step")),
+                "outcome": r.get("outcome"), "exit_code": code.group(1) if code else "",
+                "log": Path(str(logs[0])).name if logs else "", "detail": tail[-3000:]}
+    return None
+
+
+def agent_names(cfg: dict[str, Any]) -> dict[str, str]:
+    """agent1 / agent2 -> the product name shown on the page (Claude Code / Codex)."""
+    out = {}
+    for key, a in (cfg.get("agents") or {}).items():
+        cli = str((a or {}).get("cli") or "")
+        out[key] = CLI_NAMES.get(cli, cli or key)
+    return out
+
+
+def parse_activity(lines: list[str], names: dict[str, str], keep: int = 4) -> list[dict[str, str]]:
+    """Lines 'HH:MM:SS agent1 Read src/a.c；Edit src/a.c' from the loop log -> rows (time, who, verb, target)."""
+    rows = []
+    for line in lines:
+        m = re.match(r"\s*(\d\d:\d\d:\d\d) (agent\d) (.*)$", line)
+        if not m:
+            continue
+        t, agent, rest = m.groups()
+        who = names.get(agent, agent)
+        for part in [p.strip() for p in rest.split("；") if p.strip()]:
+            if part.startswith("说明："):
+                verb, target = "输出", part[3:]
+            elif part.startswith("执行 "):
+                verb, target = "执行", part[3:]
+            elif part.startswith("改文件 "):
+                verb, target = "修改", part[4:]
+            elif part.startswith("结束"):
+                verb, target = "完成", part[2:].strip("（）()")
+            elif part.startswith("失败："):
+                verb, target = "失败", part[3:]
+            else:
+                tool, _, arg = part.partition(" ")
+                verb, target = TOOL_VERBS.get(tool, tool), arg
+            rows.append({"time": t, "who": who, "verb": verb, "target": target.strip()})
+    return rows[-keep:]
+
+
+def short_time(iso: str, now: datetime | None = None) -> str:
+    """'14:28' today, '12-04 13:54' on other days (v4: 更新时间当天显示时分，跨日显示月日和时分)."""
+    if not iso:
+        return ""
+    try:
+        t = datetime.fromisoformat(iso)
+    except ValueError:
+        return iso[5:16].replace("T", " ")
+    now = now or datetime.now(t.tzinfo)
+    return t.strftime("%H:%M") if t.date() == now.date() else t.strftime("%m-%d %H:%M")
+
+
+def timeline(req: dict[str, Any], now: datetime | None = None) -> list[dict[str, str]]:
+    """Every status change, newest first."""
+    return [{"time": short_time(h.get("time", ""), now), "full_time": h.get("time", "")[:19].replace("T", " "),
+             "actor": h.get("actor", ""), "from": label(h.get("from")), "to": label(h.get("to")),
+             "note": h.get("note", "")} for h in reversed(req.get("history") or [])]

@@ -149,3 +149,13 @@ def test_background_processes_get_no_console_window(tmp_path):
     proc = spawn_detached([py, "-c", probe, str(out)], tmp_path / "probe.log", dict(os.environ))
     proc.wait(timeout=30)
     assert out.read_text() == "0"                       # no console window at all
+
+
+def test_app_window_is_sized_in_real_pixels():
+    """The workbench window: 2200 x 1500 real pixels, centred. Edge takes DIPs, so at 175 % it gets 1257 x 857;
+    a smaller screen caps it at 92 %; without screen information the plain size is passed."""
+    from orchestrator.launcher import APP_WINDOW_PX, window_args
+    assert APP_WINDOW_PX == (2200, 1500)
+    assert window_args((2200, 1500), 1.75, (3200, 2000)) == ["--window-size=1257,857", "--window-position=286,143"]
+    assert window_args((2200, 1500), 1.0, (1920, 1080)) == ["--window-size=1766,993", "--window-position=77,44"]
+    assert window_args((2200, 1500), 1.0, None) == ["--window-size=2200,1500"]
