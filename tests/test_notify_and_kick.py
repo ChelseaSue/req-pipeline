@@ -159,3 +159,48 @@ def test_app_window_is_sized_in_real_pixels():
     assert window_args((2200, 1500), 1.75, (3200, 2000)) == ["--window-size=1257,857", "--window-position=286,143"]
     assert window_args((2200, 1500), 1.0, (1920, 1080)) == ["--window-size=1766,993", "--window-position=77,44"]
     assert window_args((2200, 1500), 1.0, None) == ["--window-size=2200,1500"]
+
+
+def test_app_window_is_placed_while_still_hidden(monkeypatch):
+    """Edge, when already running, ignores --window-size and opens the app window at a size of its own: the window
+    is caught as soon as it exists (still hidden, no title yet) and placed then, not after its page title appeared
+    (that made it visibly jump). Other Edge windows are left alone; a window Edge moves back is put in place again."""
+    from orchestrator import launcher
+    assert launcher._target((2200, 1500), (3200, 2000)) == (500, 250, 2200, 1500)
+    assert launcher._target((2200, 1500), (1920, 1080)) == (77, 43, 1766, 993)
+    assert launcher._is_workbench("") and launcher._is_workbench("127.0.0.1_/")
+    assert launcher._is_workbench("任务列表 · 研发工作台") and not launcher._is_workbench("新标签页 - Microsoft Edge")
+
+    frames = [  # what _app_windows returns on each call: 7 = another Edge window, 9 = ours
+        {7: (True, "新标签页")},                                                  # before the launch
+        {7: (True, "新标签页")},
+        {7: (True, "新标签页"), 9: (False, "")},                                  # created, still hidden
+        {7: (True, "新标签页"), 9: (True, "127.0.0.1_/")},                        # shown
+    ]
+    seen, placed, events = {}, set(), []
+
+    def windows():
+        seen.clear()
+        seen.update(frames.pop(0) if len(frames) > 1 else frames[0])
+        return dict(seen)
+
+    def place(hwnd, target):
+        events.append(("place", hwnd, "visible" if seen[hwnd][0] else "hidden", target))
+        placed.add(hwnd)
+    monkeypatch.setattr(launcher, "_edge", lambda: "msedge.exe")
+    monkeypatch.setattr(launcher, "_display", lambda: (1.75, (3200, 2000)))
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *a, **k: events.append("launch"))
+    monkeypatch.setattr(launcher, "_app_windows", windows)
+    monkeypatch.setattr(launcher, "_placed", lambda hwnd, target: hwnd in placed)
+    monkeypatch.setattr(launcher, "_place", place)
+    monkeypatch.setattr(launcher.time, "sleep", lambda s: None)
+    launcher.open_app(8765, wait_s=5, settle_s=0)
+    assert events == ["launch", ("place", 9, "hidden", (500, 250, 2200, 1500))]
+
+    placed.clear()                                   # Edge put it back after it appeared: placed again
+    frames[:] = [{}, {9: (False, "")}, {9: (True, "127.0.0.1_/")}]
+    moved_back = iter([False, False, True, True])
+    monkeypatch.setattr(launcher, "_placed", lambda hwnd, target: next(moved_back))
+    events.clear()
+    launcher.open_app(8765, wait_s=5, settle_s=0)
+    assert [e[:3] for e in events if e != "launch"] == [("place", 9, "hidden"), ("place", 9, "visible")]

@@ -24,6 +24,44 @@ KIND_PREFIX = {"requirement": "REQ", "bug": "BUG"}
 KIND_LABEL = {"requirement": "需求", "bug": "问题"}
 MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES = 20, 20 * 1024 * 1024
 
+# ASPICE processes a work item may skip, chosen when it is created (default: none). SWE.1 / SWE.2 are the SRS / SAD
+# updates of doc_update, SWE.3 / SWE.4 the SWDD and the swuv unit verification of unit_verify.
+SKIP_KEYS = ("swe1", "swe2", "swe3", "swe4")
+SKIP_LABEL = {"swe1": "SWE.1 软件需求（SRS）", "swe2": "SWE.2 软件架构（SAD）",
+              "swe3": "SWE.3 详细设计（SWDD）", "swe4": "SWE.4 单元验证"}
+SKIP_SHORT = {k: f"SWE.{k[-1]}" for k in SKIP_KEYS}
+
+
+def normalize_skip(keys: Any) -> list[str]:
+    """The processes to skip, in order. Accepts swe1 / SWE.1 / 1 and a comma separated string. Skipping SWE.3 also
+    skips SWE.4: swuv derives its test cases from the SWDD (its scripts take the parsed SWDD as input)."""
+    if isinstance(keys, str):
+        keys = keys.replace("，", ",").split(",")
+    picked = set()
+    for k in keys or []:
+        k = str(k).strip().lower().replace("swe.", "swe").replace(" ", "")
+        if not k:
+            continue
+        k = k if k.startswith("swe") else f"swe{k}"
+        if k not in SKIP_KEYS:
+            raise ValueError(f"不认识的跳过项 {k}；可选：SWE.1、SWE.2、SWE.3、SWE.4")
+        picked.add(k)
+    if "swe3" in picked:
+        picked.add("swe4")
+    return [k for k in SKIP_KEYS if k in picked]
+
+
+def skips(req: dict[str, Any]) -> set[str]:
+    """The processes this item skips (items created before the setting existed skip none). SWE.3 implies SWE.4 even
+    when the file was edited by hand."""
+    s = set(req.get("skip") or []) & set(SKIP_KEYS)
+    return s | {"swe4"} if "swe3" in s else s
+
+
+def skip_text(req: dict[str, Any]) -> str:
+    """'SWE.1、SWE.4' or ''."""
+    return "、".join(SKIP_SHORT[k] for k in SKIP_KEYS if k in skips(req))
+
 
 def kind_of(req: dict[str, Any]) -> str:
     """"requirement" (also for files written before work items had a kind) or "bug"."""
@@ -164,10 +202,12 @@ class Store:
     # ------------------------------------------------------------ creation and transitions
     def create(self, *, title: str, description: str, acceptance_criteria: list[str], project: str,
                source_req_id: str = "", attributes: dict[str, str] | None = None, kind: str = "requirement",
-               attachments: list[tuple[str, bytes]] | None = None, actor: str = "frontend") -> dict[str, Any]:
+               attachments: list[tuple[str, bytes]] | None = None, skip: Any = None,
+               actor: str = "frontend") -> dict[str, Any]:
         problems = self.check_attachments(attachments or [])
         if problems:
             raise ValueError("；".join(problems))
+        skip = normalize_skip(skip)
         with self._lock:
             rid = self._next_id(kind)
             t = now_iso()
@@ -178,6 +218,7 @@ class Store:
                 "acceptance_criteria": list(acceptance_criteria),
                 "source_req_id": source_req_id,        # the company requirement ID (traceability), may be empty
                 "attributes": dict(attributes or {}),  # other fields of the company template (type, ASIL, ...)
+                "skip": skip,                          # SKIP_KEYS this item leaves out (SRS / SAD / SWDD / unit verify)
                 "status": "new", "created_at": t, "updated_at": t,
                 "design": {"round": 1}, "reviews": {}, "consensus": None,
                 "selected_proposal": None, "review_comment": "", "previous_rounds": [],
@@ -189,7 +230,8 @@ class Store:
                 "attachments": self._save_attachments(rid, attachments or []),
             }
             self._history(req, actor, None, "new",
-                          f"{KIND_LABEL[kind]}录入" + (f"（{source_req_id}）" if source_req_id else ""))
+                          f"{KIND_LABEL[kind]}录入" + (f"（{source_req_id}）" if source_req_id else "")
+                          + (f"；跳过 {skip_text(req)}" if skip else ""))
             self.save(req)
             return req
 

@@ -1,3 +1,5 @@
 .venv/
 __pycache__/
 .pytest_cache/
+# PowerShell module cache: written to <cwd>\Microsoft\... when PowerShell starts without LOCALAPPDATA
+/Microsoft/

@@ -138,7 +138,12 @@ def cmd_new(a) -> None:
               "steps": a.steps or "", "expected": a.expected or ""}
     fields = load_fields(home(), a.kind)
     kw = to_requirement(values, fields, a.title, a.kind)
-    req = make_store().create(project=a.project, **kw)
+    from orchestrator.store import normalize_skip
+    try:
+        skip = normalize_skip(a.skip or "")
+    except ValueError as e:
+        sys.exit(str(e))
+    req = make_store().create(project=a.project, skip=skip, **kw)
     print(req["id"])
 
 
@@ -158,6 +163,9 @@ def cmd_show(a) -> None:
         print_review(r)
         return
     print(f"{r['id']} [{r['status']}] {r['title']}  （工程 {r['project']}，设计轮次 {r['design']['round']}）")
+    from orchestrator.store import skip_text
+    if skip_text(r):
+        print(f"  跳过的流程：{skip_text(r)}")
     if r["block_reason"]:
         print(f"  blocked 原因：{r['block_reason']}")
     if r["status"] == "blocked":
@@ -189,7 +197,7 @@ def cmd_kick(a) -> None:
 
 def cmd_serve(a) -> None:
     from orchestrator.web import serve
-    serve(home(), port=a.port, open_window=a.open)
+    serve(home(), port=a.port, open_window=a.open, wait_free=a.wait_free)
 
 
 def cmd_open(a) -> None:
@@ -273,6 +281,8 @@ def _main() -> None:
     s.add_argument("--title", required=True)
     s.add_argument("--desc", default="", help="需求描述；问题时为问题现象")
     s.add_argument("-c", "--criteria", action="append", help="验证准则，可重复")
+    s.add_argument("--skip", default="", help="跳过的流程，逗号分隔：swe1（不更新 SRS）、swe2（不更新 SAD）、"
+                                             "swe3（不更新 SWDD，同时跳过 swe4）、swe4（不做单元验证）；默认都不跳过")
     s.set_defaults(fn=cmd_new)
 
     sub.add_parser("list", help="列出需求和问题").set_defaults(fn=cmd_list)
@@ -292,6 +302,7 @@ def _main() -> None:
 
     s = sub.add_parser("serve", help="启动研发工作台网页（录入需求和问题、上传需求表、研发列表、项目信息）")
     s.add_argument("--port", type=int, default=8765); s.add_argument("--open", action="store_true", help="启动后用应用窗口打开")
+    s.add_argument("--wait-free", type=float, default=0, help="先等端口空出来（秒）：重启服务时接替正在退出的旧服务")
     s.set_defaults(fn=cmd_serve)
     s = sub.add_parser("open", help="打开研发工作台：服务没在运行就先在后台启动，再弹出应用窗口")
     s.add_argument("--port", type=int, default=8765)
@@ -350,18 +361,25 @@ def _main() -> None:
 TICK_ATTEMPTS, TICK_RETRY_S = 3, 2.0
 
 
-def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print) -> None:
-    """Advance the pipeline. With once=True: until it needs a human or is idle, then return.
+def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, updated=None) -> str:
+    """Advance the pipeline. With once=True: until it needs a human or is idle, then return "".
 
     Handshake with `kick`: kick writes `flag`, then starts a loop only if none holds the lock. A loop
     that is just finishing when kick looks would be missed, so after releasing the lock the loop checks
     the flag and, if kick left one, takes another pass.
+
+    `updated()` is asked before every step: when it says the program code changed (and the new code loads), the loop
+    returns "updated" between two steps, never inside one, with the lock released; cmd_run then starts a loop
+    running the new code.
     """
     while True:
         with InstanceLock(lock_path):
             flag.unlink(missing_ok=True)
             errors = 0
             while True:
+                if updated and updated():
+                    out(f"{time.strftime('%H:%M:%S')}  程序代码已更新：在两步之间停下，换用新代码继续")
+                    return "updated"
                 try:
                     what = wf.tick()
                     errors = 0
@@ -381,12 +399,46 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print) -> Non
                     break
                 time.sleep(interval)
         if not flag.exists():
-            return
+            return ""
+
+
+def code_updated(check_code=None):
+    """For run_loop: True once the program code on disk differs from the code this loop started with and the new
+    code loads. A broken update is reported once and the loop carries on with the code it has."""
+    from orchestrator import launcher, version
+    check_code = check_code or launcher.check_code
+    version.started()
+    seen = {"bad": ""}
+
+    def updated() -> bool:
+        if not version.changed():
+            return False
+        now = version.fingerprint()
+        if seen["bad"] == now:
+            return False
+        problem = check_code()
+        if problem:
+            seen["bad"] = now
+            print(f"{time.strftime('%H:%M:%S')}  程序代码已更新，但新代码加载失败，继续用当前代码运行：\n{problem}", flush=True)
+            return False
+        return True
+    return updated
 
 
 def cmd_run(a) -> None:
     wf = make_workflow(a.fake, a.fake_agents)
-    run_loop(wf, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True))
+    why = run_loop(wf, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True),
+                   updated=code_updated())
+    if why == "updated":
+        if a.once:                              # the background loop (kick): its successor runs the new code
+            from orchestrator.launcher import spawn_detached
+            log = home().runs / f"loop-{time.strftime('%Y%m%d-%H%M%S')}.log"
+            proc = spawn_detached([sys.executable, "-m", "orchestrator", *sys.argv[1:]], log,
+                                  {**os.environ, "PYTHONIOENCODING": "utf-8", "REQ_PIPELINE_HOME": str(home().root)})
+            print(f"{time.strftime('%H:%M:%S')}  已用新代码启动编排程序（pid {proc.pid}），日志：{log}", flush=True)
+        else:
+            print(f"{time.strftime('%H:%M:%S')}  程序代码已更新：请重新运行 run", flush=True)
+        return
     waiting = [f"{r['id']} {dict(pending_approval='待审核', blocked='blocked').get(r['status'])}"
                for r in wf.store.all() if r["status"] in ("pending_approval", "blocked")]
     print(f"{time.strftime('%H:%M:%S')}  停止：" + ("等待人工：" + "，".join(waiting) if waiting else "队列已空"), flush=True)

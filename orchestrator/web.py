@@ -15,19 +15,36 @@ import re
 
 import yaml
 
-from orchestrator import control, docconv, gitops, launcher, projects, reqsheet
+from orchestrator import control, docconv, gitops, launcher, projects, reqsheet, version
 from orchestrator.config import Home, load_config
 from orchestrator.report import STATUS_TEXT
-from orchestrator.store import KIND_LABEL, Store, kind_of
+from orchestrator.store import KIND_LABEL, Store, kind_of, normalize_skip
 
 
 KICK_GRACE_S = 30                    # after a kick, the loop gets this long to take the lock
 
 
 class Backend:
-    def __init__(self, home: Home, kick=launcher.kick):
+    def __init__(self, home: Home, kick=launcher.kick, port: int = launcher.DEFAULT_PORT, code_version: str = ""):
         self.home = home
         self._kick = kick                       # tests pass a stub
+        self.port = port
+        self.code_version = code_version        # the code this server runs (version.py); "" outside a server
+        self.token = ""                         # accepted by /api/shutdown (launcher.new_token)
+        self.shutdown_soon = lambda: None       # set by serve(): stop this server a moment later
+
+    # ---------------------------------------------------------- program updates (程序已更新 · 重启服务)
+    def code_changed(self) -> bool:
+        """The Python code on disk differs from the code this server runs."""
+        return bool(self.code_version) and version.fingerprint() != self.code_version
+
+    def restart_server(self) -> str:
+        """Hand over to a server running the code on disk: '' when the new one is on its way and this one stops in
+        a moment, else why not (the new code does not load; this server keeps running)."""
+        problem = launcher.restart_in_background(self.home, self.port)
+        if not problem:
+            self.shutdown_soon()
+        return problem
 
     # ---------------------------------------------------------- data
     def cfg(self) -> dict[str, Any]:
@@ -172,9 +189,9 @@ class Backend:
 
     def update_item(self, rid: str, values: dict[str, str], title: str = "",
                     attachments: list[tuple[str, bytes]] | None = None, project: str | None = None,
-                    dev_branch: str | None = None) -> tuple[bool, list[str]]:
-        """Change a paused / queued item's information, incl. its project and its own development branch.
-        Returns (done, errors or warnings)."""
+                    dev_branch: str | None = None, skip: list[str] | None = None) -> tuple[bool, list[str]]:
+        """Change a paused / queued item's information, incl. its project, its own development branch and the
+        processes it skips. Returns (done, errors or warnings)."""
         from orchestrator.machine import ActionError
         ctl = self.pending_control(rid)
         if ctl:
@@ -201,6 +218,8 @@ class Backend:
                 return False, [f"仓库里没有本地分支 {dev_branch}，请先在仓库里创建"]
             if dev_branch != (req.get("dev_branch") or ""):
                 kw["dev_branch"] = dev_branch
+        if skip is not None and normalize_skip(skip) != normalize_skip(req.get("skip")):
+            kw["skip"] = skip
         try:
             self.workflow().edit(rid, kw, attachments or [])
         except ActionError as e:
@@ -546,14 +565,16 @@ class Backend:
         return name, problems
 
     def submit(self, values: dict[str, str], project: str, title: str = "", kind: str = "requirement",
-               attachments: list[tuple[str, bytes]] | None = None) -> tuple[str | None, reqsheet.Check]:
-        """Create one requirement or bug and start the pipeline. Returns (REQ-/BUG- id or None, check)."""
+               attachments: list[tuple[str, bytes]] | None = None,
+               skip: list[str] | None = None) -> tuple[str | None, reqsheet.Check]:
+        """Create one requirement or bug and start the pipeline. Returns (REQ-/BUG- id or None, check).
+        `skip`: the ASPICE processes it leaves out (store.SKIP_KEYS), none by default."""
         fields = self.fields(kind)
         check = reqsheet.validate(values, fields, self.existing_ids(kind), kind)
         check.errors = self.project_problems(project) + check.errors + Store.check_attachments(attachments or [])
         if check.errors:
             return None, check
-        req = self.store().create(project=project, attachments=attachments or [],
+        req = self.store().create(project=project, attachments=attachments or [], skip=skip,
                                   **reqsheet.to_requirement(values, fields, title, kind))
         self.set_ui_state(last_project=project)
         check.warnings.append(self._kick(self.home))
@@ -572,9 +593,10 @@ class Backend:
     def template(self, kind: str = "requirement") -> bytes:
         return reqsheet.template_xlsx(self.fields(kind), kind)
 
-    def import_rows(self, rows: list[dict[str, str]], project: str,
-                    kind: str = "requirement") -> tuple[list[str], list[str]]:
-        """Create several requirements or bugs in sheet order, then start the pipeline once."""
+    def import_rows(self, rows: list[dict[str, str]], project: str, kind: str = "requirement",
+                    skip: list[str] | None = None) -> tuple[list[str], list[str]]:
+        """Create several requirements or bugs in sheet order, then start the pipeline once. `skip` applies to
+        every row (the page has one set of 跳过 checkboxes for the import)."""
         problems = self.project_problems(project)
         if problems:
             return [], problems
@@ -585,7 +607,7 @@ class Backend:
             if check.errors:
                 errors.append(f"{values.get('source_req_id') or values.get('description', '')[:20]}：{'；'.join(check.errors)}")
                 continue
-            req = store.create(project=project, **reqsheet.to_requirement(values, fields, kind=kind))
+            req = store.create(project=project, skip=skip, **reqsheet.to_requirement(values, fields, kind=kind))
             created.append(req["id"])
             if req["source_req_id"]:
                 existing.add(req["source_req_id"])
@@ -614,11 +636,30 @@ def doc_status_text(state: str, path: str) -> tuple[str, str]:
 
 
 
-def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = False) -> None:
+def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = False, wait_free: float = 0) -> None:
+    """Run the workbench server. wait_free: seconds to wait for the port, when this server replaces one that is
+    shutting down (重启服务)."""
+    import os
+    import threading
+
     from nicegui import app, ui
 
+    code_version = version.started()            # before anything else: the code this process loads
     from orchestrator.web_pages import register_pages          # the pages (UI v4); this module holds the logic
-    register_pages(Backend(home))
+    backend = Backend(home, port=port, code_version=code_version)
+
+    def shutdown_soon(delay_s: float = 1.0) -> None:
+        def go() -> None:
+            time.sleep(delay_s)                 # let the page's last reply go out first
+            app.shutdown()
+            time.sleep(15)
+            os._exit(0)                         # open connections must not keep the port busy
+        threading.Thread(target=go, daemon=True).start()
+    backend.shutdown_soon = shutdown_soon
+    register_pages(backend)
+    if wait_free and not launcher.wait_port_free(port, wait_free):
+        raise RuntimeError(f"端口 {port} 在 {wait_free:.0f} 秒内没有空出来：旧的研发工作台还在运行")
+    backend.token = launcher.new_token(home, port)
     if open_window:
         app.on_startup(lambda: launcher.open_app(port))
     ui.run(host="127.0.0.1", port=port, title="研发工作台", reload=False, show=False, language="zh-CN",

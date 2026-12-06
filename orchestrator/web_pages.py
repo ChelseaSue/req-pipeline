@@ -8,16 +8,21 @@ from __future__ import annotations
 
 import base64
 import html
+import secrets
 from contextlib import contextmanager
+from functools import partial
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-from orchestrator import control, docconv, folder_picker, gitops, launcher, projects, reqsheet, stats
+from fastapi import Header
+
+from orchestrator import control, docconv, folder_picker, gitops, launcher, projects, reqsheet, stats, version
 from orchestrator import webdata as wd
 from orchestrator.steps import IMAGE_EXTS
-from orchestrator.store import KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, kind_of
+from orchestrator.store import (KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, SKIP_KEYS, SKIP_LABEL, kind_of,
+                                normalize_skip, skip_text)
 from orchestrator.web_style import CSS, PRIMARY
 
 NAV = (("任务列表", "/"), ("新建任务", "/new"), ("项目信息", "/project"), ("数据统计", "/stats"))
@@ -52,8 +57,16 @@ def register_pages(backend: Any) -> None:
     from nicegui import app, run, ui
 
     @app.get(launcher.PING_PATH)
-    def ping() -> str:                          # lets `open` know the server is up
-        return launcher.PING_TEXT
+    def ping() -> str:                          # lets `open` know the server is up, and which code it runs
+        return launcher.ping_text(backend.code_version)
+
+    @app.post("/api/shutdown")
+    def shutdown(x_req_token: str = Header("")):     # the desktop shortcut restarting an outdated server
+        from fastapi.responses import PlainTextResponse
+        if not backend.token or not secrets.compare_digest(x_req_token, backend.token):
+            return PlainTextResponse("forbidden", status_code=403)
+        backend.shutdown_soon()
+        return PlainTextResponse("ok")
 
     @app.get("/attachments/{rid}/{name}")
     def attachment(rid: str, name: str):        # only files inside attachments/<id>/ are served
@@ -75,10 +88,64 @@ def register_pages(backend: Any) -> None:
                 for text, target in NAV:
                     ui.link(text, target).classes("active" if target == active else "")
             ui.space()
+            update_notice()
             with ui.button("菜单").classes("wb-outline wb-menu-btn").props("unelevated"):
                 with ui.menu():
                     for text, target in NAV:
                         ui.menu_item(text, on_click=lambda _=None, t=target: ui.navigate.to(t))
+
+    def update_notice() -> None:
+        """程序已更新 · 重启服务 in the header while the code on disk differs from the code this server runs."""
+        holder = ui.element("div")              # the dialogs live here: the notice itself is redrawn every 10 s
+
+        @ui.refreshable
+        def notice() -> None:
+            if backend.code_changed():
+                ui.button("程序已更新 · 重启服务", icon="system_update", on_click=lambda: ask_restart(holder)
+                          ).props("unelevated no-caps").classes("wb-update")
+        notice()
+        ui.timer(10.0, notice.refresh)
+
+    def ask_restart(holder: Any) -> None:
+        with holder:
+            confirm_dialog("重启研发工作台", [
+                "程序代码已更新，重启网页服务后新版本才生效。",
+                "重启需要几秒：所有打开的工作台窗口会断开，随后自动刷新；其他窗口里还没提交的输入会丢失。",
+                "后台处理不受影响：正在执行的步骤照常做完，之后自动换用新代码继续。"], "确认重启",
+                lambda: ui.timer(0.05, partial(do_restart, holder), once=True))
+
+    async def do_restart(holder: Any) -> None:
+        expected = version.fingerprint()
+        with holder:
+            with ui.dialog().props("persistent") as wait, ui.card().classes("wb-card items-center gap-3 p-8"):
+                ui.spinner(size="xl")
+                ui.label("正在重启研发工作台…").classes("wb-h2 text-2xl")
+                ui.label("先检查新代码能否正常加载，新版本启动后页面自动刷新。").classes("wb-muted")
+            wait.open()
+        problem = await run.io_bound(backend.restart_server)     # loading the new code takes a few seconds
+        with holder:
+            if problem:
+                wait.close()
+                with ui.dialog() as dlg, ui.card().classes("wb-card gap-3").style("max-width:860px;width:92vw"):
+                    ui.label("没有重启").classes("wb-h2 text-2xl")
+                    ui.label("研发工作台继续使用当前版本。修正后再点「重启服务」。").classes("wb-muted")
+                    ui.label(problem).classes("wb-pre text-red-700")
+                    btn("关闭", dlg.close)
+                dlg.open()
+                return
+            # plain fetch keeps working while the page's connection to the old server is gone
+            ui.run_javascript(f"""
+                (async () => {{
+                  const until = Date.now() + 90000;
+                  while (Date.now() < until) {{
+                    await new Promise(r => setTimeout(r, 1000));
+                    try {{
+                      const t = await (await fetch('{launcher.PING_PATH}', {{cache: 'no-store'}})).text();
+                      if (t.includes('{expected}')) {{ location.reload(); return; }}
+                    }} catch (e) {{}}
+                  }}
+                  alert('研发工作台 90 秒内没有重新启动，请看工作目录 runs/serve.log');
+                }})();""")
 
     @contextmanager
     def page():
@@ -230,6 +297,30 @@ def register_pages(backend: Any) -> None:
                     widgets[dep].on_value_change(refresh_visibility)
         refresh_visibility()
         return widgets
+
+    def skip_box(current: list[str] | None = None) -> dict[str, Any]:
+        """跳过的流程: one checkbox per ASPICE process, none ticked by default. Ticking SWE.3 also ticks and locks
+        SWE.4: swuv derives its test cases from the SWDD."""
+        boxes: dict[str, Any] = {}
+        cur = set(normalize_skip(current or []))
+
+        def sync(*_: Any) -> None:
+            if len(boxes) < len(SKIP_KEYS):
+                return
+            if boxes["swe3"].value:
+                boxes["swe4"].value = True
+                boxes["swe4"].disable()
+            else:
+                boxes["swe4"].enable()
+        with labeled("选择要跳过的流程"):
+            with ui.row().classes("gap-x-8 gap-y-1 items-center flex-wrap"):
+                for k in SKIP_KEYS:
+                    boxes[k] = ui.checkbox(f"跳过 {SKIP_LABEL[k]}", value=k in cur, on_change=sync)
+        sync()
+        return boxes
+
+    def skip_values(boxes: dict[str, Any]) -> list[str]:
+        return [k for k in SKIP_KEYS if boxes[k].value]
 
     def field_values(widgets: dict[str, Any]) -> dict[str, str]:
         return {k: str(w.value or "") for k, w in widgets.items() if w.box.visible}
@@ -487,12 +578,14 @@ def register_pages(backend: Any) -> None:
         if att:
             files = attachment_box(att)
         ui.separator()
+        skip = skip_box()
 
         def submit() -> None:
             values = field_values(widgets)
             if id_w is not None:
                 values["source_req_id"] = id_w.value or ""
-            rid, check = backend.submit(values, project or "", title.value or "", kind, list(files))
+            rid, check = backend.submit(values, project or "", title.value or "", kind, list(files),
+                                        skip=skip_values(skip))
             if not rid:
                 ui.notify("不能提交：" + "；".join(check.errors), type="negative", multi_line=True)
                 return
@@ -522,6 +615,8 @@ def register_pages(backend: Any) -> None:
         ui.separator()
         if kind == "bug":
             ui.label("表格导入不含附件：需要截图、日志等附件的问题，请用「单条录入」提交。").classes("wb-muted")
+        skip = skip_box()
+        ui.label("这里的跳过设置对本次导入的全部条目生效。").classes("wb-small")
 
         async def on_upload(e: Any) -> None:
             data = await e.file.read()
@@ -599,7 +694,7 @@ def register_pages(backend: Any) -> None:
 
         def do_import() -> None:
             rows = [r.values for r in state["rows"] if r.row in state["chosen"]]
-            created, messages = backend.import_rows(rows, project or "", kind)
+            created, messages = backend.import_rows(rows, project or "", kind, skip=skip_values(skip))
             if not created:
                 ui.notify(f"没有导入任何{label}：" + "；".join(messages), type="negative", multi_line=True)
                 return
@@ -763,6 +858,8 @@ def register_pages(backend: Any) -> None:
                         ui.label(f"工程 {r['project']} · 类型 {KIND_LABEL[kind_of(r)]}")
                         b = d["branch"]
                         ui.label(f"{b['label'] if b['label'] != '将使用' else '开发分支 将使用'} {b['branch']} · {b['source']}")
+                        if skip_text(r):
+                            ui.label(f"跳过 {skip_text(r)}")
                 with ui.row().classes("gap-3 no-wrap"):
                     buttons = []
                     if s == "paused":
@@ -1096,13 +1193,14 @@ def register_pages(backend: Any) -> None:
                 if att:
                     files = attachment_box(att, req.get("attachments") or [])
                 ui.separator()
+                skip = skip_box(req.get("skip"))
 
                 def save() -> None:
                     vals = field_values(widgets)
                     if id_w is not None:
                         vals["source_req_id"] = id_w.value or ""
                     ok, msgs = backend.update_item(rid, vals, title.value or "", list(files),
-                                                   dev_branch=holder["branch"].value or "")
+                                                   dev_branch=holder["branch"].value or "", skip=skip_values(skip))
                     if not ok:
                         ui.notify("不能保存：" + "；".join(msgs), type="negative", multi_line=True)
                         return

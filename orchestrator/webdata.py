@@ -13,6 +13,7 @@ from typing import Any
 
 from orchestrator.machine import blocked_step
 from orchestrator.report import STATUS_TEXT
+from orchestrator.store import skips
 
 # Labels on the pages: "阻塞" for blocked (the CLI says 需要人工处理), and the review steps by what they review.
 WEB_STATUS = {**STATUS_TEXT, "blocked": "阻塞", "doc_update": "文档更新",
@@ -96,7 +97,10 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         cur = -1                                            # queued: nothing started
     rework = sum(1 for h in hist if h.get("to") == "develop" and h.get("from") in ("build_check", "unit_verify", "merging"))
-    skipped_docs = bool((req.get("outputs") or {}).get("doc_update", {}).get("skipped"))
+    outputs = req.get("outputs") or {}
+    skipped_docs = bool((outputs.get("doc_update") or {}).get("skipped"))
+    verify = outputs.get("unit_verify") or {}
+    skip = skips(req)
     setup = any(h.get("to") == "build_setup" for h in hist)
     out = []
     for i, (name, _) in enumerate(STAGES):
@@ -107,10 +111,18 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
         if state in ("done", "current"):                    # nothing to say about a stage not reached yet
             if i == 2 and skipped_docs:
                 notes.append("文档更新已跳过")
+            elif i == 2 and skip & {"swe1", "swe2"}:
+                notes.append("跳过 " + " / ".join(f"SWE.{k[-1]}" for k in ("swe1", "swe2") if k in skip))
             if i == 2 and rework:
                 notes.append(f"返工 {rework} 次")
             if i == 3 and setup:
                 notes.append("含编译适配")
+            if i == 4 and "swe3" in skip:
+                notes.append("已跳过 SWE.3 / SWE.4")
+            elif i == 4 and (verify.get("swdd_only") or "swe4" in skip):
+                notes.append("只更新 SWDD（跳过 SWE.4）")
+            elif i == 4 and verify.get("skipped"):
+                notes.append("单元验证已跳过")
         out.append({"name": name, "state": state, "notes": notes,
                     "tone": tone(req) if state == "current" else ""})
     return out

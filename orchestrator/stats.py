@@ -5,7 +5,8 @@ Rules (交互与样式说明 v4, 数据统计):
 - an item is in the sample once it reached done / rejected / cancelled; its end is the first time it got there
   (a later 重新推送 keeps it), the total is created -> end, waits included;
 - step time = the sum of every run of that step (failed, redone and stopped runs included); retries inside one run
-  are already summed in that run; a step without a usable time is left out of that step's sample;
+  are already summed in that run; a step without a usable time is left out of that step's sample, and so is a
+  step the item skipped (no SRS / SAD to update, SWE.1–SWE.4 skipped when it was created, no module changed);
 - one interruption counts once and belongs to the step it happened in. Kinds: 人为中断 (paused, cancelled by a
   person, restarted because the project settings changed), 失败返工 (build / unit verification / merge back to
   develop), 阻塞 (first entry into blocked; blocked -> blocked notes skipped), 推送失败 (the first merge left it
@@ -166,7 +167,8 @@ def task_summary(req: dict[str, Any]) -> dict[str, Any] | None:
         seconds=waits["pending_approval"], known=bool(review_segments),
         segments=[{"start": a.isoformat(), "end": b.isoformat(), "seconds": (b - a).total_seconds(), "outcome": "",
                    "source": "状态历史"} for a, b in review_segments])
-    skipped = {"doc_update"} if (req.get("outputs") or {}).get("doc_update", {}).get("skipped") else set()
+    outputs = req.get("outputs") or {}
+    skipped = {s for s in ("doc_update", "unit_verify") if (outputs.get(s) or {}).get("skipped")}
     ints = interruptions(req)
     return {"id": req["id"], "title": req.get("title", ""), "project": req.get("project", ""), "kind": kind_of(req),
             "status": req["status"], "push_pending": bool(req.get("push_pending")),
@@ -197,7 +199,7 @@ def overall(reqs: Iterable[dict[str, Any]], start: date | None = None, end: date
     totals = [t["total_s"] for t in tasks]
     step_rows, int_rows = [], []
     for key in STEP_ROWS:
-        vals = [t["steps"][key]["seconds"] for t in tasks if t["steps"][key]["known"]]
+        vals = [t["steps"][key]["seconds"] for t in tasks if t["steps"][key]["known"] and key not in t["skipped"]]
         step_rows.append({"key": key, "label": STEP_LABEL[key], "n": len(vals),
                           "avg_s": sum(vals) / len(vals) if vals else None, "p90_s": p90(vals) if vals else None})
     all_ints = [(t, e) for t in tasks for e in t["interruptions"]]

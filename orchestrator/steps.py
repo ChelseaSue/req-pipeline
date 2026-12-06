@@ -20,7 +20,7 @@ from orchestrator import control, gitops, projects, scope
 from orchestrator.agents import STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.machine import AGENT_STEPS, Outcome
-from orchestrator.store import KIND_LABEL, kind_of, now_iso
+from orchestrator.store import KIND_LABEL, SKIP_SHORT, kind_of, now_iso, skips
 
 PROMPTS = CODE_ROOT / "prompts"
 SCHEMAS = CODE_ROOT / "schemas"
@@ -34,6 +34,8 @@ WRITE_DOCS = StepPolicy(allowed_tools=["Read", "Glob", "Grep", "Edit", "Write", 
                         codex_sandbox="workspace-write")
 SCORE_DIMS = ["requirement_fit", "architecture", "change_scope", "risk", "testability"]
 DOC_NAMES = {"srs": "软件需求规范（SRS）", "sad": "软件架构设计（SAD）"}
+DOC_SKIP = {"srs": "swe1", "sad": "swe2"}               # the process whose skipping leaves the document alone
+SKIP_EFFECT = {"swe1": "不更新 SRS", "swe2": "不更新 SAD", "swe3": "不生成、不更新 SWDD", "swe4": "不做单元验证"}
 ATTACH_DIR = ".req-attachments"
 BUILD_WORK_DIR = ".req-build"          # 编译适配 writes its build script here (excluded from git)
 REFERENCE_MAX_CHARS = 40000
@@ -111,6 +113,26 @@ class AgentSteps:
         docs = self._project(req).get("docs") or {}
         return {k: Path(docs[k]).as_posix() for k in DOC_NAMES if docs.get(k)}
 
+    def _skipped_docs(self, req: dict[str, Any]) -> dict[str, str]:
+        """The project's documents this item leaves alone because it skips SWE.1 / SWE.2."""
+        s = skips(req)
+        return {k: v for k, v in self._docs(req).items() if DOC_SKIP[k] in s}
+
+    def _updated_docs(self, req: dict[str, Any]) -> dict[str, str]:
+        """The documents doc_update changes for this item: the project's, minus the skipped ones, and for a bug fix
+        only those the approved analysis says it changes."""
+        docs = {k: v for k, v in self._docs(req).items() if k not in self._skipped_docs(req)}
+        if kind_of(req) == "bug":
+            impact = (req["design"].get(req.get("selected_proposal") or "") or {}).get("doc_impact") or {}
+            docs = {k: v for k, v in docs.items() if impact.get(k)}
+        return docs
+
+    @staticmethod
+    def _skip_line(req: dict[str, Any]) -> str:
+        s = skips(req)
+        return ("；本任务按设置跳过 " + "、".join(f"{SKIP_SHORT[k]}（{SKIP_EFFECT[k]}）" for k in SKIP_EFFECT if k in s)
+                if s else "")
+
     def _build_cmd(self, req: dict[str, Any]) -> tuple[str, str]:
         """(build command, source) — see projects.effective_build."""
         cmd, _, source = projects.effective_build(self._project(req), req)
@@ -129,7 +151,7 @@ class AgentSteps:
             parts.append(f"本工程没有{'、'.join(missing)}：以{KIND_LABEL[kind]}本身和现有代码为依据，流程中不新建、不更新"
                          + ("这份文档" if len(missing) == 1 else "这些文档"))
         swdd = Path((p.get("docs") or {}).get("swdd_dir") or "docs/swdd").as_posix()
-        docs_line = "；".join(parts) + f"；软件详细设计目录：`{swdd}`。"
+        docs_line = "；".join(parts) + f"；软件详细设计目录：`{swdd}`" + self._skip_line(req) + "。"
         cmd, source = self._build_cmd(req)
         build_line = (f"`{cmd}`" + ("（由编译适配生成）" if source == "build_setup" else "")) if cmd \
             else "还没有（开发完成后，由编译适配步骤确定）"
@@ -289,13 +311,19 @@ class AgentSteps:
         if not docs:
             msg = f"本工程没有 SRS / SAD，跳过文档更新（以{KIND_LABEL[kind_of(req)]}和现有代码为依据开发）"
             return Outcome("ok", {"summary": msg, "skipped": True, "updated_docs": [], "warnings": []}, msg)
+        impact = (req["design"].get(sel) or {}).get("doc_impact") or {}
         if bug:
             # A bug fix updates only the documents the approved analysis says it changes (often none).
-            impact = (req["design"].get(sel) or {}).get("doc_impact") or {}
             docs = {k: v for k, v in docs.items() if impact.get(k)}
             if not docs:
                 msg = f"问题修复不涉及需求 / 架构变更（方案 {sel}：{impact.get('reason') or '未说明理由'}），跳过文档更新"
                 return Outcome("ok", {"summary": msg, "skipped": True, "updated_docs": [], "warnings": []}, msg)
+        skipped = self._skipped_docs(req)          # SWE.1 / SWE.2 skipped when the item was created
+        docs = {k: v for k, v in docs.items() if k not in skipped}
+        if not docs:
+            msg = (f"按任务设置跳过 {'、'.join(SKIP_SHORT[DOC_SKIP[k]] for k in skipped)}，"
+                   f"不更新 {' / '.join(k.upper() for k in skipped)}")
+            return Outcome("ok", {"summary": msg, "skipped": True, "updated_docs": [], "warnings": []}, msg)
         srs, sad = docs.get("srs"), docs.get("sad")
         wt = Path(req["worktree"])
         f = (req["design"].get(sel) or {}).get("file")
@@ -309,13 +337,23 @@ class AgentSteps:
         if srs:
             steps.append(f'调用 `srs-generator` skill，按其中的"增量更新模式"修改 `{srs}`。')
         if sad:
-            steps.append(("再" if srs else "") + f'调用 `sad-generator` skill，按其中的"增量更新模式"修改 `{sad}`'
-                         + ("，追溯以第 1 步更新后的 SRS 为准。" if srs else "。本工程没有 SRS，追溯直接对应本需求。"))
+            if srs:
+                trace = "，追溯以第 1 步更新后的 SRS 为准。"
+            elif "srs" in skipped:
+                trace = (f"。本任务跳过 SWE.1，SRS（`{skipped['srs']}`）不更新、不要修改："
+                         "追溯对应本需求和 SRS 里已有的条目。")
+            else:
+                trace = "。本工程没有 SRS，追溯直接对应本需求。"
+            steps.append(("再" if srs else "") + f'调用 `sad-generator` skill，按其中的"增量更新模式"修改 `{sad}`' + trace)
+        elif "sad" in skipped:
+            steps.append(f"本任务跳过 SWE.2，SAD（`{skipped['sad']}`）不更新，不要修改。")
         steps.append("改完后重新通读一遍改动的部分，确认" + ("SRS 与 SAD 之间、" if srs and sad else "")
                      + "文档与选定方案之间没有矛盾。")
-        absent = [k for k in DOC_NAMES if k not in docs]
-        absent_note = "".join(f"- 本工程没有 {k.upper()}：`{k}` 字段的各列表都填空列表"
-                              + ("，`gates` 写\"本工程没有 SAD\"" if k == "sad" else "") + "。\n" for k in absent)
+        absent_note = ""
+        for k in (k for k in DOC_NAMES if k not in docs):
+            why = f"本任务跳过 {SKIP_SHORT[DOC_SKIP[k]]}，不更新 {k.upper()}" if k in skipped else f"本工程没有 {k.upper()}"
+            absent_note += (f"- {why}：`{k}` 字段的各列表都填空列表"
+                            + (f"，`gates` 写\"{why}\"" if k == "sad" else "") + "。\n")
         prompt = render(prompt_file("doc_update.md"), context=self._context(req, workspace), selected=sel,
                         review_comment=req["review_comment"] or "（无）", must_fix=must_fix,
                         proposal=Path(f).read_text(encoding="utf-8"),
@@ -435,20 +473,30 @@ class AgentSteps:
         feedback, conflicts = self._feedback(req, wt)
 
         names = "、".join(f"`{v}`" for v in have.values())
-        updated = have
-        if kind_of(req) == "bug":                  # a bug fix may have left the documents untouched (doc_update)
-            impact = (req["design"].get(sel) or {}).get("doc_impact") or {}
-            updated = {k: v for k, v in have.items() if impact.get(k)}
+        bug = kind_of(req) == "bug"
+        updated = self._updated_docs(req)          # a bug fix or a skipped SWE.1 / SWE.2 leaves documents untouched
+        skipped = self._skipped_docs(req)
         updated_names = "、".join(f"`{v}`" for v in updated.values())
         if have:
             if updated == have:
                 doc_basis = f"**设计文档**：{names} 已按本需求更新过，是编码的直接依据。"
-            else:                               # bug fix that left (some) documents untouched
-                doc_basis = (f"**设计文档**：{names} 描述了现有的需求和设计，修复后的代码要与之一致"
-                             + (f"；其中 {updated_names} 已按本次修复更新。" if updated else "；本次修复不涉及文档变更。"))
-            sad_rule = ("SAD 与方案不一致时以 SAD 为准；两者都没写到的细节，按 SAD 的分层和现有代码风格自行决定。"
-                        "不要删除现有的公开接口，除非 SAD 明确要求。") if "sad" in have else \
-                       "本工程没有 SAD：方案没写到的细节，按现有代码的分层和风格自行决定。不要删除现有的公开接口，除非方案明确要求。"
+            else:
+                work = "修复" if bug else "需求"
+                doc_basis = (f"**设计文档**：{names} 描述了现有的需求和设计" + ("，修复后的代码要与之一致" if bug else "")
+                             + (f"；其中 {updated_names} 已按本次{work}更新。" if updated
+                                else "；本次修复不涉及文档变更。" if bug and not skipped else f"；本次{work}没有更新文档。"))
+                if skipped:
+                    doc_basis += (f"本任务按设置跳过 {'、'.join(SKIP_SHORT[DOC_SKIP[k]] for k in skipped)}，"
+                                  f"{'、'.join(f'`{v}`' for v in skipped.values())} 没有按本{work}更新：本{work}新增或改变的内容"
+                                  "以选定方案为准。")
+            if "sad" in skipped:
+                sad_rule = ("SAD 本次没有更新（跳过 SWE.2）：本需求新增或改变的设计以选定方案为准，其余细节按 SAD 的分层和现有"
+                            "代码风格自行决定。不要删除现有的公开接口，除非方案明确要求。")
+            elif "sad" in have:
+                sad_rule = ("SAD 与方案不一致时以 SAD 为准；两者都没写到的细节，按 SAD 的分层和现有代码风格自行决定。"
+                            "不要删除现有的公开接口，除非 SAD 明确要求。")
+            else:
+                sad_rule = "本工程没有 SAD：方案没写到的细节，按现有代码的分层和风格自行决定。不要删除现有的公开接口，除非方案明确要求。"
             read_first = f"{names}和相关源码"
         else:
             doc_basis = "**本工程没有 SRS / SAD**：以需求本身、选定方案和现有代码为依据编码，不新建也不更新设计文档。"
@@ -466,7 +514,7 @@ class AgentSteps:
                         review_comment=req["review_comment"] or "（无）", must_fix=must_fix, proposal=proposal,
                         feedback=feedback, doc_basis=doc_basis, sad_rule=sad_rule, read_first=read_first,
                         self_build=self_build,
-                        kind_note=BUG_NOTES["develop"] if kind_of(req) == "bug" else "")
+                        kind_note=BUG_NOTES["develop"] if bug else "")
         doc_dirs = sorted({Path(v).parent.as_posix() for v in have.values()}
                           | ({Path(docs["swdd_dir"]).as_posix()} if docs.get("swdd_dir") else set()))
         doc_dirs.append(Path(p.get("unit_test", {}).get("root", "unit_test")).as_posix())
@@ -721,13 +769,20 @@ class AgentSteps:
         ut_root = Path(ut.get("root", "unit_test")).as_posix()
         swdd_dir = Path(docs.get("swdd_dir", "docs/swdd")).as_posix()
         wt = Path(req["worktree"])
+        skip = skips(req)
+        if "swe3" in skip:                          # skipping SWE.3 also skips SWE.4 (store.normalize_skip)
+            msg = "按任务设置跳过 SWE.3 / SWE.4，不更新 SWDD，不做单元验证"
+            return Outcome("ok", {"summary": msg, "modules": [], "design_deviation": "", "skipped": True}, msg)
+        swdd_only = "swe4" in skip                  # SWE.4 skipped: only the SWDD is updated
+        work = "详细设计更新" if swdd_only else "单元验证"
         modules = req.get("changed_modules") or []
         if not modules:
             return Outcome("ok", {"modules": [], "design_deviation": "", "skipped": True},
-                           "本次没有改动任何模块（只改了模块根目录下的单独文件或文档），跳过单元验证")
-        gitops.ensure_excludes(Path(p["repo"]), [f"{ut_root}/*/build/", "cscope.out", "cscope.in.out",
-                                                 "cscope.po.out", "cscope.files", "cppcheck-addon-ctu-file-list",
-                                                 f"{ut_root}/*/report/coverage/"])
+                           f"本次没有改动任何模块（只改了模块根目录下的单独文件或文档），跳过{work}")
+        if not swdd_only:
+            gitops.ensure_excludes(Path(p["repo"]), [f"{ut_root}/*/build/", "cscope.out", "cscope.in.out",
+                                                     "cscope.po.out", "cscope.files", "cppcheck-addon-ctu-file-list",
+                                                     f"{ut_root}/*/report/coverage/"])
         paths = {m: self._module_path(req, m, wt) for m in modules}
         missing = [m for m, path in paths.items() if path is None]
         if missing:
@@ -739,6 +794,8 @@ class AgentSteps:
 
         build, _ = self._build_cmd(req)
         sad = self._docs(req).get("sad")
+        stale = bool(sad) and "swe2" in skip        # SAD not updated for this item: a reference, not the authority
+        authority = sad if sad and not stale else None
         workspace = (f"当前目录是本需求的 worktree（分支 `{req['feature_branch']}`），代码已按本需求修改"
                      + ("并通过编译门禁。" if build else "（工程没有编译命令，编译门禁已跳过）。"))
         files = req.get("artifacts", {}).get("changed_files") or []
@@ -755,35 +812,48 @@ class AgentSteps:
         else:
             build_info = ("工程没有编译命令：`include_dirs` / `defines` 从工程文件里取（IAR `.ewp`、Keil `.uvprojx`、"
                           "Makefile、CMakeLists.txt 等），都没有时按源码的 `#include` 推断")
-        if sad:
+        if authority:
             swdd_step = (f'使用 `swdd-generator` skill，按其中的"增量更新模式"生成或更新该模块的 SWDD，'
                          f"并与 SAD（`{sad}`）逐项核对，记录设计偏差。")
             basis = (f"**以 SAD 为准**：SAD（`{sad}`）已在审核通过后按本需求更新，是判断设计偏差的唯一依据。下面的选定方案只作背景："
                      "代码和 SAD 一致、只是与方案原文不同，说明是更新 SAD 时已经采纳的调整，写进 `notes`，**不算设计偏差**。")
             deviation_field = "SWDD / 代码与 SAD（或 SRS）不一致的地方，每项写明 SAD 怎么说、实际怎样；没有则为空列表。"
+        elif stale:
+            swdd_step = (f'使用 `swdd-generator` skill，按其中的"增量更新模式"生成或更新该模块的 SWDD（以代码为准），'
+                         f"并与 SAD（`{sad}`）核对；本任务跳过 SWE.2，SAD 没有按本需求更新，不要修改 SAD。")
+            basis = (f"**本任务跳过 SWE.2**：SAD（`{sad}`）没有按本需求更新，只作参考。SWDD 按代码如实描述；与 SAD 不一致的地方"
+                     "写进 `design_deviation` 作为提醒，编排程序不据此判为不通过。下面的选定方案只作背景，"
+                     "代码与方案原文不同的地方写进 `notes`。")
+            deviation_field = "SWDD / 代码与 SAD 不一致的地方（SAD 本次没有更新，只作提醒，不影响判定）；没有则为空列表。"
         else:
             swdd_step = ('使用 `swdd-generator` skill，按其中的"增量更新模式"生成或更新该模块的 SWDD（以代码为准）。'
                          "本工程没有 SAD，不做设计偏差核对，也不要新建 SAD。")
             basis = ("**本工程没有 SAD**：SWDD 按代码如实描述，不做设计偏差核对。下面的选定方案只作背景，"
                      "代码与方案原文不同的地方写进 `notes`，不算设计偏差。")
             deviation_field = "本工程没有 SAD，固定为空列表。"
-        prompt = render(prompt_file("unit_verify.md"), context=self._context(req, workspace), modules=module_lines,
-                        swdd_dir=swdd_dir, prefix=req["project"], ut_root=ut_root, build_info=build_info,
-                        deliverables="需要（执行 swuv 第 7 步）" if ut.get("deliverables") else "不需要（跳过 swuv 第 7 步）",
-                        asil=(req.get("attributes") or {}).get("asil") or "未指定（按 QM）",
-                        swdd_step=swdd_step, basis=basis, deviation_field=deviation_field,
-                        kind_note=BUG_NOTES["unit_verify"] if kind_of(req) == "bug" else "",
-                        selected=sel, review_comment=req["review_comment"] or "（无）", proposal=proposal)
-        rules = render(prompt_file("rules_verify.md"), swdd_dir=swdd_dir, ut_root=ut_root)
+        common = dict(context=self._context(req, workspace), modules=module_lines, swdd_dir=swdd_dir,
+                      prefix=req["project"], ut_root=ut_root, swdd_step=swdd_step, basis=basis,
+                      deviation_field=deviation_field, selected=sel, review_comment=req["review_comment"] or "（无）",
+                      proposal=proposal)
+        if swdd_only:
+            prompt = render(prompt_file("swdd_update.md"), **common)
+            rules = render(prompt_file("rules_swdd.md"), swdd_dir=swdd_dir, ut_root=ut_root)
+            schema = schema_file("swdd_update.json")
+        else:
+            prompt = render(prompt_file("unit_verify.md"), build_info=build_info,
+                            deliverables="需要（执行 swuv 第 7 步）" if ut.get("deliverables") else "不需要（跳过 swuv 第 7 步）",
+                            asil=(req.get("attributes") or {}).get("asil") or "未指定（按 QM）",
+                            kind_note=BUG_NOTES["unit_verify"] if kind_of(req) == "bug" else "", **common)
+            rules = render(prompt_file("rules_verify.md"), swdd_dir=swdd_dir, ut_root=ut_root)
+            schema = schema_file("unit_verify.json")
         policy = StepPolicy(allowed_tools=["Read", "Glob", "Grep", "Edit", "Write", "Skill", "Bash", "PowerShell"],
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"], codex_sandbox="workspace-write")
         n = sum(1 for r in req["runs"] if r["step"] == step) + 1
-        res, run = self._call(step, req, prompt, rules, schema_file("unit_verify.json"), wt, policy,
-                              log_name=f"{step}.{n}")
+        res, run = self._call(step, req, prompt, rules, schema, wt, policy, log_name=f"{step}.{n}")
 
-        # Only SWDD and unit-test files may change; source fixes belong to develop.
+        # Only SWDD and unit-test files may change (only SWDD when SWE.4 is skipped); source fixes belong to develop.
         changed = gitops.dirty_files(wt)
-        stray = [c for c in changed if not (c.startswith(swdd_dir + "/") or c.startswith(ut_root + "/"))]
+        stray = [c for c in changed if not (c.startswith(swdd_dir + "/") or (not swdd_only and c.startswith(ut_root + "/")))]
         if stray:
             gitops.discard(wt, stray)
             run["stray_files_discarded"] = stray
@@ -794,24 +864,31 @@ class AgentSteps:
         reported = {m["module"]: m for m in d["modules"]}
         problems: list[str] = []
         baseline: list[str] = []
-        changed, diff = gitops.changed_lines(wt, req["target_branch"], [paths[m] for m in modules])
-        try:
-            for m in modules:
-                if m not in reported:
-                    problems.append(f"{m}：结果里没有这个模块")
-                    continue
-                if not list((wt / swdd_dir / m).glob("*.md")):
-                    problems.append(f"{m}：{swdd_dir}/{m}/ 下没有 SWDD 文档")
-                mine, old = self._check_module(wt, ut_root, reported[m], *scope.module_diff(changed, diff, paths[m]))
-                problems += mine
-                baseline += old
-        except FileNotFoundError as e:
-            return Outcome("agent_error", d, f"单元验证没有产出可核对的结果：{e}", run)
-        if baseline:
-            d["baseline"] = baseline
+        if swdd_only:
+            d["swdd_only"] = True
+            lacking = [m for m in modules if m not in reported or not list((wt / swdd_dir / m).glob("*.md"))]
+            if lacking:                             # develop cannot write an SWDD: a person has to look at it
+                return Outcome("agent_error", d, f"详细设计更新没有产出这些模块的 SWDD：{', '.join(lacking)}", run)
+        else:
+            changed, diff = gitops.changed_lines(wt, req["target_branch"], [paths[m] for m in modules])
+            try:
+                for m in modules:
+                    if m not in reported:
+                        problems.append(f"{m}：结果里没有这个模块")
+                        continue
+                    if not list((wt / swdd_dir / m).glob("*.md")):
+                        problems.append(f"{m}：{swdd_dir}/{m}/ 下没有 SWDD 文档")
+                    mine, old = self._check_module(wt, ut_root, reported[m], *scope.module_diff(changed, diff, paths[m]))
+                    problems += mine
+                    baseline += old
+            except FileNotFoundError as e:
+                return Outcome("agent_error", d, f"单元验证没有产出可核对的结果：{e}", run)
+            if baseline:
+                d["baseline"] = baseline
 
-        if not sad and d["design_deviation"]:           # nothing to deviate from: keep them visible as notes
-            d["notes"] = list(d.get("notes") or []) + [f"（无 SAD，不计为偏差）{x}" for x in d["design_deviation"]]
+        if not authority and d["design_deviation"]:     # nothing to deviate from: keep them visible as notes
+            why = "（跳过 SWE.2，SAD 未按本需求更新，不计为偏差）" if stale else "（无 SAD，不计为偏差）"
+            d["notes"] = list(d.get("notes") or []) + [f"{why}{x}" for x in d["design_deviation"]]
             d["design_deviation"] = []
             if not any(m.get("failed") or m.get("defects") for m in d["modules"]):
                 d["passed"] = True                       # the deviations were the agent's only objection
@@ -819,7 +896,14 @@ class AgentSteps:
         d["design_deviation"] = deviation
         d["checks"] = problems
         if stray:
-            d["warnings"] = [f"已撤销 SWDD / 单元测试目录以外的改动：{', '.join(stray)}"]
+            d["warnings"] = [f"已撤销 SWDD{'' if swdd_only else ' / 单元测试'}目录以外的改动：{', '.join(stray)}"]
+        if swdd_only:
+            if not deviation:
+                d["passed"] = True
+                return Outcome("ok", d, d["summary"] + "（按任务设置跳过 SWE.4，未做单元验证）", run)
+            d["passed"] = False
+            return Outcome("fail", d, ("设计偏差：\n" + deviation
+                                       + (f"\n\nagent 的说明：\n{d['defect_report']}" if d.get("defect_report") else "")), run)
         if not problems and not deviation:
             if d["passed"]:
                 return Outcome("ok", d, d["summary"] + self._baseline_note(d), run)

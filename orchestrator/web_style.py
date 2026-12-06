@@ -31,6 +31,7 @@ a{color:var(--primary)}
 .wb-h2{font-size:19px;font-weight:700;color:var(--text)}
 .wb-muted{color:var(--muted)}
 .wb-small{font-size:13px;color:var(--muted)}
+.wb-update{background:#FEF3C7!important;color:#92400E!important;border:1px solid #F59E0B;border-radius:10px;font-weight:600;margin-right:12px}
 .wb-card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px;width:100%;
   box-shadow:none!important}
 .wb-card.q-card{box-shadow:none}

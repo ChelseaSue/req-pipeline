@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from orchestrator import control
-from orchestrator.store import Store, now_iso
+from orchestrator.store import Store, normalize_skip, now_iso
 
 # ------------------------------------------------------------------ the table
 
@@ -412,6 +412,8 @@ class Workflow:
         for k in ("title", "description", "acceptance_criteria", "source_req_id", "attributes", "dev_branch"):
             if k in changes:
                 req[k] = changes[k]
+        if "skip" in changes:
+            req["skip"] = normalize_skip(changes["skip"])
         if attachments:
             req["attachments"] = list(req.get("attachments") or []) + self.store.add_attachments(req, attachments)
         if req["status"] == PAUSED:
