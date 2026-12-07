@@ -84,7 +84,7 @@ def test_bug_without_document_impact_skips_doc_update_and_reaches_done(env, repo
     wf.approve(bid, "A", "同意")
     to_approval(wf)
     req = store.load(bid)
-    assert req["status"] == "done", req["block_reason"]
+    assert req["status"] == "pending_acceptance", req["block_reason"]
     assert re.fullmatch(r"bugfix-\d{8}-long-press-a", req["feature_branch"])     # lesson 38: bugfix-<date>-<slug>
     steps = [c["step"] for c in runner.calls]
     assert "doc_update" not in steps and "跳过文档更新" in req["outputs"]["doc_update"]["summary"]

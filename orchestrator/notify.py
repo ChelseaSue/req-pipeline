@@ -18,15 +18,18 @@ from typing import Any, Callable
 
 from orchestrator.store import now_iso
 
-DEFAULT_EVENTS = ("pending_approval", "blocked", "done")
+AUTO = "auto_approved"     # pending_approval -> doc_update by the orchestrator (no decision in time); sent with pending_approval
+DEFAULT_EVENTS = ("pending_approval", "blocked", "pending_acceptance", "done")
 TITLE = {"pending_approval": "待审核", "blocked": "需要人工处理", "done": "已完成", "rejected": "已拒绝",
-         "unrelated": "与软件无关，已结束"}
+         "unrelated": "与软件无关，已结束", "pending_acceptance": "已合入，待验收", AUTO: "已自动通过审核"}
 
 
-def message(req: dict[str, Any], to: str, note: str) -> str:
+def message(req: dict[str, Any], to: str, note: str, auto_minutes: int = 0) -> str:
     """Plain-text message, readable on a phone. Starts with [req-pipeline] (DingTalk keyword security)."""
     lines = [f"[req-pipeline] {req['id']} {'问题 ' if req.get('kind') == 'bug' else ''}{req['title']}：{TITLE.get(to, to)}"]
-    if to == "pending_approval":
+    if note.startswith("重新推送"):                   # same state again (待验收 / 已完成): only the push result
+        lines.append(note[:300])
+    elif to == "pending_approval":
         for side in ("A", "B"):
             d = req["design"].get(side) or {}
             if d.get("summary"):
@@ -41,13 +44,37 @@ def message(req: dict[str, Any], to: str, note: str) -> str:
             if r:
                 t = r.get("totals", {})
                 lines.append(f"{who} 推荐 {r.get('recommend')}（A {t.get('A')} / B {t.get('B')}）")
+        from orchestrator.machine import combined_totals
+        from orchestrator.report import divergence
+        div = divergence(req)
+        for s in (div or {}).get("sides", []):           # split recommendations: both reasons (user request 2026-12-07)
+            reason = " ".join(s["reason"].split())
+            lines.append(f"  {s['who']} 推荐 {s['recommend']} 的理由：{reason[:160]}{'…' if len(reason) > 160 else ''}")
+        c = combined_totals(req)
+        if c:
+            lines.append(f"两份评审合计：A {c['A']} / B {c['B']}")
         lines.append(f"回复方式：在 Claude Code 里说「{req['id']} 选 A」「{req['id']} 退回，意见……」或「{req['id']} 拒绝」")
-        from orchestrator.machine import unrelated_sides
+        from orchestrator.machine import auto_approve_info, unrelated_sides
         if unrelated_sides(req):
             lines.append(f"同意与软件无关时说「{req['id']} 与软件无关，结束」")
+        auto = auto_approve_info(req, auto_minutes)
+        if auto:
+            lines.append(auto["reason"])
+    elif to == AUTO:
+        lines.append(note[:300])
+        lines.append(f"已开始开发；不同意可以在研发工作台详情页暂停后处理，或在 Claude Code 里说「暂停 {req['id']}」")
     elif to == "blocked":
         lines.append(f"原因：{(req.get('block_reason') or note)[:300]}")
         lines.append(f"处理：在 Claude Code 里问「{req['id']} 为什么卡住」，再决定恢复或放弃")
+    elif to == "pending_acceptance":
+        merge = (req.get("artifacts") or {}).get("merge_commit", "")
+        lines.append(f"已合并到 {req.get('target_branch')}（{merge[:8]}），改动模块：{', '.join(req.get('changed_modules') or []) or '无'}")
+        if req.get("push_pending"):
+            lines.append(f"未推送到远程：{(req.get('push_problem') or '')[:200]}")
+        lines.append(f"验收：在研发工作台详情页「验收通过」或「退回重新分析」，或在 Claude Code 里说「{req['id']} 验收通过」"
+                     f"「{req['id']} 验收不通过，问题：……」")
+    elif to == "done" and note.startswith("验收通过"):
+        lines.append(note[:300])
     elif to == "done":
         merge = (req.get("artifacts") or {}).get("merge_commit", "")
         lines.append(f"已合并到 {req.get('target_branch')}（{merge[:8]}），改动模块：{', '.join(req.get('changed_modules') or []) or '无'}")
@@ -80,8 +107,10 @@ class Notifier:
     """Store listener: call it with (req, from, to, note) after every status change."""
 
     def __init__(self, cfg: dict[str, Any] | None, log_path: Path,
-                 post: Callable[[str, dict[str, Any], float], str] = _post, background: bool = True):
+                 post: Callable[[str, dict[str, Any], float], str] = _post, background: bool = True,
+                 auto_minutes: int = 0):
         cfg = cfg or {}
+        self.auto_minutes = auto_minutes         # projects.yaml auto_approve_minutes: told in the review notice
         self.url = (cfg.get("webhook") or "").strip()
         self.kind = cfg.get("kind", "generic")
         self.events = set(cfg.get("events") or DEFAULT_EVENTS)
@@ -94,9 +123,12 @@ class Notifier:
         return bool(self.url)
 
     def __call__(self, req: dict[str, Any], frm: str | None, to: str, note: str) -> None:
-        if not self.enabled or to not in self.events:
-            return
-        body = payload(self.kind, message(req, to, note), req, to)
+        from orchestrator.machine import AUTO_APPROVE_PREFIX
+        if frm == "pending_approval" and to == "doc_update" and note.startswith(AUTO_APPROVE_PREFIX):
+            to = AUTO
+        if not self.enabled or ("pending_approval" if to == AUTO else to) not in self.events:
+            return                               # AUTO goes to whoever gets the review notices
+        body = payload(self.kind, message(req, to, note, self.auto_minutes), req, to)
         if self.background:                      # never hold up the pipeline on a slow webhook
             threading.Thread(target=self._send, args=(req["id"], to, body), daemon=False).start()
         else:

@@ -25,13 +25,16 @@ def test_status_text_and_tone():
 
 def test_stages_follow_where_the_item_is():
     s = wd.stages(item("develop", history=[h("build_check", "develop")]))
-    assert [x["state"] for x in s] == ["done", "done", "current", "todo", "todo", "todo"]
+    assert [x["state"] for x in s] == ["done", "done", "current", "todo", "todo", "todo", "todo"]
     assert "返工 1 次" in s[2]["notes"]
     paused = wd.stages(item("paused", paused_from="design_b"))
     assert paused[0]["state"] == "current" and paused[0]["tone"] == "purple"
     blocked = wd.stages(item("blocked", blocked_from="build_setup", history=[h("develop", "build_setup")]))
     assert blocked[3]["state"] == "current" and blocked[3]["tone"] == "red" and "含编译适配" in blocked[3]["notes"]
     assert all(x["state"] == "done" for x in wd.stages(item("done")))
+    acc = wd.stages(item("pending_acceptance"))
+    assert acc[-1]["name"] == "验收" and acc[-1]["state"] == "current" and acc[-1]["tone"] == "amber"
+    assert all(x["state"] == "done" for x in acc[:-1])
     assert all(x["state"] == "todo" for x in wd.stages(item("new")))
     rejected = wd.stages(item("rejected"))
     assert rejected[1]["state"] == "current" and rejected[2]["state"] == "skipped"

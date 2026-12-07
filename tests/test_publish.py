@@ -47,7 +47,7 @@ def test_pushes_one_commit_on_the_temporary_branch_and_the_merged_target(tmp_pat
     store, wf, rid = setup(tmp_path, cfg, [edit_button("SYNTAX_ERROR\n"), edit_button("int button(void) { return 2; }\n")])
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done", req["block_reason"]
+    assert req["status"] == "pending_acceptance", req["block_reason"]
     assert not req["push_pending"]
     feature, merge = req["feature_branch"], req["artifacts"]["merge_commit"]
     assert gitops.rev(bare, TARGET) == merge == gitops.rev(repo, TARGET)
@@ -67,7 +67,7 @@ def test_remote_target_ahead_is_fast_forwarded_first(tmp_path, repo, cfg):
     other_dev_pushes(tmp_path, bare, "src/main.c", "int main(void) { return 5; }\n")
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done", req["block_reason"]
+    assert req["status"] == "pending_acceptance", req["block_reason"]
     assert "快进" in req["history"][-1]["note"]
     assert "return 5" in sh(bare, "show", f"{TARGET}:src/main.c")
     assert "return 2" in sh(bare, "show", f"{TARGET}:src/button/button.c")
@@ -80,7 +80,7 @@ def test_unpushed_local_target_commits_are_pushed_along(tmp_path, repo, cfg):
     commit_on(repo, TARGET, "notes.txt", "local only", "my unpushed work")
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done" and not req["push_pending"], req["block_reason"]
+    assert req["status"] == "pending_acceptance" and not req["push_pending"], req["block_reason"]
     assert gitops.exists_in(bare, TARGET, "notes.txt")
     assert "1 个未推送提交一起推送了" in req["history"][-1]["note"] and "my unpushed work" in req["history"][-1]["note"]
 
@@ -92,7 +92,7 @@ def test_new_remote_branch_is_created_with_the_local_commits(tmp_path, repo, cfg
     commit_on(repo, TARGET, "notes.txt", "local only", "my unpushed work")
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done" and not req["push_pending"], req["block_reason"]
+    assert req["status"] == "pending_acceptance" and not req["push_pending"], req["block_reason"]
     assert gitops.rev(bare, TARGET) == req["artifacts"]["merge_commit"]
     note = req["history"][-1]["note"]
     assert "推送时新建" in note and "my unpushed work" in note
@@ -106,7 +106,7 @@ def test_diverged_target_gets_the_remote_merged_in(tmp_path, repo, cfg):
     commit_on(repo, TARGET, "notes.txt", "local only", "my unpushed work")
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done" and not req["push_pending"], req["block_reason"]
+    assert req["status"] == "pending_acceptance" and not req["push_pending"], req["block_reason"]
     assert "分叉" in req["history"][-1]["note"]
     for path, text in (("src/main.c", "return 5"), ("notes.txt", "local only"), ("src/button/button.c", "return 2")):
         assert text in sh(bare, "show", f"{TARGET}:{path}")
@@ -120,7 +120,7 @@ def test_diverged_with_a_conflict_finishes_locally_and_repush_after_a_person_mer
     commit_on(repo, TARGET, "notes.txt", "mine\n", "my unpushed work")
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done" and req["push_pending"], req["block_reason"]
+    assert req["status"] == "pending_acceptance" and req["push_pending"], req["block_reason"]
     assert "没能和远程" in req["history"][-1]["note"] and "重新推送" in req["history"][-1]["note"]
     assert gitops.branch_exists(repo, req["feature_branch"])             # kept for the later push
     assert gitops.branch_exists(bare, req["feature_branch"])             # the temporary branch itself went up
@@ -144,7 +144,7 @@ def test_no_connection_finishes_locally_and_repush_later(tmp_path, repo, cfg):
     sh(repo, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done" and req["push_pending"], req["block_reason"]
+    assert req["status"] == "pending_acceptance" and req["push_pending"], req["block_reason"]
     merge = req["artifacts"]["merge_commit"]
     assert gitops.rev(repo, TARGET) == merge and not Path(req["worktree"]).exists()
     assert gitops.branch_exists(repo, req["feature_branch"]) and req["push_problem"]
@@ -171,7 +171,7 @@ def test_refused_push_also_finishes_locally(tmp_path, repo, cfg):
     store, wf, rid = setup(tmp_path, cfg, [edit_button("int button(void) { return 2; }\n")])
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done" and req["push_pending"]
+    assert req["status"] == "pending_acceptance" and req["push_pending"]
     assert gitops.rev(bare, TARGET) == old and gitops.branch_exists(bare, req["feature_branch"])
     assert f"已推送 origin/{req['feature_branch']}" in req["history"][-1]["note"]
     hook.unlink()
@@ -188,7 +188,7 @@ def test_uncommitted_files_in_the_target_checkout_are_neither_committed_nor_push
     store, wf, rid = setup(tmp_path, cfg, [edit_button("int button(void) { return 2; }\n")])
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done", req["block_reason"]
+    assert req["status"] == "pending_acceptance", req["block_reason"]
     merge = req["artifacts"]["merge_commit"]
     assert gitops.rev(bare, TARGET) == merge
     assert sh(bare, "diff", "--name-only", f"{merge}^1", merge) == "src/button/button.c"   # only the item's change
@@ -217,7 +217,7 @@ def test_push_can_be_switched_off(tmp_path, repo, cfg):
     store, wf, rid = setup(tmp_path, cfg, [edit_button("int button(void) { return 2; }\n")])
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done" and "没有推送" in req["history"][-1]["note"] and not req["push_pending"]
+    assert req["status"] == "pending_acceptance" and "没有推送" in req["history"][-1]["note"] and not req["push_pending"]
     assert re.fullmatch(r"[0-9a-f]{40}", req["artifacts"]["merge_commit"])
     assert gitops.rev(bare, TARGET) != gitops.rev(repo, TARGET)
 

@@ -56,6 +56,10 @@ def items(h: Home) -> list[str]:
                                 "software_opinion": "同意"}})
     make("blocked", kind="bug", block_reason="编译失败超过 3 次", blocked_from="build_check")
     make("paused", paused_from="design_b")
+    make("pending_acceptance", target_branch="main", changed_modules=["button"],
+         artifacts={"merge_commit": "abc123def456", "changed_files": ["src/button.c"]},
+         outputs={"unit_verify": {"summary": "12 个用例全部通过"}})
+    make("pending_acceptance", push_pending=True, push_problem="连不上远程")
     make("done", push_pending=True, push_problem="连不上远程")
     make("done")
     make("rejected")

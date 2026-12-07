@@ -264,9 +264,18 @@ class AgentSteps:
         rework = ""
         if rnd > 1 and req["previous_rounds"]:
             prev = req["previous_rounds"][-1]
-            prev_file = (prev.get("design", {}).get(side) or {}).get("file")
+            merged = prev.get("after_merge")
+            # Reopened at acceptance: both designers start from the proposal that was implemented and merged.
+            own = prev.get("selected_proposal") if merged else side
+            prev_file = (prev.get("design", {}).get(own or side) or {}).get("file")
             previous = Path(prev_file).read_text(encoding="utf-8") if prev_file and Path(prev_file).exists() else "（上一轮方案缺失）"
-            rework = render(prompt_file("design_rework.md"), round=rnd, comment=prev.get("comment", ""), previous=previous)
+            if merged:
+                files = "、".join(f"`{f}`" for f in merged.get("changed_files") or []) or "（未记录）"
+                rework = render(prompt_file("design_reopen.md"), round=rnd, comment=prev.get("comment", ""),
+                                previous=previous, selected=own or "?", target_branch=merged.get("target_branch") or "",
+                                merge_commit=(merged.get("merge_commit") or "")[:12], changed_files=files)
+            else:
+                rework = render(prompt_file("design_rework.md"), round=rnd, comment=prev.get("comment", ""), previous=previous)
         bug = kind_of(req) == "bug"
         prompt = render(prompt_file("design_bug.md" if bug else "design.md"), context=self._context(req), rework=rework)
         rules = render(prompt_file("rules_readonly.md"), role="软件问题分析工程师" if bug else "软件设计工程师")

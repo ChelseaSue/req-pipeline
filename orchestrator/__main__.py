@@ -24,7 +24,9 @@ from orchestrator.store import Store
 def make_store() -> Store:
     from orchestrator.notify import Notifier
     h = home()
-    notifier = Notifier(load_config().get("notify"), h.runs / "notify.log")
+    from orchestrator.machine import auto_approve_minutes
+    cfg = load_config()
+    notifier = Notifier(cfg.get("notify"), h.runs / "notify.log", auto_minutes=auto_approve_minutes(cfg))
     return Store(h.requirements, h.events, listeners=[notifier] if notifier.enabled else [])
 
 
@@ -58,9 +60,10 @@ def make_workflow(fake: bool, fake_agents: bool = False) -> Workflow:
         from orchestrator.executor import RealExecutor
         from orchestrator.steps import AgentSteps
         executor = RealExecutor(cfg, home().runs, agent_steps=AgentSteps(cfg, home(), on_event=print_progress))
+    from orchestrator.machine import auto_approve_minutes
     from orchestrator.projects import project_fp_reader
     return Workflow(make_store(), executor, max_failures=cfg.get("max_failures", 3), runs_dir=home().runs,
-                    project_fp=project_fp_reader(home().config))
+                    project_fp=project_fp_reader(home().config), auto_approve_minutes=auto_approve_minutes(cfg))
 
 
 def cmd_init(a) -> None:
@@ -187,6 +190,10 @@ def cmd_show(a) -> None:
 def print_review(r: dict) -> None:
     from orchestrator.report import review_lines
     print("\n".join(review_lines(r)))
+    from orchestrator.machine import auto_approve_info, auto_approve_minutes
+    auto = auto_approve_info(r, auto_approve_minutes(load_config()))
+    if auto:
+        print(f"\n超时自动通过：{auto['reason']}")
 
 
 def cmd_kick(a) -> None:
@@ -322,6 +329,14 @@ def _main() -> None:
     s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
     s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).reject(a.id, a.comment)))
 
+    s = sub.add_parser("accept", help="验收通过：合入后人工确认，关闭任务")
+    s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).accept(a.id, a.comment)))
+
+    s = sub.add_parser("reopen", help="验收退回：补充问题描述，任务重新排队、在现有代码基础上重新分析")
+    s.add_argument("id"); s.add_argument("--comment", required=True); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).reopen(a.id, a.comment)))
+
     s = sub.add_parser("unrelated", help="审核确认与软件无关，结束任务（至少一份方案这样判断时可用）")
     s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
     s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).close_unrelated(a.id, a.comment)))
@@ -366,7 +381,8 @@ TICK_ATTEMPTS, TICK_RETRY_S = 3, 2.0
 
 
 def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, updated=None) -> str:
-    """Advance the pipeline. With once=True: until it needs a human or is idle, then return "".
+    """Advance the pipeline. With once=True: until it needs a human or is idle, then return "". A review that will be
+    approved automatically (wf.next_auto_approve_s) is not a stop: the loop keeps polling until it is.
 
     Handshake with `kick`: kick writes `flag`, then starts a loop only if none holds the lock. A loop
     that is just finishing when kick looks would be missed, so after releasing the lock the loop checks
@@ -380,6 +396,7 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, update
         with InstanceLock(lock_path):
             flag.unlink(missing_ok=True)
             errors = 0
+            waiting_said = False
             while True:
                 if updated and updated():
                     out(f"{time.strftime('%H:%M:%S')}  程序代码已更新：在两步之间停下，换用新代码继续")
@@ -398,9 +415,14 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, update
                     continue
                 if what:
                     out(f"{time.strftime('%H:%M:%S')}  {what}")
+                    waiting_said = False
                     continue
-                if once:
+                wait = wf.next_auto_approve_s() if hasattr(wf, "next_auto_approve_s") else None
+                if once and wait is None:
                     break
+                if wait is not None and not waiting_said:
+                    out(f"{time.strftime('%H:%M:%S')}  待审核：约 {wait / 60:.0f} 分钟后无人审核将自动通过，期间继续等待")
+                    waiting_said = True
                 time.sleep(interval)
         if not flag.exists():
             return ""
@@ -443,7 +465,7 @@ def cmd_run(a) -> None:
         else:
             print(f"{time.strftime('%H:%M:%S')}  程序代码已更新：请重新运行 run", flush=True)
         return
-    waiting = [f"{r['id']} {dict(pending_approval='待审核', blocked='blocked').get(r['status'])}"
+    waiting = [f"{r['id']} {dict(pending_approval='待审核（不会自动通过）', blocked='blocked').get(r['status'])}"
                for r in wf.store.all() if r["status"] in ("pending_approval", "blocked")]
     print(f"{time.strftime('%H:%M:%S')}  停止：" + ("等待人工：" + "，".join(waiting) if waiting else "队列已空"), flush=True)
 

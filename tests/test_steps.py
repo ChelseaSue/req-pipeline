@@ -24,7 +24,7 @@ def design_result(side):
 
 def review_result(rec):
     s = {k: 7 for k in ("requirement_fit", "architecture", "change_scope", "risk", "testability")}
-    return {"scores": {"A": s, "B": {**s, "risk": 9}}, "recommend": rec, "comments": "COMMENT-MARKER-7f3", "must_fix": [],
+    return {"scores": {"A": s, "B": {**s, "risk": 9}}, "recommend": rec, "recommend_reason": f"REASON-{rec}", "comments": "COMMENT-MARKER-7f3", "must_fix": [],
             "software_opinion": ""}
 
 
@@ -181,7 +181,7 @@ def test_full_flow_with_fake_agents_reaches_done(env, repo):
     wf.approve(rid, "B")
     to_approval(wf)
     req = store.load(rid)
-    assert req["status"] == "done", req["block_reason"]
+    assert req["status"] == "pending_acceptance", req["block_reason"]
     # lesson 38: the per-step commits are squashed into one before the push and the merge
     assert sh(repo, "rev-parse", f"{TARGET}^2^") == sh(repo, "rev-parse", f"{TARGET}^1")
     msg = sh(repo, "log", "-1", "--format=%B", f"{TARGET}^2")
@@ -538,7 +538,7 @@ def test_company_id_and_asil_reach_doc_update_unit_verify_and_merge(env, repo):
     to_approval(wf)
     wf.approve(rid, "A")
     to_approval(wf)
-    assert store.load(rid)["status"] == "done", store.load(rid)["block_reason"]
+    assert store.load(rid)["status"] == "pending_acceptance", store.load(rid)["block_reason"]
     prompts = {c["step"]: c["prompt"] for c in runner.calls}
     assert "统一写作 `OXY-SW-K1-LongPress-F-00012`" in prompts["doc_update"]
     assert "- 需求ID：OXY-SW-K1-LongPress-F-00012" in prompts["design_a"]

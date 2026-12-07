@@ -70,7 +70,7 @@ def test_no_documents_and_no_build_command_still_reach_done(env, repo):
     wf.approve(rid, "B", "同意")
     to_approval(wf)
     req = store.load(rid)
-    assert req["status"] == "done", req["block_reason"]
+    assert req["status"] == "pending_acceptance", req["block_reason"]
     steps = [c["step"] for c in runner.calls]
     assert "doc_update" not in steps and steps.index("develop") < steps.index("build_setup")
     assert req["outputs"]["doc_update"]["skipped"] and req["outputs"]["build_check"]["exit_code"] == 0

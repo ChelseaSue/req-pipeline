@@ -9,9 +9,11 @@ Rules (交互与样式说明 v4, 数据统计):
   step the item skipped (no SRS / SAD to update, SWE.1–SWE.4 skipped when it was created, no module changed);
 - one interruption counts once and belongs to the step it happened in. Kinds: 人为中断 (paused, cancelled by a
   person, restarted because the project settings changed), 失败返工 (build / unit verification / merge back to
-  develop), 阻塞 (first entry into blocked; blocked -> blocked notes skipped), 推送失败 (the first merge left it
-  未推送). Continuing, resuming, editing, abandoning, cancelling a paused / blocked item and re-pushing are
-  handlings of the interruption before them, listed but not counted. Routine review decisions are not counted.
+  develop; 验收退回), 阻塞 (first entry into blocked; blocked -> blocked notes skipped), 推送失败 (a merge left it
+  未推送; the merge result is on merging -> pending_acceptance, on merging -> done in items from before 验收).
+  Continuing, resuming, editing, abandoning, cancelling a paused / blocked item are handlings of the interruption
+  before them, re-pushing is a handling of its 推送失败; listed but not counted. Routine review decisions and
+  验收通过 are not counted.
 """
 from __future__ import annotations
 
@@ -25,10 +27,12 @@ from orchestrator.webdata import label
 
 TERMINAL = ("done", "rejected", "cancelled", "unrelated")
 STEP_ROWS = ("design_a", "design_b", "review_a", "review_b", "pending_approval", "doc_update", "develop",
-             "build_setup", "build_check", "unit_verify", "merging")
-STEP_LABEL = {**{s: label(s) for s in STEP_ROWS}, "pending_approval": "人工审核等待", "flow": "流程级"}
+             "build_setup", "build_check", "unit_verify", "merging", "pending_acceptance")
+WAIT_ROWS = ("pending_approval", "pending_acceptance")         # waits for a person, from the status history
+STEP_LABEL = {**{s: label(s) for s in STEP_ROWS}, "pending_approval": "人工审核等待",
+              "pending_acceptance": "人工验收等待", "flow": "流程级"}
 KINDS = ("人为中断", "失败返工", "阻塞", "推送失败")
-RUN_STEPS = set(STEP_ROWS) - {"pending_approval"}
+RUN_STEPS = set(STEP_ROWS) - set(WAIT_ROWS)
 ACTIVE = set(STEP_ROWS) | {"new"}
 
 
@@ -96,6 +100,8 @@ def interruptions(req: dict[str, Any]) -> list[dict[str, Any]]:
             ev = {"kind": "人为中断", "step": frm, "reason": "暂停"}
         elif to == "cancelled" and frm not in ("paused", "blocked"):
             ev = {"kind": "人为中断", "step": frm, "reason": "取消"}
+        elif to == "new" and frm == "pending_acceptance":
+            ev = {"kind": "失败返工", "step": frm, "reason": "验收发现问题，退回重新分析"}
         elif to == "new" and frm in ACTIVE - {"new"}:
             ev = {"kind": "人为中断", "step": frm, "reason": "工程设置或任务信息变更，从头开始"}
         elif to == "develop" and frm in ("build_check", "unit_verify", "merging"):
@@ -107,19 +113,35 @@ def interruptions(req: dict[str, Any]) -> list[dict[str, Any]]:
             step = ev["step"] if ev["step"] in STEP_ROWS else "flow"
             out.append({**ev, "step": step, "step_label": STEP_LABEL.get(step, step), "time": when, "handlings": []})
             continue
-        handling = actor == "human" and not (frm == "pending_approval" and to in ("doc_update", "design_a", "rejected", "unrelated"))
+        handling = actor == "human" and not (frm == "pending_approval" and to in ("doc_update", "design_a", "rejected", "unrelated")) \
+            and not (frm == "pending_acceptance" and to == "done") and not _is_repush(h)
         if handling and out:
             out[-1]["handlings"].append({"time": when, "action": _handling_name(frm, to, note), "note": note})
-    push = ((req.get("outputs") or {}).get("merging") or {}).get("push_problems")
-    first_done = next((h for h in hist if h.get("to") == "done"), None)
-    if push or (first_done and "未推送到远程" in first_done.get("note", "")):
-        ev = {"kind": "推送失败", "step": "merging", "step_label": STEP_LABEL["merging"],
-              "reason": "；".join(push)[:200] if push else "推送到远程失败",
-              "time": (first_done or {}).get("time", ""), "handlings": []}
-        ev["handlings"] = [{"time": h["time"], "action": "重新推送", "note": h.get("note", "")}
-                           for h in hist if h.get("from") == "done" and h.get("to") == "done"]
-        out.append(ev)
+    out += _push_failures(req, hist)
     return sorted(out, key=lambda e: e["time"])
+
+
+def _is_repush(h: dict[str, Any]) -> bool:
+    return h.get("from") == h.get("to") and h.get("to") in ("done", "pending_acceptance") \
+        and h.get("note", "").startswith("重新推送")
+
+
+def _push_failures(req: dict[str, Any], hist: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One 推送失败 per merge that left the item 未推送 (a reopened item merges again), with its re-pushes."""
+    merges = [i for i, h in enumerate(hist) if h.get("from") == "merging" and h.get("to") in ("pending_acceptance", "done")]
+    push = ((req.get("outputs") or {}).get("merging") or {}).get("push_problems")
+    out = []
+    for n, i in enumerate(merges):
+        last = n == len(merges) - 1
+        if "未推送到远程" not in hist[i].get("note", "") and not (last and push):
+            continue
+        until = merges[n + 1] if not last else len(hist)
+        out.append({"kind": "推送失败", "step": "merging", "step_label": STEP_LABEL["merging"],
+                    "reason": "；".join(push)[:200] if last and push else "推送到远程失败",
+                    "time": hist[i].get("time", ""),
+                    "handlings": [{"time": h["time"], "action": "重新推送", "note": h.get("note", "")}
+                                  for h in hist[i + 1:until] if _is_repush(h)]})
+    return out
 
 
 def _handling_name(frm: str | None, to: str | None, note: str) -> str:
@@ -158,22 +180,23 @@ def task_summary(req: dict[str, Any]) -> dict[str, Any] | None:
         else:
             steps[s]["seconds"] += secs
             steps[s]["known"] = True
-    waits = {"new": 0.0, "paused": 0.0, "blocked": 0.0, "pending_approval": 0.0}
+    waits = {"new": 0.0, "paused": 0.0, "blocked": 0.0, "pending_approval": 0.0, "pending_acceptance": 0.0}
     for st, a, b in status_intervals(req):
         if st in waits:
             waits[st] += (b - a).total_seconds()
-    review_segments = [(a, b) for st, a, b in status_intervals(req) if st == "pending_approval"]
-    steps["pending_approval"].update(
-        seconds=waits["pending_approval"], known=bool(review_segments),
-        segments=[{"start": a.isoformat(), "end": b.isoformat(), "seconds": (b - a).total_seconds(), "outcome": "",
-                   "source": "状态历史"} for a, b in review_segments])
+    for row in WAIT_ROWS:
+        segments = [(a, b) for st, a, b in status_intervals(req) if st == row]
+        steps[row].update(
+            seconds=waits[row], known=bool(segments),
+            segments=[{"start": a.isoformat(), "end": b.isoformat(), "seconds": (b - a).total_seconds(), "outcome": "",
+                       "source": "状态历史"} for a, b in segments])
     outputs = req.get("outputs") or {}
     skipped = {s for s in ("doc_update", "unit_verify") if (outputs.get(s) or {}).get("skipped")}
     ints = interruptions(req)
     return {"id": req["id"], "title": req.get("title", ""), "project": req.get("project", ""), "kind": kind_of(req),
             "status": req["status"], "push_pending": bool(req.get("push_pending")),
             "created": created, "end": end, "total_s": (end - created).total_seconds(),
-            "auto_s": sum(v["seconds"] for k, v in steps.items() if k != "pending_approval" and v["known"]),
+            "auto_s": sum(v["seconds"] for k, v in steps.items() if k not in WAIT_ROWS and v["known"]),
             "review_s": waits["pending_approval"], "waits": waits, "steps": steps, "skipped": skipped,
             "interruptions": ints}
 

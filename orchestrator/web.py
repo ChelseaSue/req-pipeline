@@ -52,7 +52,9 @@ class Backend:
 
     def store(self) -> Store:
         from orchestrator.notify import Notifier
-        n = Notifier(self.cfg().get("notify"), self.home.runs / "notify.log")
+        from orchestrator.machine import auto_approve_minutes
+        cfg = self.cfg()
+        n = Notifier(cfg.get("notify"), self.home.runs / "notify.log", auto_minutes=auto_approve_minutes(cfg))
         return Store(self.home.requirements, self.home.events, listeners=[n] if n.enabled else [],
                      attach_dir=self.home.attachments)
 
@@ -123,10 +125,11 @@ class Backend:
     # ---------------------------------------------------------- pause / continue / cancel / edit
     def workflow(self):
         from orchestrator.executor import RealExecutor
-        from orchestrator.machine import Workflow
+        from orchestrator.machine import Workflow, auto_approve_minutes
         cfg = self.cfg()
         return Workflow(self.store(), RealExecutor(cfg, self.home.runs), cfg.get("max_failures", 3),
-                        runs_dir=self.home.runs, project_fp=projects.project_fp_reader(self.home.config))
+                        runs_dir=self.home.runs, project_fp=projects.project_fp_reader(self.home.config),
+                        auto_approve_minutes=auto_approve_minutes(cfg))
 
     def loop_running(self) -> bool:
         from orchestrator.lock import InstanceLock
@@ -253,7 +256,15 @@ class Backend:
                                 "must_fix": list(v.get("must_fix") or []),
                                 "software_opinion": v.get("software_opinion", "")})
         recs = {v["recommend"] for v in reviews if v["recommend"] in ("A", "B")}
+        try:
+            auto = self.workflow().auto_approve_plan(r)
+        except Exception:
+            auto = None
+        from orchestrator.machine import combined_totals
+        from orchestrator.report import divergence
         return {"round": r["design"]["round"], "proposals": sides, "reviews": reviews, "consensus": r.get("consensus"),
+                "combined": combined_totals(r), "divergence": divergence(r),
+                "auto_approve": auto["reason"] if auto else "", "auto_due": bool(auto and auto["due"]),
                 "suggested": recs.pop() if len(recs) == 1 else None, "unrelated": unrelated_sides(r),
                 "previous": [{"round": p["round"], "comment": p.get("comment", "")} for p in r.get("previous_rounds") or []]}
 
@@ -276,6 +287,17 @@ class Backend:
         return ({s: STATUS_TEXT.get(s, s) + ("（卡住的步骤）" if s == origin else "") for s in steps},
                 origin if origin in steps else "develop")
 
+    def _queued_note(self, rid: str, what: str) -> str:
+        """After approve / return / resume: the item waits first in the queue when another one is running (user rule
+        2026-12-07: the running item is not interrupted). "" when it went on at once."""
+        from orchestrator.machine import QUEUED
+        r = self.store().load(rid)
+        if r["status"] != QUEUED or not r.get("resume_to"):
+            return ""
+        busy = self.workflow().active()
+        who = f"{busy['id']} {busy['title']}" if busy else "另一个任务"
+        return f"当前在处理 {who}，它走到等待点（待审核、卡住、待验收或完成）后接着{what}；"
+
     def decide(self, rid: str, action: str, comment: str = "", selected: str = "", to: str = "",
                reset_counters: bool = False) -> str:
         """A human decision from the detail page: approve / return / reject (待审核), resume / abandon (blocked).
@@ -286,19 +308,25 @@ class Backend:
         comment = (comment or "").strip()
         if action == "approve":
             wf.approve(rid, selected, comment)
-            return f"已通过，选定方案 {selected}；" + self._kick(self.home)
+            return f"已通过，选定方案 {selected}；" + self._queued_note(rid, "开发") + self._kick(self.home)
         if action == "return":
             wf.return_(rid, comment)
-            return "已退回，两个 agent 将按意见重新设计；" + self._kick(self.home)
+            return "已退回，两个 agent 将按意见重新设计；" + self._queued_note(rid, "重新设计") + self._kick(self.home)
         if action == "reject":
             wf.reject(rid, comment)
             return "已拒绝"
+        if action == "accept":                      # 验收通过 after the merge
+            wf.accept(rid, comment)
+            return "已验收通过，任务关闭"
+        if action == "reopen":                      # 验收退回: back into the queue, analysed again on top of the merge
+            wf.reopen(rid, comment)
+            return "已退回，任务重新排队，轮到时重新分析；" + self._kick(self.home)
         if action == "unrelated":                   # the analysis says no software change is needed, and the human agrees
             wf.close_unrelated(rid, comment)
             return "已结束：与软件无关"
         if action == "resume":
             wf.resume(rid, to, comment, reset_counters)
-            return f"已恢复到「{STATUS_TEXT.get(to, to)}」；" + self._kick(self.home)
+            return f"已恢复到「{STATUS_TEXT.get(to, to)}」；" + self._queued_note(rid, "处理") + self._kick(self.home)
         if action == "abandon":
             wf.abandon(rid, comment)
             return "已放弃（worktree 和分支已删除）"
@@ -314,7 +342,8 @@ class Backend:
                   "text": STATUS_TEXT.get(r["status"], r["status"]) + ("（未推送）" if r.get("push_pending") else ""),
                   "key": self.attention_key(r)}
                  for r in self.store().all()
-                 if r["status"] in ("pending_approval", "blocked") or (r["status"] == "done" and r.get("push_pending"))]
+                 if r["status"] in ("pending_approval", "blocked", "pending_acceptance")
+                 or (r["status"] == "done" and r.get("push_pending"))]
         return items if include_dismissed else [it for it in items if it["key"] not in dismissed]
 
     @staticmethod
@@ -530,11 +559,11 @@ class Backend:
     def _started_items(self, project: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """(items in progress, paused items) of a project. Queued items that never started are in neither: they
         will use the new settings anyway."""
-        from orchestrator.machine import PAUSED, QUEUED, TERMINAL
+        from orchestrator.machine import ACCEPTANCE, PAUSED, QUEUED, TERMINAL
         busy, paused = [], []
         for r in self.store().all():
-            if r["project"] != project or r["status"] in TERMINAL:
-                continue
+            if r["project"] != project or r["status"] in TERMINAL or r["status"] == ACCEPTANCE:
+                continue                          # merged already: changed settings do not concern it
             if r["status"] == PAUSED:
                 paused.append(r)
             elif r["status"] != QUEUED or r.get("resume_to"):
@@ -662,6 +691,27 @@ def doc_status_text(state: str, path: str) -> tuple[str, str]:
 
 
 
+AUTO_APPROVE_WATCH_S = 600
+
+
+def auto_approve_kick(backend: Backend) -> str:
+    """Start the background loop when the item holding the pipeline is a review that will be approved automatically
+    and no loop is waiting for it (the computer restarted, the loop ended): the loop does the approval at its time.
+    Returns kick's message, "" when nothing was needed."""
+    try:
+        if backend.workflow().next_auto_approve_s() is None or backend.loop_running():
+            return ""
+        return backend._kick(backend.home)
+    except Exception:                            # a watchdog must never take the server down
+        return ""
+
+
+def watch_auto_approve(backend: Backend, every_s: float = AUTO_APPROVE_WATCH_S) -> None:
+    while True:
+        auto_approve_kick(backend)
+        time.sleep(every_s)
+
+
 def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = False, wait_free: float = 0) -> None:
     """Run the workbench server. wait_free: seconds to wait for the port, when this server replaces one that is
     shutting down (重启服务)."""
@@ -683,6 +733,7 @@ def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = Fal
         threading.Thread(target=go, daemon=True).start()
     backend.shutdown_soon = shutdown_soon
     register_pages(backend)
+    app.on_startup(lambda: threading.Thread(target=watch_auto_approve, args=(backend,), daemon=True).start())
     if wait_free and not launcher.wait_port_free(port, wait_free):
         raise RuntimeError(f"端口 {port} 在 {wait_free:.0f} 秒内没有空出来：旧的研发工作台还在运行")
     backend.token = launcher.new_token(home, port)

@@ -89,7 +89,7 @@ def test_build_setup_runs_after_develop_only_when_there_is_no_command(tmp_path):
     while store.load(rid)["status"] != "pending_approval":
         wf.tick()
     wf.approve(rid, "A")
-    while store.load(rid)["status"] not in ("done", "blocked"):
+    while store.load(rid)["status"] not in ("pending_acceptance", "blocked"):
         wf.tick()
     steps = [s for _, s in ex.calls]
     assert steps.count("build_setup") == 1 and steps.index("develop") < steps.index("build_setup") < steps.index("build_check")
@@ -97,6 +97,6 @@ def test_build_setup_runs_after_develop_only_when_there_is_no_command(tmp_path):
     while store.load(rid2)["status"] != "pending_approval":
         wf.tick()
     wf.approve(rid2, "A")
-    while store.load(rid2)["status"] not in ("done", "blocked"):
+    while store.load(rid2)["status"] not in ("pending_acceptance", "blocked"):
         wf.tick()
     assert [s for _, s in ex.calls].count("build_setup") == 1                  # the next item reuses the command

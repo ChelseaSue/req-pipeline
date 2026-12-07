@@ -98,7 +98,7 @@ def test_pause_in_a_step_resumes_at_that_step_and_redoes_it(store):
     assert r["paused_from"] == "design_b" and r["design"].get("A")
     wf.continue_(rid)
     note = (wf.tick(), store.load(rid)["history"][-1]["note"])
-    assert st(store, rid) == "design_b" and "从暂停处（design_b）继续" in note[1]
+    assert st(store, rid) == "design_b" and "从 design_b 继续" in note[1]
     assert store.load(rid)["design"].get("A")                  # nothing was thrown away
 
 
@@ -332,7 +332,7 @@ def test_restart_request_during_a_step_and_not_after_a_finished_merge(store):
     run_until_idle(wf)
     wf.approve(rid, "A")
     run_until_idle(wf)
-    assert st(store, rid) == "done" and control.pending(runs, rid) is None
+    assert st(store, rid) == "pending_acceptance" and control.pending(runs, rid) is None
 
 
 def test_saving_project_info_restarts_items_in_progress_only_when_more_than_build_changed(repo, home):

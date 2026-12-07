@@ -53,12 +53,14 @@ def test_happy_path_new_to_done(store):
     assert ex.approved == [rid] and store.load(rid)["worktree"] == f"fake-wt/{rid}"
     run_until_idle(wf)
     r = store.load(rid)
-    assert r["status"] == "done"
+    assert r["status"] == "pending_acceptance"                # merged: a person accepts it
     assert [s for _, s in ex.calls] == DESIGN_PATH + BUILD_PATH
     assert ex.commits == [(rid, "doc_update"), (rid, "develop"), (rid, "unit_verify")]
     assert r["changed_modules"] == ["button"] and r["selected_proposal"] == "B"
-    assert [h["to"] for h in r["history"]] == ["new"] + DESIGN_PATH + ["pending_approval"] + BUILD_PATH + ["done"]
+    assert [h["to"] for h in r["history"]] == ["new"] + DESIGN_PATH + ["pending_approval"] + BUILD_PATH + ["pending_acceptance"]
     assert len(r["runs"]) == len(DESIGN_PATH + BUILD_PATH)
+    wf.accept(rid, "验收通过")
+    assert status(store, rid) == "done" and store.load(rid)["history"][-1]["note"] == "验收通过，关闭任务：验收通过"
 
 
 def test_consensus_false_when_recommendations_differ(store):
@@ -98,7 +100,7 @@ def test_failure_then_success_carries_feedback_and_clears_it(store):
     assert r["status"] == "develop" and r["feedback"]["detail"] == "error: 'x' undeclared"
     run_until_idle(wf)
     r = store.load(rid)
-    assert r["status"] == "done" and r["feedback"] is None and r["counters"]["build_fail"] == 1
+    assert r["status"] == "pending_acceptance" and r["feedback"] is None and r["counters"]["build_fail"] == 1
 
 
 def test_unit_verify_failure_records_defect_and_deviation(store):
@@ -117,7 +119,7 @@ def test_merge_conflict_goes_back_without_counting(store):
     rid = _to_build(store, wf)
     run_until_idle(wf)
     r = store.load(rid)
-    assert r["status"] == "done"
+    assert r["status"] == "pending_acceptance"
     assert r["counters"] == {"build_fail": 0, "unit_verify_fail": 0}
     assert [s for _, s in ex.calls].count("merging") == 2
 
@@ -215,27 +217,28 @@ def test_resume_from_blocked(store):
     r = store.load(rid)
     assert r["status"] == "develop" and r["counters"]["build_fail"] == 0 and r["block_reason"] == ""
     run_until_idle(wf)
-    assert status(store, rid) == "done"
+    assert status(store, rid) == "pending_acceptance"
 
 
 # ------------------------------------------------------------------ queue and storage
 
-def test_one_requirement_at_a_time(store):
+def test_waiting_for_a_person_lets_the_queue_go_on(store):
+    """User rule 2026-12-07: only automatic steps hold the slot; a review lets the next item run its design."""
     wf, ex = make(store)
     r1, r2 = new_req(store, "需求一"), new_req(store, "需求二")
     run_until_idle(wf)
-    assert status(store, r1) == "pending_approval" and status(store, r2) == "new"   # waiting for human holds the slot
+    assert status(store, r1) == "pending_approval" and status(store, r2) == "pending_approval"
     wf.approve(r1, "A")
     run_until_idle(wf)
-    assert status(store, r1) == "done" and status(store, r2) == "pending_approval"
+    assert status(store, r1) == "pending_acceptance" and status(store, r2) == "pending_approval"
     assert {rid for rid, _ in ex.calls} == {r1, r2}
 
 
-def test_blocked_requirement_holds_the_pipeline(store):
+def test_blocked_requirement_lets_the_queue_go_on(store):
     wf, _ = make(store, {"design_a": ["timeout"]})
     r1, r2 = new_req(store), new_req(store)
     run_until_idle(wf)
-    assert status(store, r1) == "blocked" and status(store, r2) == "new"
+    assert status(store, r1) == "blocked" and status(store, r2) == "pending_approval"
 
 
 def test_ids_history_and_events(store, tmp_path):
@@ -244,7 +247,7 @@ def test_ids_history_and_events(store, tmp_path):
     wf, _ = make(store)
     run_until_idle(wf)
     events = [json.loads(l) for l in (tmp_path / "runs" / "events.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert events[0]["to"] == "new" and events[-1] == {**events[-1], "id": "REQ-001", "to": "pending_approval"}
+    assert events[0]["to"] == "new" and events[-1] == {**events[-1], "id": "REQ-002", "to": "pending_approval"}
     assert not list((tmp_path / "requirements").glob("*.tmp"))       # atomic writes leave no temp files
 
 

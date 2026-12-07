@@ -194,6 +194,9 @@
         "B"
       ]
     },
+    "recommend_reason": {
+      "type": "string"
+    },
     "comments": {
       "type": "string"
     },
@@ -210,6 +213,7 @@
   "required": [
     "scores",
     "recommend",
+    "recommend_reason",
     "comments",
     "must_fix",
     "software_opinion"

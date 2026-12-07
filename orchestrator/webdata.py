@@ -28,6 +28,7 @@ STAGES = (
     ("编译", ("build_setup", "build_check")),
     ("单元验证", ("unit_verify",)),
     ("合并", ("merging",)),
+    ("验收", ("pending_acceptance",)),
 )
 STAGE_OF = {s: i for i, (_, states) in enumerate(STAGES) for s in states}
 
@@ -53,7 +54,7 @@ def tone(req: dict[str, Any]) -> str:
     s = req["status"]
     if s == "done":
         return "amber" if req.get("push_pending") else "green"
-    return {"pending_approval": "amber", "paused": "purple", "blocked": "red",
+    return {"pending_approval": "amber", "pending_acceptance": "amber", "paused": "purple", "blocked": "red",
             "new": "grey", "rejected": "grey", "cancelled": "grey", "unrelated": "grey"}.get(s, "blue")
 
 
@@ -61,6 +62,8 @@ def where(req: dict[str, Any]) -> str:
     """The workflow state an item is at: its status, or for paused / blocked the state it stopped in,
     for rejected the review, for cancelled the last state it was in before."""
     s = req["status"]
+    if s == "new" and req.get("resume_to"):              # approved / resumed while another item ran: where it goes on
+        return req["resume_to"]
     if s == "paused":
         return req.get("paused_from") or "new"
     if s == "blocked":
@@ -82,6 +85,8 @@ def status_text(req: dict[str, Any]) -> str:
         at = where(req)
         if at and at != "new":
             text += " · " + label(at)
+    elif s == "new" and req.get("resume_to"):
+        text += " · 等待继续：" + label(req["resume_to"])
     return text
 
 

@@ -219,7 +219,7 @@ def test_happy_path_merges_and_cleans_up(tmp_path, repo, cfg):
     assert wt.exists()
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done", req["block_reason"]
+    assert req["status"] == "pending_acceptance", req["block_reason"]
     assert req["changed_modules"] == ["button"]
     assert [c["step"] for c in req["artifacts"]["commits"] if c["sha"]] == ["develop"]   # fake doc/unit steps change nothing
     assert re.fullmatch(rf"req-\d{{8}}-{rid.lower()}", req["feature_branch"])      # the fake design gives no slug
@@ -237,7 +237,7 @@ def test_build_failure_goes_back_to_develop_with_log_then_recovers(tmp_path, rep
     store, wf, rid = setup(tmp_path, cfg, [edit_button("SYNTAX_ERROR\n"), edit_button("int button(void) { return 2; }\n")])
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done"
+    assert req["status"] == "pending_acceptance"
     assert req["counters"]["build_fail"] == 1
     fail_run = next(r for r in req["runs"] if r["step"] == "build_check" and r["outcome"] == "fail")
     log = Path(fail_run["logs"][0])
@@ -275,7 +275,7 @@ def test_rebase_conflict_goes_back_to_develop(tmp_path, repo, cfg):
     assert req["counters"] == {"build_fail": 0, "unit_verify_fail": 0}
     drive(wf)
     req = store.load(rid)
-    assert req["status"] == "done", req["block_reason"]
+    assert req["status"] == "pending_acceptance", req["block_reason"]
     assert "return 23" in sh(repo, "show", f"{TARGET}:src/button/button.c")
 
 
@@ -289,7 +289,7 @@ def test_rebuild_after_rebase_failure_goes_back_to_develop(tmp_path, repo, cfg):
     req = store.load(rid)
     assert req["status"] == "develop" and req["feedback"]["data"].get("rebuild_failed") is True
     drive(wf)
-    assert store.load(rid)["status"] == "done"
+    assert store.load(rid)["status"] == "pending_acceptance"
 
 
 def test_agent_steps_missing_blocks_with_hint(tmp_path, cfg):
@@ -329,7 +329,7 @@ def test_rewind_undoes_commits_of_that_step_and_later(tmp_path, repo, cfg):
     assert [c for c in req["artifacts"]["commits"] if c["step"] == "develop"] == []
     assert "develop" not in req["outputs"]
     drive(wf)                                                                # re-run with the second edit
-    assert store.load(rid)["status"] == "done"
+    assert store.load(rid)["status"] == "pending_acceptance"
     assert "return 5" in sh(repo, "show", f"{TARGET}:src/button/button.c")
 
 

@@ -7,6 +7,7 @@ machine can be tested with a fake one (orchestrator/fake.py) before the real exe
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -28,7 +29,7 @@ AUTO_STEPS = set(AGENT_STEPS) | SCRIPT_STEPS
 ON_OK = {
     "design_a": "design_b", "design_b": "review_a", "review_a": "review_b", "review_b": "pending_approval",
     "doc_update": "develop", "develop": "build_check", "build_setup": "build_check", "build_check": "unit_verify",
-    "unit_verify": "merging", "merging": "done",
+    "unit_verify": "merging", "merging": "pending_acceptance",
 }
 BUILD_SETUP_TRIES = 1          # automatic 编译适配 attempts per build-environment problem, then a person decides
 HOW_TO_FIX_BUILD = ("请人工确认编译方式：在研发工作台「项目信息 → 编译与模块」填写参考编译脚本 / 程序的路径和编译说明"
@@ -40,6 +41,8 @@ UNRELATED = "unrelated"        # ended at review: analysis and reviewer agree th
 TERMINAL = {"done", "rejected", "cancelled", UNRELATED}
 QUEUED = "new"
 PAUSED = "paused"              # held by a human (to change its information); does not hold the pipeline
+ACCEPTANCE = "pending_acceptance"   # merged; a person accepts (-> done) or reopens it. Does not hold the pipeline
+NOT_HOLDING = {QUEUED, PAUSED, ACCEPTANCE, "pending_approval", "blocked"}   # waiting: only AUTO_STEPS hold (Workflow.active)
 RESUMABLE = AUTO_STEPS | {"pending_approval"}
 
 
@@ -56,6 +59,100 @@ def blocked_step(req: dict[str, Any]) -> str:
         return req["blocked_from"]
     return next((h["from"] for h in reversed(req.get("history") or [])
                  if h.get("to") == "blocked" and h.get("from") not in (None, "blocked")), "") or ""
+
+
+def _now() -> datetime:
+    return datetime.now().astimezone()       # aware, like the history times (store.now_iso); tests patch it
+
+
+DEFAULT_AUTO_APPROVE_MINUTES = 60
+
+
+def auto_approve_minutes(cfg: dict[str, Any]) -> int:
+    """projects.yaml `auto_approve_minutes` (missing: 60; 0 or less: off; unreadable: the default)."""
+    try:
+        return max(0, int(cfg.get("auto_approve_minutes", DEFAULT_AUTO_APPROVE_MINUTES)))
+    except (TypeError, ValueError):
+        return DEFAULT_AUTO_APPROVE_MINUTES
+
+
+AUTO_APPROVE_PREFIX = "超过"   # notes of an automatic approval start with "超过 N 分钟未审核，自动通过" (notify.py relies on it)
+
+
+def review_totals(review: dict[str, Any] | None) -> dict[str, int] | None:
+    """{"A": n, "B": n} of one review: its `totals` (steps._review sums the five dimensions), else the sum of its
+    `scores` (a number per side in old or fake reviews). None when it cannot be told."""
+    if not review:
+        return None
+    t = review.get("totals")
+    if isinstance(t, dict) and all(isinstance(t.get(s), (int, float)) for s in ("A", "B")):
+        return {s: t[s] for s in ("A", "B")}
+    out = {}
+    for s in ("A", "B"):
+        v = (review.get("scores") or {}).get(s)
+        if isinstance(v, dict):
+            out[s] = sum(x for x in v.values() if isinstance(x, (int, float)))
+        elif isinstance(v, (int, float)):
+            out[s] = v
+        else:
+            return None
+    return out
+
+
+def combined_totals(req: dict[str, Any]) -> dict[str, int] | None:
+    """Both reviews' totals added up per proposal (max 100 each); None until both reviews are in."""
+    ts = [review_totals((req.get("reviews") or {}).get(k)) for k in ("by_agent1", "by_agent2")]
+    if not all(ts):
+        return None
+    return {s: ts[0][s] + ts[1][s] for s in ("A", "B")}
+
+
+def auto_pick(req: dict[str, Any]) -> tuple[str | None, str]:
+    """The proposal an automatic approval takes (user rule 2026-12-07, revised): the higher combined total of both
+    reviews, not one reviewer's recommendation (BUG-001: agent1 recommended A, A 34+28=62 against B 32+36=68).
+    Equal totals: the proposal both reviewers recommend; equal and split: none (a person decides).
+    Returns (side or None, how it was chosen as text; "" when the reviews are not complete)."""
+    tot = combined_totals(req)
+    if not tot:
+        return None, ""
+    if tot["A"] != tot["B"]:
+        side = "A" if tot["A"] > tot["B"] else "B"
+        return side, f"两份评审合计分更高的方案 {side}（A {tot['A']} / B {tot['B']} 分）"
+    recs = {((req.get("reviews") or {}).get(k) or {}).get("recommend") for k in ("by_agent1", "by_agent2")}
+    if len(recs) == 1 and recs <= {"A", "B"}:
+        side = recs.pop()
+        return side, f"双方都推荐的方案 {side}（合计分相同，各 {tot['A']} 分）"
+    return None, f"两份方案合计分相同（各 {tot['A']} 分）且双方推荐不一致"
+
+
+def auto_approve_info(req: dict[str, Any], minutes: int) -> dict[str, Any] | None:
+    """When a pending_approval item is approved automatically (user rule 2026-12-07): `minutes` after it last
+    entered pending_approval, with the proposal auto_pick chooses (higher combined review total).
+
+    Returns None when it never is (switched off with 0, not pending, reviews incomplete), otherwise
+    {"side": "A"|"B"|None, "due": datetime | None, "why": str, "reason": str}: due is None when it keeps waiting for a
+    person: the chosen proposal judged the task unrelated to this project's software (ending a task is a person's
+    decision), or equal totals with split recommendations."""
+    if not minutes or minutes <= 0 or req.get("status") != "pending_approval":
+        return None
+    side, why = auto_pick(req)
+    if not why:
+        return None
+    if side is None:
+        return {"side": None, "due": None, "why": why, "reason": f"{why}，不会自动通过，需要人工决定"}
+    if (((req.get("design") or {}).get(side) or {}).get("software_related")) is False:
+        return {"side": side, "due": None, "why": why, "reason": f"{why}判断与软件无关，不会自动通过，需要人工决定"}
+    entered = next((h.get("time") for h in reversed(req.get("history") or []) if h.get("to") == "pending_approval"), "")
+    try:
+        due = datetime.fromisoformat(entered) + timedelta(minutes=minutes)
+    except (TypeError, ValueError):
+        return None
+    if due.tzinfo is None:
+        due = due.astimezone()
+    if due <= _now():
+        return {"side": side, "due": due, "why": why,
+                "reason": f"已超过 {minutes} 分钟未审核，后台处理程序将自动选定{why}并继续"}
+    return {"side": side, "due": due, "why": why, "reason": f"{due:%m-%d %H:%M} 前未审核，将自动选定{why}并继续"}
 
 
 # ------------------------------------------------------------------ executor interface
@@ -95,44 +192,98 @@ class ActionError(Exception):
 
 class Workflow:
     def __init__(self, store: Store, executor: Executor, max_failures: int = 3, runs_dir: Path | None = None,
-                 project_fp: Callable[[dict[str, Any]], str] | None = None):
+                 project_fp: Callable[[dict[str, Any]], str] | None = None, auto_approve_minutes: int = 0):
         self.store = store
         self.ex = executor
         self.max_failures = max_failures
+        self.auto_approve_minutes = int(auto_approve_minutes or 0)   # 0: a pending review waits for a person
         self.runs = Path(runs_dir) if runs_dir else store.events_path.parent     # control requests live here
         self.project_fp = project_fp or (lambda req: "")    # fingerprint of the item's project settings
 
     # ---------------------------------------------------------- queue / loop
     def active(self) -> dict[str, Any] | None:
-        """The requirement currently holding the pipeline (V1.0 handles one at a time).
+        """The requirement currently holding the pipeline (V1.0 runs one at a time).
 
-        Anything not queued, not paused and not finished holds it, including pending_approval and blocked.
+        Only an item in an automatic step holds it (user rule 2026-12-07): waiting for a person (pending_approval,
+        blocked, pending_acceptance, paused) lets the queue go on, so that waiting time is not lost.
         """
-        busy = [r for r in self.store.all() if r["status"] not in TERMINAL and r["status"] not in (QUEUED, PAUSED)]
+        busy = [r for r in self.store.all() if r["status"] in AUTO_STEPS]
         return busy[0] if busy else None
+
+    @staticmethod
+    def _queue_rank(req: dict[str, Any]) -> int:
+        """Queue order (user rules 2026-12-07): items that come back into the queue (approved / resumed / returned
+        while another one ran, continued after a pause, reopened at acceptance, restarted) before items that never
+        started; within each group by original creation time (store.all order, the sort is stable)."""
+        started = req.get("resume_to") or any(h.get("to") in AUTO_STEPS for h in req.get("history") or [])
+        return 0 if started else 1
 
     def tick(self) -> str | None:
         """Advance the pipeline by at most one step. Returns what happened, or None if idle."""
+        for r in self.store.all():           # reviews not decided in time: any of them, they hold nothing
+            if r["status"] == "pending_approval":
+                info = self.auto_approve_plan(r)
+                if info and info["due"] and _now() >= info["due"]:
+                    self.auto_approve(r["id"])
+                    return f"{r['id']}: pending_approval -> {self.store.load(r['id'])['status']}（超时自动通过）"
         req = self.active()
         if req is None:
-            queued = [r for r in self.store.all() if r["status"] == QUEUED]
+            queued = sorted((r for r in self.store.all() if r["status"] == QUEUED), key=self._queue_rank)
             if not queued:
                 return None
             req = queued[0]
-            to = req.pop("resume_to", None) or "design_a"           # set by continue_ (from where it was paused)
-            if to == "design_a":
+            to = req.pop("resume_to", None) or "design_a"           # set by continue_ / _go (where it goes on from)
+            if to == "design_a" and not req.get("previous_rounds"):
                 label = "问题，开始根因分析和设计" if req.get("kind") == "bug" else "需求，开始设计"
                 note = f"轮到该{label}"
             else:
-                note = f"轮到该{'问题' if req.get('kind') == 'bug' else '需求'}，从暂停处（{to}）继续"
+                note = f"轮到该{'问题' if req.get('kind') == 'bug' else '需求'}，从 {to} 继续"
             req["project_fp"] = self.project_fp(req)       # the settings this run works with (see step)
             self.store.transition(req, to, "orchestrator", note)
             return f"{req['id']}: new -> {to}"
-        if req["status"] in AUTO_STEPS:
-            before = req["status"]
-            self.step(req["id"])
-            return f"{req['id']}: {before} -> {self.store.load(req['id'])['status']}"
-        return None                      # waiting for a human (pending_approval / blocked)
+        before = req["status"]
+        self.step(req["id"])
+        return f"{req['id']}: {before} -> {self.store.load(req['id'])['status']}"
+
+    def _go(self, req: dict[str, Any], to: str, actor: str, note: str) -> None:
+        """Back from waiting for a person into `to`. Into an automatic step while another item holds the pipeline:
+        back in the queue instead (resume_to; ahead of never-started items, see _queue_rank), it goes on once that item reaches a waiting point (user rule
+        2026-12-07: the running item is not interrupted)."""
+        busy = self.active() if to in AUTO_STEPS else None
+        if busy and busy["id"] != req["id"]:
+            req["resume_to"] = to
+            self.store.transition(req, QUEUED, actor,
+                                  f"{note}；当前在处理 {busy['id']}，它走到等待点后接着从 {to} 继续".lstrip("；"))
+        else:
+            self.store.transition(req, to, actor, note)
+
+    # ---------------------------------------------------------- automatic approval
+    def auto_approve_plan(self, req: dict[str, Any]) -> dict[str, Any] | None:
+        return auto_approve_info(req, self.auto_approve_minutes)
+
+    def next_auto_approve_s(self) -> float | None:
+        """Seconds until the earliest pending review is approved automatically (0 when overdue), None when no
+        review will be: run --once keeps waiting instead of stopping (nothing else would wake it up in time)."""
+        dues = [i["due"] for r in self.store.all() if r["status"] == "pending_approval"
+                for i in [self.auto_approve_plan(r)] if i and i["due"]]
+        return max(0.0, (min(dues) - _now()).total_seconds()) if dues else None
+
+    def auto_approve(self, rid: str) -> None:
+        """No review decision within auto_approve_minutes: go on with the proposal auto_pick chooses. Rechecked on
+        the fresh item (a person may have decided meanwhile). A failure to create the branch blocks the item with
+        the reason, instead of retrying every pass."""
+        req = self._load_in(rid, "pending_approval")
+        info = self.auto_approve_plan(req)
+        if not info or not info["due"] or _now() < info["due"]:
+            raise ActionError(f"{rid} 还不能自动通过")
+        side = info["side"]
+        note = f"{AUTO_APPROVE_PREFIX} {self.auto_approve_minutes} 分钟未审核，自动通过：选定{info['why']}"
+        try:
+            self._approve(req, side, "", "orchestrator", note)
+        except ActionError:
+            raise
+        except Exception as e:
+            self._block(self.store.load(rid), f"{note}，但创建开发分支失败：{type(e).__name__}: {e}")
 
     def step(self, rid: str) -> Outcome:
         """Run the requirement's current auto step once and apply the result (also used for debugging)."""
@@ -287,12 +438,15 @@ class Workflow:
 
     def approve(self, rid: str, selected: str, comment: str = "") -> None:
         req = self._load_in(rid, "pending_approval")
+        self._approve(req, selected, comment, "human", f"审核通过，选定方案 {selected}。{comment}".strip())
+
+    def _approve(self, req: dict[str, Any], selected: str, comment: str, actor: str, note: str) -> None:
         if selected not in ("A", "B"):
             raise ActionError("选定方案只能是 A 或 B")
         req["selected_proposal"] = selected
         req["review_comment"] = comment
         self.ex.on_approved(req)          # creates worktree; if it raises, the requirement stays pending
-        self.store.transition(req, "doc_update", "human", f"审核通过，选定方案 {selected}。{comment}".strip())
+        self._go(req, "doc_update", actor, note)
 
     def return_(self, rid: str, comment: str) -> None:
         req = self._load_in(rid, "pending_approval")
@@ -304,7 +458,7 @@ class Workflow:
         })
         req["design"] = {"round": req["design"]["round"] + 1}
         req["reviews"], req["consensus"], req["review_comment"] = {}, None, comment
-        self.store.transition(req, "design_a", "human", f"退回修改：{comment}")
+        self._go(req, "design_a", "human", f"退回修改：{comment}")
 
     def reject(self, rid: str, comment: str = "") -> None:
         req = self._load_in(rid, "pending_approval")
@@ -323,13 +477,51 @@ class Workflow:
         self.store.transition(req, UNRELATED, "human",
                               f"确认与软件无关，结束（方案 {' / '.join(sides)} 的判断）" + (f"：{comment}" if comment else ""))
 
+    # ---------------------------------------------------------- acceptance (after the merge)
+    def accept(self, rid: str, comment: str = "") -> None:
+        """验收通过: a person checked the merged work; the item is closed. A 未推送 mark stays (re-push later)."""
+        req = self._load_in(rid, ACCEPTANCE)
+        req["acceptance_comment"] = comment
+        self.store.transition(req, "done", "human", "验收通过，关闭任务" + (f"：{comment}" if comment else ""))
+
+    def reopen(self, rid: str, comment: str) -> None:
+        """验收退回: the merged work has a problem. The change stays on the development branch (user rule
+        2026-12-07: no revert); the item goes back into the queue and its next round analyses the problem on top of
+        the merged code (steps._design: design_reopen.md). Not while the push is pending: the next round merges into
+        the development branch again, the earlier temporary branch and unpushed commits must be pushed first."""
+        req = self._load_in(rid, ACCEPTANCE)
+        if not comment.strip():
+            raise ActionError("退回必须填写验收意见：补充描述发现的问题")
+        if req.get("push_pending"):
+            raise ActionError(f"{rid} 还没有推送成功：请先「重新推送」，再退回")
+        merged = {"target_branch": req.get("target_branch"), "feature_branch": req.get("feature_branch"),
+                  "merge_commit": (req.get("artifacts") or {}).get("merge_commit", ""),
+                  "changed_files": (req.get("artifacts") or {}).get("changed_files") or [],
+                  "changed_modules": req.get("changed_modules") or [], "at": now_iso()}
+        req.setdefault("deliveries", []).append({"round": req["design"]["round"], **merged, "reopened": comment})
+        req["previous_rounds"].append({
+            "round": req["design"]["round"], "design": req["design"], "reviews": req["reviews"],
+            "consensus": req["consensus"], "selected_proposal": req["selected_proposal"],
+            "review_comment": req["review_comment"], "comment": comment, "after_merge": merged})
+        req["design"] = {"round": req["design"]["round"] + 1}
+        req["reviews"], req["consensus"], req["selected_proposal"], req["review_comment"] = {}, None, None, comment
+        req["target_branch"] = req["feature_branch"] = req["worktree"] = None
+        req["changed_modules"], req["artifacts"], req["outputs"] = [], {}, {}
+        req["design_deviation"] = req["defect_report"] = req["block_reason"] = ""
+        req["feedback"] = None
+        req["counters"] = {k: 0 for k in req["counters"]}
+        for k in ("resume_to", "project_fp", "push_problem"):
+            req.pop(k, None)
+        self.store.transition(req, QUEUED, "human", f"验收退回，重新分析：{comment}")
+
     def repush(self, rid: str, note: str = "") -> str:
-        """重新推送 a done item whose push failed (lesson 38: no connection only leaves it 未推送, not blocked)."""
-        req = self._load_in(rid, "done")
+        """重新推送 an item whose push failed (lesson 38: no connection only leaves it 未推送, not blocked); while it
+        waits for acceptance or after it was closed."""
+        req = self._load_in(rid, "done", ACCEPTANCE)
         if not req.get("push_pending"):
             raise ActionError(f"{rid} 已经推送过了，不需要重新推送")
         ok, msg = self.ex.repush(req)
-        self.store.transition(req, "done", "human", "重新推送：" + msg + (f"。{note}" if note else ""))
+        self.store.transition(req, req["status"], "human", "重新推送：" + msg + (f"。{note}" if note else ""))
         if not ok:
             raise ActionError(msg)
         return msg
@@ -362,20 +554,23 @@ class Workflow:
         redoes that step from its start (or starts over when the information changed meanwhile)."""
         req = req or self.store.load(rid)
         status = req["status"]
-        if status in TERMINAL or status == PAUSED:
-            raise ActionError(f"{rid} 当前状态是 {status}，不能暂停")
+        if status in TERMINAL or status in (PAUSED, ACCEPTANCE):
+            raise ActionError(f"{rid} 当前状态是 {status}，不能暂停" + ("：已合入，只能验收通过或退回" if status == ACCEPTANCE else ""))
         if req.get("worktree") and status in AUTO_STEPS:
             self.ex.discard_uncommitted(req)
-        req["paused_from"] = status
+        # a queued item that goes on from somewhere (approved / resumed while another ran) keeps that place
+        req["paused_from"] = (req.pop("resume_to", None) or status) if status == QUEUED else status
         req["paused_project_fp"] = self.project_fp(req)
         req["info_changed"] = False
-        self.store.transition(req, PAUSED, actor, f"暂停（停在 {status}）。{note}".strip())
+        self.store.transition(req, PAUSED, actor, f"暂停（停在 {req['paused_from']}）。{note}".strip())
 
     def cancel(self, rid: str, note: str = "", actor: str = "human", req: dict[str, Any] | None = None) -> None:
         """End an item for good: clean up its worktree, branch and snapshots. It cannot be continued."""
         req = req or self.store.load(rid)
         if req["status"] in TERMINAL:
             raise ActionError(f"{rid} 已经结束（{req['status']}），不能取消")
+        if req["status"] == ACCEPTANCE:
+            raise ActionError(f"{rid} 已合入开发分支，不能取消：请验收通过，或退回重新分析")
         warnings = self._cleanup(req)
         req["block_reason"] = ""
         self.store.transition(req, "cancelled", actor,
@@ -406,7 +601,7 @@ class Workflow:
         with changed (repository, branch, documents ...; not 编译与模块). Paused items are left alone: continue_
         sees the change itself."""
         req = req or self.store.load(rid)
-        if req["status"] in TERMINAL or req["status"] == PAUSED:
+        if req["status"] in TERMINAL or req["status"] in (PAUSED, ACCEPTANCE):
             raise ActionError(f"{rid} 当前状态是 {req['status']}，不需要重新开始")
         frm = req["status"]
         warnings = self._reset(req, note or "工程设置已修改")
@@ -424,6 +619,8 @@ class Workflow:
         """Change a paused or queued item's information (title, description, criteria, attributes, ID) and add
         attachments. On a paused item this makes the next continue start over."""
         req = self._load_in(rid, PAUSED, QUEUED)
+        if req["status"] == QUEUED and req.get("resume_to"):
+            raise ActionError(f"{rid} 已经开始（排队等着从 {req['resume_to']} 继续）：先暂停，再修改信息")
         if changes.get("project") and changes["project"] != req["project"]:
             self._cleanup(req)               # worktree / snapshots belong to the old project: remove them first
             req["project"] = changes["project"]
@@ -476,7 +673,7 @@ class Workflow:
         if reset_counters:
             req["counters"] = {k: 0 for k in req["counters"]}
         req["block_reason"] = ""
-        self.store.transition(req, to, "human", f"调试：回退到 {to} 重跑。{note}".strip())
+        self._go(req, to, "human", f"调试：回退到 {to} 重跑。{note}".strip())
 
     def resume(self, rid: str, to: str = "", note: str = "", reset_counters: bool = False) -> None:
         """Resume a blocked item; without `to`, from the state it stopped in (blocked_from)."""
@@ -490,7 +687,7 @@ class Workflow:
         req.pop("blocked_from", None)
         req.pop("build_setup_tries", None)              # a person has looked at it: automatic tries start again
         self._note(req, note, f"恢复到 {to}")
-        self.store.transition(req, to, "human", f"人工处理后恢复。{note}".strip())
+        self._go(req, to, "human", f"人工处理后恢复。{note}".strip())
 
     @staticmethod
     def _note(req: dict[str, Any], note: str, when: str) -> None:

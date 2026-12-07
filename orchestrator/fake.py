@@ -13,8 +13,8 @@ from orchestrator.machine import Outcome
 DEFAULT_DATA: dict[str, dict[str, Any]] = {
     "design_a": {"file": "private/proposals/A.md", "modules": ["button"], "summary": "方案 A（假）"},
     "design_b": {"file": "private/proposals/B.md", "modules": ["button"], "summary": "方案 B（假）"},
-    "review_a": {"scores": {"A": 7, "B": 8}, "recommend": "B", "comments": "（假评审）"},
-    "review_b": {"scores": {"A": 6, "B": 8}, "recommend": "B", "comments": "（假评审）"},
+    "review_a": {"scores": {"A": 7, "B": 8}, "recommend": "B", "recommend_reason": "（假推荐理由）", "comments": "（假评审）"},
+    "review_b": {"scores": {"A": 6, "B": 8}, "recommend": "B", "recommend_reason": "（假推荐理由）", "comments": "（假评审）"},
     "doc_update": {"updated_docs": ["docs/SRS.md", "docs/SAD.md"], "summary": "（假）"},
     "develop": {"changed_files": ["src/button/button.c"], "summary": "（假）"},
     "build_setup": {"summary": "（假）编译适配", "command": "fake-build"},

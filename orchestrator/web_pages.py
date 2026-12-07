@@ -32,7 +32,7 @@ PRIMARY_FIELDS = {"requirement": ("type", "nfr_category", "function_module", "as
 OPEN_TEXTAREAS = {"requirement": ("description", "verification_criteria"),
                   "bug": ("description", "expected", "steps", "verification_criteria")}
 CURRENT_STATUS = {"": "全部状态", "running": "执行中", "new": "排队中", "pending_approval": "待审核",
-                  "paused": "已暂停", "blocked": "阻塞"}
+                  "paused": "已暂停", "blocked": "阻塞", "pending_acceptance": "待验收"}
 HISTORY_STATUS = {"": "全部状态", "done": "已完成", "push_pending": "未推送", "rejected": "已拒绝",
                   "cancelled": "已取消", "unrelated": "与软件无关"}
 PAGE_SIZE = 20
@@ -399,7 +399,7 @@ def register_pages(backend: Any) -> None:
                 if st["kind"] and r["raw_kind"] != st["kind"]:
                     continue
                 s = st["status"]
-                if s == "running" and (r["status"] in ("new", "pending_approval", "paused", "blocked")):
+                if s == "running" and (r["status"] in ("new", "pending_approval", "paused", "blocked", "pending_acceptance")):
                     continue
                 if s == "push_pending" and not r["push_pending"]:
                     continue
@@ -449,7 +449,7 @@ def register_pages(backend: Any) -> None:
                     items = backend.attention()
                     if not items:
                         return
-                    counts = {"待审核": 0, "阻塞": 0, "未推送": 0}
+                    counts = {"待审核": 0, "阻塞": 0, "待验收": 0, "未推送": 0}
                     for it in items:
                         counts["未推送" if it["status"] == "done" else wd.label(it["status"])] += 1
                     first = items[0]                        # oldest first: 处理 opens it, the banner then moves on
@@ -705,7 +705,7 @@ def register_pages(backend: Any) -> None:
         frame(rid, "/")
         dialogs = ui.element("div")          # outside the refreshing body: an open dialog survives the refresh
         drafts: dict[str, Any] = {"comment": "", "selected": None, "sel_init": False, "to": None, "reset": None,
-                                  "resume_note": ""}
+                                  "resume_note": "", "accept_comment": ""}
 
         def act(action: str, note: str = "") -> None:
             from orchestrator.machine import ActionError
@@ -859,13 +859,13 @@ def register_pages(backend: Any) -> None:
                     buttons = []
                     if s == "paused":
                         buttons += [btn("修改信息", lambda: open_edit()), btn("继续", lambda: ask_continue(r), "primary")]
-                    elif s not in wd.HISTORY:
-                        if s == "new":
+                    elif s not in wd.HISTORY and s != "pending_acceptance":     # merged: accept or reopen only
+                        if s == "new" and not r.get("resume_to"):     # started already: pause first
                             buttons.append(btn("修改信息", lambda: open_edit()))
                         buttons.append(btn("暂停", lambda: act("pause")))
-                    if s not in wd.HISTORY:
+                    if s not in wd.HISTORY and s != "pending_acceptance":
                         buttons.append(btn("取消任务", ask_cancel, "danger"))
-                    if s == "done" and r.get("push_pending"):
+                    if s in ("done", "pending_acceptance") and r.get("push_pending"):
                         buttons.append(btn("重新推送", lambda: ask_repush(r), "primary"))
                     if ctl:
                         for x in buttons:
@@ -881,6 +881,8 @@ def register_pages(backend: Any) -> None:
                 return f"第 {r['design']['round']} 轮"
             if s in ("paused", "blocked"):
                 return f"停在{wd.label(d['where'])}" if d["where"] != "new" else "停在排队中"
+            if s == "new" and r.get("resume_to"):          # approved / resumed while another item ran
+                return f"等当前任务走到等待点后，接着从「{wd.label(r['resume_to'])}」继续"
             if s == "develop":
                 frm = (r.get("feedback") or {}).get("from")
                 return {"build_check": "编译失败后返工", "unit_verify": "单元验证失败后返工",
@@ -1018,6 +1020,31 @@ def register_pages(backend: Any) -> None:
                                 with ui.expansion(f"展开其余 {len(items) - 3} 条").props("dense"):
                                     for i, m in enumerate(items[3:], 4):
                                         ui.label(f"{i}. {m}").classes("wb-pre")
+            div = data["divergence"]
+            if div:
+                with card("gap-3"):
+                    with ui.row().classes("w-full items-center no-wrap gap-4"):
+                        ui.label("评审分歧 · 双方推荐理由对比").classes("wb-h2 grow")
+                        if div["combined"]:
+                            c = div["combined"]
+                            ui.label(f"两份评审合计 A {c['A']} / B {c['B']}（满分 100）").classes("font-bold")
+                    with ui.row().classes("w-full gap-8 no-wrap wb-cols"):
+                        for s in div["sides"]:
+                            with ui.column().classes("gap-1").style("flex:1;min-width:0"):
+                                t = s["totals"]
+                                ui.label(f"{names.get(s['who'], s['who'])} 推荐方案 {s['recommend']}"
+                                         f" · A {t.get('A')}/50 B {t.get('B')}/50").classes("font-bold text-base")
+                                ui.markdown(s["reason"] or "（没有写推荐理由）").classes("w-full")
+                    if div["dims"]:
+                        who = [s["who"] for s in div["sides"]]
+                        head = "".join(f"<th>{esc(names.get(w, w))}：A / B</th>" for w in who)
+                        rows = "".join(
+                            f"<tr><td>{esc(x['label'])}</td>"
+                            + "".join(f"<td>{esc(x[w]['A'])} / {esc(x[w]['B'])}</td>" for w in who)
+                            + f"<td>{chip_html('看法相反', 'amber') if x['split'] else ''}</td></tr>"
+                            for x in div["dims"])
+                        ui.html(f'<table class="wb-table"><tr><th>评分维度</th>{head}<th></th></tr>{rows}</table>',
+                                sanitize=False).classes("w-full")
             if not drafts["sel_init"]:
                 drafts["selected"], drafts["sel_init"] = data["suggested"], True
             with card():
@@ -1027,6 +1054,9 @@ def register_pages(backend: Any) -> None:
                             "w-full").bind_value(drafts, "comment")
                     with ui.column().classes("gap-3").style("min-width:420px"):
                         hint = ("双方一致推荐 " + data["suggested"]) if data["consensus"] else "双方推荐不一致，请选择"
+                        if data["combined"] and not data["consensus"]:
+                            c = data["combined"]
+                            hint += f"（合计 A {c['A']} / B {c['B']}）"
                         ui.label(f"选定方案 · {hint}").classes("wb-label")
 
                         @ui.refreshable
@@ -1042,6 +1072,9 @@ def register_pages(backend: Any) -> None:
                             btn("通过并开始开发", ask_approve, "primary").classes("grow")
                         if data["unrelated"]:
                             btn("确认与软件无关，结束任务", lambda: ask_unrelated(data["unrelated"]))
+                        if data["auto_approve"]:
+                            ui.label("⏱ " + data["auto_approve"]).classes(
+                                "text-amber-800 font-bold" if data["auto_due"] else "wb-muted")
 
         def ask_approve() -> None:
             s = drafts["selected"]
@@ -1123,13 +1156,67 @@ def register_pages(backend: Any) -> None:
                     banner("已合并到本地开发分支", "推送到远程失败。任务已结束，本地临时分支仍保留。", "amber")
                     with card():
                         ui.label("推送失败详情").classes("wb-h2 text-2xl")
-                        done = next((h for h in reversed(r["history"]) if h["to"] == "done"), {})
-                        ui.label(f"{wd.short_time(done.get('time', ''))} 合并与推送").classes("text-base")
+                        merged = next((h for h in reversed(r["history"]) if h.get("from") == "merging"), {})
+                        ui.label(f"{wd.short_time(merged.get('time', ''))} 合并与推送").classes("text-base")
                         ui.label(r.get("push_problem") or "（未记录原因）").classes("wb-pre wb-muted")
                         ui.label("检查网络 / VPN 和 ssh 密钥（命令行 git ls-remote origin 能通即可）；远程开发分支和本地冲突时，"
                                  "先在开发分支上手动合并远程，再点「重新推送」。").classes("wb-small")
                 with ui.column().style("flex:1;min-width:0"):
                     timeline_card(d)
+
+        def acceptance_panel(d: dict[str, Any]) -> None:
+            """待验收: what was merged, and 验收通过 / 退回重新分析 (the comment describes the problem)."""
+            r = d["req"]
+            out = r.get("outputs") or {}
+            merge = (r.get("artifacts") or {}).get("merge_commit", "")
+            files = (r.get("artifacts") or {}).get("changed_files") or []
+            with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
+                with ui.column().classes("gap-6").style("flex:1.4;min-width:0"):
+                    with card("gap-2"):
+                        ui.label("待验收：已合入开发分支").classes("wb-h2 text-2xl")
+                        ui.label(f"已合入 {r.get('target_branch') or ''}（合并提交 {merge[:8]}）"
+                                 + ("，已推送到远程" if not r.get("push_pending") else "，推送到远程失败（未推送）")
+                                 ).classes("text-base")
+                        if r.get("push_pending"):
+                            banner("还没有推送到远程", (r.get("push_problem") or "（未记录原因）")
+                                   + "\n可以先验收；要退回重新分析，需先点右上角「重新推送」。", "amber")
+                        ui.label("改动的模块：" + ("、".join(r.get("changed_modules") or []) or "无")).classes("wb-muted")
+                        if files:
+                            with ui.expansion(f"改动的文件（{len(files)}）").props("dense").classes("w-full"):
+                                ui.label("\n".join(files)).classes("wb-mono")
+                        for key, name in (("doc_update", "文档更新"), ("develop", "编码"), ("unit_verify", "单元验证")):
+                            if (out.get(key) or {}).get("summary"):
+                                ui.label(f"{name}：{out[key]['summary']}").classes("wb-pre")
+                    with card():
+                        with labeled("验收意见（退回必填：补充描述发现的问题）"):
+                            ui.textarea(placeholder="例如：长按 2 秒后 LED 熄灭了，但松开后又亮起").props(
+                                "outlined autogrow").classes("w-full").bind_value(drafts, "accept_comment")
+                        with ui.row().classes("w-full justify-end gap-3"):
+                            btn("退回重新分析", lambda: ask_reopen(r))
+                            btn("验收通过，关闭任务", lambda: ask_accept(r), "primary")
+                with ui.column().style("flex:1;min-width:0"):
+                    timeline_card(d)
+
+        def ask_accept(r: dict[str, Any]) -> None:
+            lines = [f"关闭 {rid}：确认合入的改动符合要求，任务结束。"]
+            if r.get("push_pending"):
+                lines.append("推送还没成功，关闭后仍可在详情页「重新推送」。")
+            if drafts["accept_comment"].strip():
+                lines.append("验收意见：" + drafts["accept_comment"].strip())
+            confirm_dialog("确认验收通过", lines, "验收通过", lambda: do_decide("accept", drafts["accept_comment"]))
+
+        def ask_reopen(r: dict[str, Any]) -> None:
+            if r.get("push_pending"):
+                ui.notify("还没有推送成功：请先点「重新推送」，再退回", type="warning")
+                return
+            if not drafts["accept_comment"].strip():
+                ui.notify("退回必须在验收意见里补充描述发现的问题", type="warning")
+                return
+            confirm_dialog("确认退回重新分析", [
+                f"退回 {rid}：已合入的改动保留在开发分支上，任务重新排队；轮到时两个 agent 在现有代码基础上分析问题、"
+                "重新设计和评审，之后再次人工审核。",
+                "补充的问题描述：" + drafts["accept_comment"].strip()], "确认退回",
+                lambda: do_decide("reopen", drafts["accept_comment"]), tone="danger")
 
         def result_panel(d: dict[str, Any]) -> None:
             r = d["req"]
@@ -1243,6 +1330,8 @@ def register_pages(backend: Any) -> None:
                 blocked_panel(d)
             elif s == "paused":
                 paused_panel(d)
+            elif s == "pending_acceptance":
+                acceptance_panel(d)
             elif s == "done" and r.get("push_pending"):
                 push_panel(d)
             elif s in wd.HISTORY:
