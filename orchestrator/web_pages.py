@@ -449,15 +449,15 @@ def register_pages(backend: Any) -> None:
                     items = backend.attention()
                     if not items:
                         return
-                    groups = {"pending_approval": ("待审核", []), "blocked": ("阻塞", []), "push": ("未推送", [])}
+                    counts = {"待审核": 0, "阻塞": 0, "未推送": 0}
                     for it in items:
-                        key = "push" if it["status"] == "done" else it["status"]
-                        groups[key][1].append(it)
-                    with banner(f"{len(items)} 项需要人工处理",
-                                "选择分类查看待办，未推送任务可从待办进入「重新推送」。", "amber"):
-                        for key, (text, members) in groups.items():
-                            if members:
-                                btn(f"{text} {len(members)} 项", lambda _=None, k=key, m=members: open_group(k, m))
+                        counts["未推送" if it["status"] == "done" else wd.label(it["status"])] += 1
+                    first = items[0]                        # oldest first: 处理 opens it, the banner then moves on
+                    what = "、".join(f"{k} {n} 项" for k, n in counts.items() if n)
+                    hint = (f"{what}；先处理 {first['id']} {first['title']}" if len(items) > 1
+                            else f"{first['id']} {first['title']}（{what.split(' ')[0]}）")
+                    with banner(f"{len(items)} 项需要人工处理", hint, "amber"):
+                        btn("处理", lambda: ui.navigate.to(f"/req/{first['id']}"), "primary")
                         btn("忽略", dismiss_todo).tooltip("这次不再提醒；任务之后又需要处理时会重新提醒")
 
                 def dismiss_todo() -> None:              # defined before todo() first draws the banner (lesson 41)
@@ -465,17 +465,6 @@ def register_pages(backend: Any) -> None:
                     ui.notify(f"已忽略 {n} 项提醒，任务仍在列表里；之后又需要处理时会重新提醒", type="info")
                     todo.refresh()
                 todo()
-
-                def open_group(key: str, members: list[dict[str, str]]) -> None:
-                    if len(members) == 1:
-                        ui.navigate.to(f"/req/{members[0]['id']}")
-                        return
-                    if key == "push":
-                        st.update(tab="history", status="push_pending", page=1)
-                        ui.navigate.to("/?" + urlencode({"tab": "history", "status": "push_pending"}))
-                        return
-                    st.update(status=key, page=1)
-                    status_sel.value = key
 
                 @ui.refreshable
                 def table() -> None:
