@@ -232,6 +232,7 @@ class Backend:
     # ---------------------------------------------------------- human decisions (审核 / blocked 处理)
     def review_data(self, rid: str) -> dict[str, Any]:
         """What the 审核 panel shows for a pending_approval item: both proposals, both reviews, earlier rounds."""
+        from orchestrator.machine import unrelated_sides
         from orchestrator.steps import doc_impact_text
         r = self.store().load(rid)
         sides = {}
@@ -240,17 +241,20 @@ class Backend:
             sides[side] = {"summary": d.get("summary", ""), "modules": d.get("modules") or [],
                            "chars": d.get("chars"), "file": d.get("file", ""),
                            "doc_impact": doc_impact_text(d["doc_impact"]) if d.get("doc_impact") else "",
-                           "impact": d.get("doc_impact") or {}}
+                           "impact": d.get("doc_impact") or {},
+                           "software_related": d.get("software_related") is not False,
+                           "software_reason": d.get("software_reason", "")}
         reviews = []
         for key, who in (("by_agent1", "agent1"), ("by_agent2", "agent2")):
             v = r["reviews"].get(key)
             if v:
                 t = v.get("totals", {})
                 reviews.append({"who": who, "recommend": v.get("recommend"), "A": t.get("A"), "B": t.get("B"),
-                                "must_fix": list(v.get("must_fix") or [])})
+                                "must_fix": list(v.get("must_fix") or []),
+                                "software_opinion": v.get("software_opinion", "")})
         recs = {v["recommend"] for v in reviews if v["recommend"] in ("A", "B")}
         return {"round": r["design"]["round"], "proposals": sides, "reviews": reviews, "consensus": r.get("consensus"),
-                "suggested": recs.pop() if len(recs) == 1 else None,
+                "suggested": recs.pop() if len(recs) == 1 else None, "unrelated": unrelated_sides(r),
                 "previous": [{"round": p["round"], "comment": p.get("comment", "")} for p in r.get("previous_rounds") or []]}
 
     def proposal_text(self, rid: str, side: str) -> str:
@@ -289,6 +293,9 @@ class Backend:
         if action == "reject":
             wf.reject(rid, comment)
             return "已拒绝"
+        if action == "unrelated":                   # the analysis says no software change is needed, and the human agrees
+            wf.close_unrelated(rid, comment)
+            return "已结束：与软件无关"
         if action == "resume":
             wf.resume(rid, to, comment, reset_counters)
             return f"已恢复到「{STATUS_TEXT.get(to, to)}」；" + self._kick(self.home)
@@ -299,12 +306,31 @@ class Backend:
             return wf.repush(rid, comment)
         raise ActionError(f"未知操作 {action}")
 
-    def attention(self) -> list[dict[str, str]]:
-        """Items waiting for a person (待审核 / 需要人工处理), oldest first, for the list page banner."""
-        return [{"id": r["id"], "title": r["title"], "status": r["status"],
-                 "text": STATUS_TEXT.get(r["status"], r["status"]) + ("（未推送）" if r.get("push_pending") else "")}
-                for r in self.store().all()
-                if r["status"] in ("pending_approval", "blocked") or (r["status"] == "done" and r.get("push_pending"))]
+    def attention(self, include_dismissed: bool = False) -> list[dict[str, str]]:
+        """Items waiting for a person (待审核 / 需要人工处理 / 未推送), oldest first, for the list page banner. Reminders
+        a person dismissed (忽略) are left out until the item needs attention again (see attention_key)."""
+        dismissed = set(self.ui_state().get("attention_dismissed") or [])
+        items = [{"id": r["id"], "title": r["title"], "status": r["status"],
+                  "text": STATUS_TEXT.get(r["status"], r["status"]) + ("（未推送）" if r.get("push_pending") else ""),
+                  "key": self.attention_key(r)}
+                 for r in self.store().all()
+                 if r["status"] in ("pending_approval", "blocked") or (r["status"] == "done" and r.get("push_pending"))]
+        return items if include_dismissed else [it for it in items if it["key"] not in dismissed]
+
+    @staticmethod
+    def attention_key(r: dict[str, Any]) -> str:
+        """One reminder: the item, its state and when it got there. A new review round, blocking again or another
+        failed push changes the time, so a dismissed item comes back when it needs attention again."""
+        last = (r.get("history") or [{}])[-1].get("time", "")
+        return f"{r['id']}|{r['status']}|{int(bool(r.get('push_pending')))}|{last}"
+
+    def dismiss_attention(self) -> int:
+        """忽略: stop showing the reminders shown now. Returns how many; keys of reminders that are gone are dropped."""
+        current = {it["key"] for it in self.attention(include_dismissed=True)}
+        shown = [it["key"] for it in self.attention()]
+        kept = [k for k in self.ui_state().get("attention_dismissed") or [] if k in current]
+        self.set_ui_state(attention_dismissed=sorted(set(kept) | set(shown)))
+        return len(shown)
 
     # ---------------------------------------------------------- which project the pages pre-select
     def remember_view(self, view: dict[str, Any]) -> None:

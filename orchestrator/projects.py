@@ -314,6 +314,13 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
     """Everything the project page shows for one repository. "fatal" when it has no commit yet."""
     repo = Path(repo)
     info: dict[str, Any] = {"repo": repo.as_posix(), "name": safe_name(repo.name), "branches": [], "fatal": "", "problems": []}
+    # A registered repository may have been moved or deleted since: say so instead of failing the whole page.
+    if not repo.is_dir():
+        info["fatal"] = f"工程目录 {repo} 不存在（被移动或删除了？）。请重新选择工程目录后保存。"
+        return info
+    if gitops.git(repo, "rev-parse", "--git-dir", check=False).returncode != 0:
+        info["fatal"] = f"工程目录 {repo} 不是 git 仓库。请重新选择工程目录，或先在这里建好 git 仓库（至少提交一次）后再保存。"
+        return info
     branches = [b for b in gitops.out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines() if b]
     if not branches:
         info["fatal"] = f"git 仓库 {repo} 里还没有任何提交（没有分支）。请先至少提交一次，再重新选择。"

@@ -322,6 +322,10 @@ def _main() -> None:
     s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
     s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).reject(a.id, a.comment)))
 
+    s = sub.add_parser("unrelated", help="审核确认与软件无关，结束任务（至少一份方案这样判断时可用）")
+    s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).close_unrelated(a.id, a.comment)))
+
     s = sub.add_parser("abandon", help="放弃 blocked 的需求（删除 worktree 和分支，转为 rejected）")
     s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
     s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).abandon(a.id, a.comment)))

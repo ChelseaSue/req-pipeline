@@ -34,7 +34,7 @@ OPEN_TEXTAREAS = {"requirement": ("description", "verification_criteria"),
 CURRENT_STATUS = {"": "全部状态", "running": "执行中", "new": "排队中", "pending_approval": "待审核",
                   "paused": "已暂停", "blocked": "阻塞"}
 HISTORY_STATUS = {"": "全部状态", "done": "已完成", "push_pending": "未推送", "rejected": "已拒绝",
-                  "cancelled": "已取消"}
+                  "cancelled": "已取消", "unrelated": "与软件无关"}
 PAGE_SIZE = 20
 
 
@@ -458,6 +458,12 @@ def register_pages(backend: Any) -> None:
                         for key, (text, members) in groups.items():
                             if members:
                                 btn(f"{text} {len(members)} 项", lambda _=None, k=key, m=members: open_group(k, m))
+                        btn("忽略", dismiss_todo).tooltip("这次不再提醒；任务之后又需要处理时会重新提醒")
+
+                def dismiss_todo() -> None:              # defined before todo() first draws the banner (lesson 41)
+                    n = backend.dismiss_attention()
+                    ui.notify(f"已忽略 {n} 项提醒，任务仍在列表里；之后又需要处理时会重新提醒", type="info")
+                    todo.refresh()
                 todo()
 
                 def open_group(key: str, members: list[dict[str, str]]) -> None:
@@ -993,6 +999,10 @@ def register_pages(backend: Any) -> None:
                                 chip(" / ".join(names.get(v["who"], v["who"]) for v in backers) + " 推荐", "blue")
                         ui.label(p["summary"]).classes("wb-pre text-base")
                         ui.label("涉及模块 " + ("、".join(p["modules"]) or "无")).classes("wb-muted")
+                        if not p["software_related"]:
+                            with ui.row().classes("items-center gap-3 no-wrap"):
+                                chip("判断：与软件无关", "amber")
+                                ui.label(p["software_reason"]).classes("wb-muted")
                         imp = p.get("impact") or {}
                         if imp:
                             ui.label("文档影响 " + impact_text(imp)).classes("font-bold")
@@ -1008,6 +1018,8 @@ def register_pages(backend: Any) -> None:
                         with ui.column().classes("gap-1").style("flex:1;min-width:0"):
                             ui.label(f"{names.get(v['who'], v['who'])} 推荐 {v['recommend']} · A {v['A']}/50 B {v['B']}/50"
                                      ).classes("font-bold text-base")
+                            if v["software_opinion"]:
+                                ui.label("对「与软件无关」的意见：" + v["software_opinion"]).classes("wb-pre")
                             items = v["must_fix"]
                             if not items:
                                 ui.label("没有必须处理的事项").classes("wb-muted")
@@ -1039,6 +1051,8 @@ def register_pages(backend: Any) -> None:
                             btn("退回", ask_return)
                             btn("拒绝", ask_reject, "danger")
                             btn("通过并开始开发", ask_approve, "primary").classes("grow")
+                        if data["unrelated"]:
+                            btn("确认与软件无关，结束任务", lambda: ask_unrelated(data["unrelated"]))
 
         def ask_approve() -> None:
             s = drafts["selected"]
@@ -1058,6 +1072,13 @@ def register_pages(backend: Any) -> None:
             confirm_dialog("确认退回", [f"退回 {rid}：两份方案作废，两个 agent 按你的意见重新设计和评审（约 10 分钟）。",
                                         "审核意见：" + drafts["comment"].strip()], "确认退回",
                            lambda: do_decide("return", drafts["comment"]))
+
+        def ask_unrelated(sides: list[str]) -> None:
+            lines = [f"结束 {rid}：方案 {' / '.join(sides)} 判断这项任务与本工程软件无关，你同意后任务结束，不建分支、不改代码。",
+                     "需要硬件、结构或其他方面处理的，请按方案里的建议另行安排。"]
+            if drafts["comment"].strip():
+                lines.append("审核意见：" + drafts["comment"].strip())
+            confirm_dialog("确认与软件无关", lines, "确认结束", lambda: do_decide("unrelated", drafts["comment"]))
 
         def ask_reject() -> None:
             confirm_dialog("确认拒绝", [f"拒绝 {rid}：不做这项任务，流程结束，不能再继续。"], "确认拒绝",
@@ -1133,6 +1154,9 @@ def register_pages(backend: Any) -> None:
                                  + ("，已推送到远程" if not r.get("push_pending") else "")).classes("text-base")
                     elif s == "rejected":
                         ui.label(r.get("review_comment") or "已拒绝").classes("wb-pre")
+                    elif s == "unrelated":
+                        ui.label("审核确认与本工程软件无关，任务结束，没有改动代码。"
+                                 + (f"\n审核意见：{r['review_comment']}" if r.get("review_comment") else "")).classes("wb-pre")
                     elif s == "cancelled":
                         ui.label("已取消，worktree 和临时分支已清理。").classes("wb-pre")
                     with ui.expansion("需求内容" if kind_of(r) != "bug" else "问题内容").classes("w-full").props("dense"):
@@ -1698,7 +1722,8 @@ def register_pages(backend: Any) -> None:
                     ui.select({"": "需求与问题", "requirement": "需求", "bug": "问题"}).props(
                         "outlined dense").classes("w-full").bind_value(st, "kind")
                 with labeled("结束状态", "w-44"):
-                    ui.select({"": "全部结束状态", "done": "已完成", "rejected": "已拒绝", "cancelled": "已取消"}).props(
+                    ui.select({"": "全部结束状态", "done": "已完成", "rejected": "已拒绝", "cancelled": "已取消",
+                               "unrelated": "与软件无关"}).props(
                         "outlined dense").classes("w-full").bind_value(st, "end_status")
                 ui.space()
                 btn("重置", lambda: ui.navigate.to("/stats"))

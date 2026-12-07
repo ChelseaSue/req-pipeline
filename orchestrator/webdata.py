@@ -18,7 +18,7 @@ from orchestrator.store import skips
 # Labels on the pages: "阻塞" for blocked (the CLI says 需要人工处理), and the review steps by what they review.
 WEB_STATUS = {**STATUS_TEXT, "blocked": "阻塞", "doc_update": "文档更新",
               "review_a": "评审方案 B", "review_b": "评审方案 A"}
-HISTORY = ("done", "rejected", "cancelled")            # 历史任务; everything else is a 当前任务
+HISTORY = ("done", "rejected", "cancelled", "unrelated")   # 历史任务; everything else is a 当前任务
 
 # The stage bar: six stages, each a group of workflow states.
 STAGES = (
@@ -54,7 +54,7 @@ def tone(req: dict[str, Any]) -> str:
     if s == "done":
         return "amber" if req.get("push_pending") else "green"
     return {"pending_approval": "amber", "paused": "purple", "blocked": "red",
-            "new": "grey", "rejected": "grey", "cancelled": "grey"}.get(s, "blue")
+            "new": "grey", "rejected": "grey", "cancelled": "grey", "unrelated": "grey"}.get(s, "blue")
 
 
 def where(req: dict[str, Any]) -> str:
@@ -65,7 +65,7 @@ def where(req: dict[str, Any]) -> str:
         return req.get("paused_from") or "new"
     if s == "blocked":
         return blocked_step(req) or "new"
-    if s == "rejected":
+    if s in ("rejected", "unrelated"):
         return "pending_approval"
     if s == "cancelled":
         frm = next((h["from"] for h in reversed(req.get("history") or [])
@@ -105,7 +105,7 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for i, (name, _) in enumerate(STAGES):
         state = "done" if i < cur else ("current" if i == cur else "todo")
-        if s == "rejected" and i > cur:
+        if s in ("rejected", "unrelated") and i > cur:
             state = "skipped"
         notes = []
         if state in ("done", "current"):                    # nothing to say about a stage not reached yet

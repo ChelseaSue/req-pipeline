@@ -36,10 +36,16 @@ HOW_TO_FIX_BUILD = ("请人工确认编译方式：在研发工作台「项目�
 COUNTED = {"build_check": "build_fail", "unit_verify": "unit_verify_fail"}   # fail -> develop, counted
 COMMIT_AFTER = {"doc_update", "develop", "unit_verify"}                      # orchestrator commits their changes
 
-TERMINAL = {"done", "rejected", "cancelled"}
+UNRELATED = "unrelated"        # ended at review: analysis and reviewer agree the task needs no change to this software
+TERMINAL = {"done", "rejected", "cancelled", UNRELATED}
 QUEUED = "new"
 PAUSED = "paused"              # held by a human (to change its information); does not hold the pipeline
 RESUMABLE = AUTO_STEPS | {"pending_approval"}
+
+
+def unrelated_sides(req: dict[str, Any]) -> list[str]:
+    """The proposals of the current round that judged the task unrelated to this project's software."""
+    return [s for s in ("A", "B") if ((req.get("design") or {}).get(s) or {}).get("software_related") is False]
 
 
 def blocked_step(req: dict[str, Any]) -> str:
@@ -304,6 +310,18 @@ class Workflow:
         req = self._load_in(rid, "pending_approval")
         req["review_comment"] = comment
         self.store.transition(req, "rejected", "human", f"拒绝：{comment}".strip("：: "))
+
+    def close_unrelated(self, rid: str, comment: str = "") -> None:
+        """End an item at review because it needs no change to this project's software: offered only when at least one
+        proposal judged so (the human confirms it). Nothing was branched yet; the design snapshots are removed."""
+        req = self._load_in(rid, "pending_approval")
+        sides = unrelated_sides(req)
+        if not sides:
+            raise ActionError("两份方案都判断需要改动本工程软件；不做这项任务请用「拒绝」")
+        req["review_comment"] = comment
+        self.ex.cleanup_snapshots(req)
+        self.store.transition(req, UNRELATED, "human",
+                              f"确认与软件无关，结束（方案 {' / '.join(sides)} 的判断）" + (f"：{comment}" if comment else ""))
 
     def repush(self, rid: str, note: str = "") -> str:
         """重新推送 a done item whose push failed (lesson 38: no connection only leaves it 未推送, not blocked)."""

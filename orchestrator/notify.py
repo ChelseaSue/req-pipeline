@@ -19,7 +19,8 @@ from typing import Any, Callable
 from orchestrator.store import now_iso
 
 DEFAULT_EVENTS = ("pending_approval", "blocked", "done")
-TITLE = {"pending_approval": "待审核", "blocked": "需要人工处理", "done": "已完成", "rejected": "已拒绝"}
+TITLE = {"pending_approval": "待审核", "blocked": "需要人工处理", "done": "已完成", "rejected": "已拒绝",
+         "unrelated": "与软件无关，已结束"}
 
 
 def message(req: dict[str, Any], to: str, note: str) -> str:
@@ -33,12 +34,17 @@ def message(req: dict[str, Any], to: str, note: str) -> str:
             if d.get("doc_impact") and req.get("kind") == "bug":
                 from orchestrator.steps import doc_impact_text
                 lines.append(f"  文档影响：{doc_impact_text(d['doc_impact'])[:120]}")
+            if d.get("software_related") is False:
+                lines.append(f"  判断与软件无关：{(d.get('software_reason') or '')[:120]}")
         for key, who in (("by_agent1", "agent1"), ("by_agent2", "agent2")):
             r = req["reviews"].get(key)
             if r:
                 t = r.get("totals", {})
                 lines.append(f"{who} 推荐 {r.get('recommend')}（A {t.get('A')} / B {t.get('B')}）")
         lines.append(f"回复方式：在 Claude Code 里说「{req['id']} 选 A」「{req['id']} 退回，意见……」或「{req['id']} 拒绝」")
+        from orchestrator.machine import unrelated_sides
+        if unrelated_sides(req):
+            lines.append(f"同意与软件无关时说「{req['id']} 与软件无关，结束」")
     elif to == "blocked":
         lines.append(f"原因：{(req.get('block_reason') or note)[:300]}")
         lines.append(f"处理：在 Claude Code 里问「{req['id']} 为什么卡住」，再决定恢复或放弃")

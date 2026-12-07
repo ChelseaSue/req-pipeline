@@ -41,6 +41,12 @@
         "reason"
       ],
       "additionalProperties": false
+    },
+    "software_related": {
+      "type": "boolean"
+    },
+    "software_reason": {
+      "type": "string"
     }
   },
   "required": [
@@ -49,7 +55,9 @@
     "files",
     "doc_impact",
     "proposal_md",
-    "branch_slug"
+    "branch_slug",
+    "software_related",
+    "software_reason"
   ],
   "additionalProperties": false
 }

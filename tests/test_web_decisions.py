@@ -44,7 +44,8 @@ def test_review_data_shows_both_proposals_reviews_and_suggestion(backend, tmp_pa
     r["design"]["A"]["file"] = str(tmp_path / "A.md")
     backend.store().save(r)
     assert backend.proposal_text(rid, "A").startswith("# 方案 A")
-    assert backend.attention() == [{"id": rid, "title": "t", "status": "pending_approval", "text": "待审核"}]
+    assert [{k: v for k, v in it.items() if k != "key"} for it in backend.attention()] == \
+        [{"id": rid, "title": "t", "status": "pending_approval", "text": "待审核"}]
 
 
 def test_approve_selects_proposal_keeps_comment_and_kicks(backend):
@@ -94,3 +95,29 @@ def test_blocked_item_resumes_from_the_step_it_stopped_in_or_is_abandoned(backen
     backend.store().transition(r, "blocked", "orchestrator", "x")
     assert backend.decide(rid, "abandon", comment="方向不对").startswith("已放弃")
     assert backend.store().load(rid)["status"] == "rejected" and backend.ex.abandoned == [rid]
+
+
+def test_dismissed_reminders_stay_hidden_until_the_item_needs_attention_again(backend):
+    """忽略 on the list page: the reminders shown now disappear; the task stays in the list. When the item needs
+    attention again (blocked again, a new review round ...) it is reminded again."""
+    import time
+    s = backend.store()
+    a = s.create(title="a", description="d", acceptance_criteria=["c"], project="p")
+    b = s.create(title="b", description="d", acceptance_criteria=["c"], project="p")
+    s.transition(s.load(a["id"]), "pending_approval", "orchestrator", "")
+    s.transition(s.load(b["id"]), "blocked", "orchestrator", "x")
+    assert [it["id"] for it in backend.attention()] == [a["id"], b["id"]]
+    assert backend.dismiss_attention() == 2 and backend.attention() == []
+    assert len(backend.attention(include_dismissed=True)) == 2               # still waiting, only not reminded
+    time.sleep(1.1)                                                          # history times have 1 s resolution
+    s.transition(s.load(b["id"]), "develop", "human", "resume")
+    s.transition(s.load(b["id"]), "blocked", "orchestrator", "again")
+    assert [it["id"] for it in backend.attention()] == [b["id"]]             # blocked again: reminded again
+    c = s.create(title="c", description="d", acceptance_criteria=["c"], project="p")
+    s.transition(s.load(c["id"]), "pending_approval", "orchestrator", "")
+    assert [it["id"] for it in backend.attention()] == [b["id"], c["id"]]    # a new item is reminded
+    assert backend.dismiss_attention() == 2 and backend.attention() == []
+    s.transition(s.load(a["id"]), "rejected", "human", "")
+    backend.dismiss_attention()
+    keys = backend.ui_state()["attention_dismissed"]
+    assert not any(k.startswith(a["id"] + "|") for k in keys)                # finished items are dropped

@@ -16,14 +16,14 @@
         <mxCell id="ver" value="&lt;b style=&quot;font-size:16px&quot;&gt;V1.0（串行设计）&lt;/b&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
           <mxGeometry x="1280" y="10" width="300" height="30" as="geometry" />
         </mxCell>
-        <mxCell id="fe" value="研发工作台（前端）&lt;br&gt;录入 · 审核 · 暂停 / 继续 / 取消 · 进度" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="510.0" y="52.0" width="220" height="56" as="geometry" />
+        <mxCell id="fe" value="研发工作台（网页）/ Claude Code（req skill、命令行）&lt;br&gt;新建任务 · 审核 · 暂停 / 继续 / 取消 · 进度 · 统计" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="455.0" y="52.0" width="330" height="56" as="geometry" />
         </mxCell>
-        <mxCell id="orch" value="&lt;b&gt;编排程序 orchestrator&lt;/b&gt;&lt;br&gt;不常驻：有事件时在后台跑一次&lt;br&gt;按状态调用 agent · 校验结果 · 写状态" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#9673a6;strokeWidth=2;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="490.0" y="180.0" width="260" height="70" as="geometry" />
+        <mxCell id="orch" value="&lt;b&gt;编排程序 orchestrator&lt;/b&gt;&lt;br&gt;不常驻：有事件时在后台跑一次&lt;br&gt;按状态调用 agent · 校验结果 · 写状态&lt;br&gt;&lt;span style=&quot;font-weight:normal;font-size:11px&quot;&gt;待审核 / 阻塞 / 完成时发通知（可选）；代码更新后在两步之间换用新代码&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#9673a6;strokeWidth=2;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="470.0" y="180.0" width="300" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="doc" value="需求文档 + 运行日志&lt;br&gt;&lt;span style=&quot;font-weight:normal;font-size:11px&quot;&gt;requirements/*.json · runs/*.jsonl&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=12;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=13;fontStyle=1;" vertex="1" parent="1">
-          <mxGeometry x="505.0" y="286.0" width="230" height="64" as="geometry" />
+        <mxCell id="doc" value="需求文档 + 运行日志 + 附件&lt;br&gt;&lt;span style=&quot;font-weight:normal;font-size:11px&quot;&gt;requirements/*.json · runs/ · attachments/&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=12;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="495.0" y="290.0" width="250" height="64" as="geometry" />
         </mxCell>
         <mxCell id="cc" value="Claude Code&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;claude -p --output-format stream-json&lt;/span&gt;" style="rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#333333;fontSize=13;" vertex="1" parent="1">
           <mxGeometry x="85.0" y="185.0" width="230" height="60" as="geometry" />
@@ -31,7 +31,7 @@
         <mxCell id="cx" value="Codex&lt;br&gt;&lt;span style=&quot;font-size:11px&quot;&gt;codex exec --json --output-schema&lt;/span&gt;" style="rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#333333;fontSize=13;" vertex="1" parent="1">
           <mxGeometry x="925.0" y="185.0" width="230" height="60" as="geometry" />
         </mxCell>
-        <mxCell id="e_fe_orch" value="录入 / 审核决定 ↓　　↑ 页面每 5 秒读取状态和 agent 动态" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;startFill=1;endArrow=block;endFill=1;strokeColor=#9673a6;fontColor=#6a4c7a;dashed=1;dashPattern=1 3;strokeWidth=1.5;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="fe" target="orch">
+        <mxCell id="e_fe_orch" value="新建任务 / 审核决定 ↓　　↑ 页面每 5 秒读取状态和 agent 动态" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;startFill=1;endArrow=block;endFill=1;strokeColor=#9673a6;fontColor=#6a4c7a;dashed=1;dashPattern=1 3;strokeWidth=1.5;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="fe" target="orch">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="e_orch_doc" value="唯一读写方" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;startFill=1;endArrow=block;endFill=1;strokeColor=#9673a6;fontColor=#6a4c7a;dashed=1;dashPattern=1 3;strokeWidth=1.5;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="orch" target="doc">
@@ -48,17 +48,17 @@
         <mxCell id="hr" value="人工审核" style="rhombus;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="535.0" y="785.0" width="170" height="90" as="geometry" />
         </mxCell>
-        <mxCell id="pa" value="设计方案 A&lt;br&gt;（问题：根因分析 + 修复方案）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="190.0" y="350.0" width="180" height="60" as="geometry" />
+        <mxCell id="pa" value="设计方案 A&lt;br&gt;（问题：根因分析 + 修复方案）&lt;br&gt;先判断是否需要改本工程软件" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="175.0" y="350.0" width="210" height="76" as="geometry" />
         </mxCell>
-        <mxCell id="pb" value="设计方案 B（不读取方案 A）&lt;br&gt;（问题：根因分析 + 修复方案）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="930.0" y="350.0" width="180" height="60" as="geometry" />
+        <mxCell id="pb" value="设计方案 B（不读取方案 A）&lt;br&gt;（问题：根因分析 + 修复方案）&lt;br&gt;先判断是否需要改本工程软件" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="915.0" y="350.0" width="210" height="76" as="geometry" />
         </mxCell>
-        <mxCell id="ra" value="评审方案 B&lt;br&gt;对 A、B 打分并推荐" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="180.0" y="480.0" width="200" height="60" as="geometry" />
+        <mxCell id="ra" value="评审方案 B&lt;br&gt;对 A、B 打分并推荐&lt;br&gt;核对是否与软件有关的判断" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="180.0" y="480.0" width="200" height="70" as="geometry" />
         </mxCell>
-        <mxCell id="rb" value="评审方案 A，对 A、B 打分并推荐&lt;br&gt;（不看 agent1 的打分）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="900.0" y="600.0" width="240" height="60" as="geometry" />
+        <mxCell id="rb" value="评审方案 A，对 A、B 打分并推荐&lt;br&gt;（不看 agent1 的打分）&lt;br&gt;核对是否与软件有关的判断" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="900.0" y="600.0" width="240" height="76" as="geometry" />
         </mxCell>
         <mxCell id="e_doc_pa" value="轮到该需求 / 问题：new → design_a" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#333333;fontSize=12;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="doc" target="pa">
           <mxGeometry relative="1" as="geometry" x="-0.2">
@@ -84,7 +84,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e_rb_hr" value="评审完成：切为 pending_approval&lt;br&gt;（两方案 + 双方打分、推荐、是否一致）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#333333;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="rb" target="hr">
+        <mxCell id="e_rb_hr" value="评审完成：切为 pending_approval&lt;br&gt;（两方案 + 双方打分、推荐、是否一致、是否与软件有关）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#333333;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="rb" target="hr">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
               <mxPoint x="1020" y="735" />
@@ -110,8 +110,19 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="du" value="srs-generator 更新 SRS&lt;br&gt;sad-generator 更新 SAD&lt;br&gt;（问题修复：只改受影响的文档）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="170.0" y="950.0" width="220" height="60" as="geometry" />
+        <mxCell id="unr" value="与软件无关 unrelated&lt;br&gt;方案判断无关，人工同意后结束" style="rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="706" y="985" width="110" height="66" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hr_unr" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#666666;fontColor=#666666;dashed=1;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;align=right;exitX=0.75;exitY=0.75;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="hr" target="unr">
+          <mxGeometry relative="1" as="geometry" x="0.62">
+            <Array as="points">
+              <mxPoint x="690" y="852.5" />
+              <mxPoint x="690" y="1018" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="du" value="srs-generator 更新 SRS&lt;br&gt;sad-generator 更新 SAD&lt;br&gt;（问题修复：只改受影响的文档；&lt;br&gt;任务跳过 SWE.1 / SWE.2 时不改对应文档）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="170.0" y="944" width="220" height="84" as="geometry" />
         </mxCell>
         <mxCell id="c1" value="按方案及 SRS/SAD 编码实现&lt;br&gt;（有编译命令时自行编译）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
           <mxGeometry x="160.0" y="1080.0" width="240" height="60" as="geometry" />
@@ -119,14 +130,14 @@
         <mxCell id="sg" value="编译门禁：目标工程&lt;br&gt;编译 + 链接通过？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=13;" vertex="1" parent="1">
           <mxGeometry x="530.0" y="1060.0" width="180" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="uv" value="swdd-generator 更新改动模块 SWDD，比对 SAD&lt;br&gt;swuv 按 SWDD 更新单元测试用例并执行&lt;br&gt;（覆盖率 + 静态检查，只对本次改动的代码判定）" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="870.0" y="1075.0" width="300" height="70" as="geometry" />
+        <mxCell id="uv" value="swdd-generator 更新改动模块 SWDD，比对 SAD&lt;br&gt;swuv 按 SWDD 更新单元测试用例并执行&lt;br&gt;（覆盖率 + 静态检查，只对本次改动的代码判定）&lt;br&gt;任务跳过 SWE.3：整步跳过（含 SWE.4）；只跳过 SWE.4：只更新 SWDD&lt;br&gt;没有改动任何模块时跳过本步" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="860.0" y="1075.0" width="320" height="106" as="geometry" />
         </mxCell>
         <mxCell id="vg" value="单元测试通过&lt;br&gt;且无设计偏差？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
           <mxGeometry x="935.0" y="1225.0" width="170" height="90" as="geometry" />
         </mxCell>
-        <mxCell id="m2" value="同步远程开发分支，rebase&lt;br&gt;临时分支整理成一个提交&lt;br&gt;--no-ff 合并到开发分支&lt;br&gt;推送两个分支（失败只标未推送）&lt;br&gt;删除 worktree" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#9673a6;strokeWidth=2;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="500.0" y="1470.0" width="240" height="92" as="geometry" />
+        <mxCell id="m2" value="同步远程开发分支，rebase（有新提交时重新编译）&lt;br&gt;临时分支整理成一个提交&lt;br&gt;--no-ff 合并到开发分支&lt;br&gt;推送开发分支和临时分支（失败只标未推送）&lt;br&gt;删除 worktree；推送成功后删除本地临时分支" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#9673a6;strokeWidth=2;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="470.0" y="1470.0" width="300" height="100" as="geometry" />
         </mxCell>
         <mxCell id="mg" value="合并成功？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=13;" vertex="1" parent="1">
           <mxGeometry x="540.0" y="1590.0" width="160" height="80" as="geometry" />
@@ -134,8 +145,8 @@
         <mxCell id="done" value="完成 done&lt;br&gt;&lt;span style=&quot;font-weight:normal;font-size:11px&quot;&gt;已合入开发分支；推送失败时&lt;br&gt;标「未推送」，之后点重新推送&lt;/span&gt;" style="rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#333333;fontSize=13;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="520.0" y="1730.0" width="200" height="74" as="geometry" />
         </mxCell>
-        <mxCell id="blk" value="&lt;b&gt;人工介入 · blocked&lt;/b&gt;&lt;br&gt;编译门禁或单元验证失败超过 3 次、编译适配后仍无法编译、&lt;br&gt;agent 调用重试后仍失败、步骤超时，或合并被检出目录里的改动挡住；&lt;br&gt;记下卡住时的状态（blocked_from），处理后恢复默认回到这里；&lt;br&gt;方向不对时放弃 → rejected" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;dashed=1;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="860.0" y="1595.0" width="340" height="132" as="geometry" />
+        <mxCell id="blk" value="&lt;b&gt;人工介入 · blocked&lt;/b&gt;&lt;br&gt;编译门禁或单元验证失败超过 3 次、编译适配后仍无法编译、&lt;br&gt;任何 agent 步骤调用重试后仍失败或超时、单元验证 / 详细设计没有产出&lt;br&gt;可核对的结果，或合并时遇到本地 git 问题；&lt;br&gt;记下卡住时的状态（blocked_from），处理后恢复默认回到这里，&lt;br&gt;也可以选更早的步骤重做；方向不对时放弃 → rejected" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;dashed=1;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="860.0" y="1595.0" width="340" height="150" as="geometry" />
         </mxCell>
         <mxCell id="e_hr_ok" value="审核通过：切为 doc_update&lt;br&gt;（编排程序先建临时分支）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#333333;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="hr" target="du">
           <mxGeometry relative="1" as="geometry" x="0.3">
@@ -199,75 +210,75 @@
         <mxCell id="e_mg_ok" value="合并完成：切为 done" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#333333;fontSize=12;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="mg" target="done">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e_mg_blk" value="检出目录里的改动冲突：&lt;br&gt;切为 blocked" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#e8590c;fontColor=#e8590c;dashed=1;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="mg" target="blk"><mxGeometry relative="1" as="geometry" /></mxCell>
-        <mxCell id="tbl" value="&lt;b style=&quot;font-size:14px&quot;&gt;需求 / 问题状态机（工作项文档 status 字段）&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;table style=&quot;border-collapse:collapse;font-size:12px;&quot;&gt;&lt;tr&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;状态&lt;/th&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;执行方&lt;/th&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;动作&lt;/th&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;成功 →&lt;/th&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;失败 →&lt;/th&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;new&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编排程序&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;排队中（同一时间只处理一个需求；已暂停的不占位置）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_a&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_a&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;设计方案 A&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_b&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_b&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent2&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;设计方案 B（不读取方案 A）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;review_a&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;review_a&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;评审方案 B，对 A、B 打分并推荐&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;review_b&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;review_b&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent2&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;评审方案 A，对 A、B 打分并推荐（不看 agent1 的打分）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;pending_approval（编排程序汇总双方推荐）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;pending_approval&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;人工&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;审核并选定方案（页面标明双方推荐是否一致）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;doc_update&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_a（退回）/ rejected&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;doc_update&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编排程序先建 worktree 和临时分支；agent1 用 srs-generator / sad-generator 更新 SRS、SAD（问题修复只改受影响的文档，都不受影响时跳过）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;按方案及 SRS/SAD 编码，有编译命令时自行编译；编译失败返工时先判断是不是代码问题&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;build_check（还没有编译命令，或判断不是代码问题时 → build_setup）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;build_setup&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编译适配（按需）：依据参考编译脚本 / 编译说明 / 恢复备注 / 工程文件，写出在 worktree 里编译的脚本并试运行，通过后成为工程的编译命令&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;build_check&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;blocked（需要人确认编译方式）&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;build_check&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编排程序&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编译门禁：在 worktree 里运行工程的编译命令，完整编译 + 链接&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;unit_verify&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop（附编译日志，超过 3 次 → blocked）；编译环境问题 → build_setup（自动 1 次，不计次数）&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;unit_verify&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent2&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;一次调用：swdd-generator 更新本次改动模块的 SWDD 并比对 SAD / 选定方案；swuv 按 SWDD 更新单元测试用例并执行（覆盖率 + 静态检查，只对本次改动的代码判定，模块原有情况只作基线）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;merging（测试通过且无设计偏差）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop（附缺陷报告，超过 3 次 → blocked）&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;merging&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编排程序&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;同步远程 + rebase + 整理成一个提交 + --no-ff 合并 + 推送临时分支和开发分支 + 删除 worktree（推送失败仍 done，标未推送，之后重新推送）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;done&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop（rebase 冲突或 rebase 后编译失败）；blocked（检出目录里未提交的改动与本次冲突）&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;done / rejected / cancelled&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;终态（done 可能标「未推送」，之后点重新推送）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;blocked&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;人工&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;处理后恢复，默认回到卡住时的状态（blocked_from）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;原状态&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;放弃 → rejected&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;paused&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;人工&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;暂停：正在运行的 agent / 编译立即结束、撤销本步未提交的改动（合并跑完再停），记下 paused_from，不占处理位置；可修改信息&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;继续 → new（没改信息：回到 paused_from；改过信息或工程设置：清理后从 design_a 重新开始）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;取消 → cancelled&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1280" y="60" width="680" height="860" as="geometry" />
+        <mxCell id="e_mg_blk" value="本地 git 问题（如检出目录里&lt;br&gt;的改动与本次冲突）：切为 blocked" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#e8590c;fontColor=#e8590c;dashed=1;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="mg" target="blk"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="tbl" value="&lt;b style=&quot;font-size:14px&quot;&gt;需求 / 问题状态机（工作项文档 status 字段）&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;table style=&quot;border-collapse:collapse;font-size:12px;&quot;&gt;&lt;tr&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;状态&lt;/th&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;执行方&lt;/th&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;动作&lt;/th&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;成功 →&lt;/th&gt;&lt;th style=&quot;border:1px solid #999;padding:3px 6px;background:#e1d5e7;&quot;&gt;失败 →&lt;/th&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;new&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编排程序&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;排队中（同一时间只处理一个需求；已暂停的不占位置）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_a&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_a&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;在开发分支的只读快照上设计方案 A（先判断是否需要改本工程软件）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_b&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_b&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent2&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;在同一快照上设计方案 B（不读取方案 A；先判断是否需要改本工程软件）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;review_a&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;review_a&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;评审方案 B，对 A、B 打分并推荐，核对是否与软件有关的判断&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;review_b&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;review_b&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent2&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;评审方案 A，对 A、B 打分并推荐（不看 agent1 的打分），核对是否与软件有关的判断&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;pending_approval（编排程序汇总双方推荐）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;pending_approval&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;人工&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;审核并选定方案（页面标明双方推荐是否一致；有方案判断与软件无关时，可确认结束）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;doc_update；同意与软件无关 → unrelated&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;design_a（退回）/ rejected&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;doc_update&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编排程序先建 worktree 和临时分支；agent1 用 srs-generator / sad-generator 更新 SRS、SAD（问题修复只改受影响的文档；任务设置跳过 SWE.1 / SWE.2 时不改对应文档；没有要改的文档时跳过本步）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;按方案及 SRS/SAD 编码，有编译命令时自行编译；编译失败返工时先判断是不是代码问题&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;build_check（还没有编译命令，或判断不是代码问题时 → build_setup）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;build_setup&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent1&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编译适配（按需）：依据参考编译脚本 / 编译说明 / 恢复备注 / 工程文件，写出在 worktree 里编译的脚本并试运行，通过后成为工程的编译命令&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;build_check&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;blocked（需要人确认编译方式）&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;build_check&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编排程序&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编译门禁：在 worktree 里运行工程的编译命令，完整编译 + 链接&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;unit_verify&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop（附编译日志，超过 3 次 → blocked）；编译环境问题 → build_setup（自动 1 次，不计次数）&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;unit_verify&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;agent2&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;一次调用：swdd-generator 更新本次改动模块的 SWDD 并比对 SAD / 选定方案；swuv 按 SWDD 更新单元测试用例并执行（覆盖率 + 静态检查，只对本次改动的代码判定，模块原有情况只作基线）；任务跳过 SWE.3 时跳过本步，只跳过 SWE.4 时只更新 SWDD；没有改动任何模块时跳过&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;merging（测试通过且无设计偏差）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop（附缺陷报告，超过 3 次 → blocked）；没有产出可核对的结果 → blocked&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;merging&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;编排程序&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;同步远程 + rebase + 整理成一个提交 + --no-ff 合并 + 推送临时分支和开发分支 + 删除 worktree（推送失败仍 done，标未推送，之后重新推送）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;done&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;develop（rebase 冲突或 rebase 后编译失败）；blocked（本地 git 问题，如检出目录里未提交的改动与本次冲突）&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;done / rejected / cancelled / unrelated&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;—&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;终态（done 可能标「未推送」，之后点重新推送；unrelated：审核确认与软件无关）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;blocked&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;人工&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;处理后恢复，默认回到卡住时的状态（blocked_from），也可以选更早的步骤重做&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;原状态&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;放弃 → rejected&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;paused&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;人工&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;暂停：正在运行的 agent / 编译立即结束、撤销本步未提交的改动（合并跑完再停），记下 paused_from，不占处理位置；可修改信息&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;继续 → new（没改信息：回到 paused_from；改过信息或工程设置：清理后从 design_a 重新开始）&lt;/td&gt;&lt;td style=&quot;border:1px solid #999;padding:3px 6px;&quot;&gt;取消 → cancelled&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1280" y="60" width="680" height="900" as="geometry" />
         </mxCell>
         <mxCell id="lg_t" value="&lt;b style=&quot;font-size:14px&quot;&gt;图例&lt;/b&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1280" y="940" width="200" height="24" as="geometry" />
+          <mxGeometry x="1280" y="1060" width="200" height="24" as="geometry" />
         </mxCell>
         <mxCell id="lg_a1" value="agent1 动作" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="1285.0" y="978" width="100" height="44" as="geometry" />
+          <mxGeometry x="1285.0" y="1098" width="100" height="44" as="geometry" />
         </mxCell>
         <mxCell id="lg_a2" value="agent2 动作" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="1397.0" y="978" width="100" height="44" as="geometry" />
+          <mxGeometry x="1397.0" y="1098" width="100" height="44" as="geometry" />
         </mxCell>
         <mxCell id="lg_o" value="编排程序动作" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#9673a6;strokeWidth=2;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1509.0" y="978" width="100" height="44" as="geometry" />
+          <mxGeometry x="1509.0" y="1098" width="100" height="44" as="geometry" />
         </mxCell>
         <mxCell id="lg_h" value="人工" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="1621.0" y="978" width="100" height="44" as="geometry" />
+          <mxGeometry x="1621.0" y="1098" width="100" height="44" as="geometry" />
         </mxCell>
         <mxCell id="lg_d" value="判断" style="rhombus;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="1733.0" y="978" width="100" height="44" as="geometry" />
+          <mxGeometry x="1733.0" y="1098" width="100" height="44" as="geometry" />
         </mxCell>
         <mxCell id="lg_t2" value="起止 / 终态" style="rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#333333;fontSize=13;" vertex="1" parent="1">
-          <mxGeometry x="1845.0" y="978" width="100" height="44" as="geometry" />
+          <mxGeometry x="1845.0" y="1098" width="100" height="44" as="geometry" />
         </mxCell>
         <mxCell id="lg_ps0" value="" style="text;" vertex="1" parent="1">
-          <mxGeometry x="1280" y="1060" width="1" height="1" as="geometry" />
+          <mxGeometry x="1280" y="1180" width="1" height="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_pe0" value="" style="text;" vertex="1" parent="1">
-          <mxGeometry x="1370" y="1060" width="1" height="1" as="geometry" />
+          <mxGeometry x="1370" y="1180" width="1" height="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_e0" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#333333;fontSize=12;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="lg_ps0" target="lg_pe0">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_el0" value="主流程（状态推进）" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1380" y="1050" width="220" height="22" as="geometry" />
+          <mxGeometry x="1380" y="1170" width="220" height="22" as="geometry" />
         </mxCell>
         <mxCell id="lg_ps1" value="" style="text;" vertex="1" parent="1">
-          <mxGeometry x="1280" y="1092" width="1" height="1" as="geometry" />
+          <mxGeometry x="1280" y="1212" width="1" height="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_pe1" value="" style="text;" vertex="1" parent="1">
-          <mxGeometry x="1370" y="1092" width="1" height="1" as="geometry" />
+          <mxGeometry x="1370" y="1212" width="1" height="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_e1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#d6336c;fontColor=#d6336c;dashed=1;strokeWidth=1.5;fontSize=12;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="lg_ps1" target="lg_pe1">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_el1" value="失败 / 退回回路" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1380" y="1082" width="220" height="22" as="geometry" />
+          <mxGeometry x="1380" y="1202" width="220" height="22" as="geometry" />
         </mxCell>
         <mxCell id="lg_ps2" value="" style="text;" vertex="1" parent="1">
-          <mxGeometry x="1280" y="1124" width="1" height="1" as="geometry" />
+          <mxGeometry x="1280" y="1244" width="1" height="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_pe2" value="" style="text;" vertex="1" parent="1">
-          <mxGeometry x="1370" y="1124" width="1" height="1" as="geometry" />
+          <mxGeometry x="1370" y="1244" width="1" height="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_e2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;startArrow=block;startFill=1;endArrow=block;endFill=1;strokeColor=#9673a6;fontColor=#6a4c7a;dashed=1;dashPattern=1 3;strokeWidth=1.5;fontSize=12;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="lg_ps2" target="lg_pe2">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="lg_el2" value="调用 / 读写 / 推送" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1380" y="1114" width="220" height="22" as="geometry" />
+          <mxGeometry x="1380" y="1234" width="220" height="22" as="geometry" />
         </mxCell>
-        <mxCell id="lg_note" value="连线上的“切为 xxx”= 编排程序校验结果后，把 status 改为 xxx。agent 不读写需求文档；编排程序按状态调用对应 agent，只提供该步需要的输入；门禁和合并由编排程序直接运行脚本。需求文档字段见方案文档第 6 节。" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1280" y="1165" width="680" height="60" as="geometry" />
+        <mxCell id="lg_note" value="连线上的“切为 xxx”= 编排程序校验结果后，把 status 改为 xxx。agent 不读写需求文档；编排程序按状态调用对应 agent，只提供该步需要的输入；门禁和合并由编排程序直接运行脚本。任何 agent 步骤调用重试 1 次后仍失败或超时，都切为 blocked（图中不逐一画出）。agent1 / agent2 用哪个工具在 projects.yaml 里配置，图中是默认配置。需求文档字段见《需求自动化工作流说明》第 6 节。" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1280" y="1285" width="680" height="76" as="geometry" />
         </mxCell>
-        <mxCell id="fe_box" value="&lt;b style=&quot;font-size:14px&quot;&gt;前端进度（页面每 5 秒读取状态文件刷新）&lt;/b&gt;&lt;br&gt;· 列表：每个条目的状态、失败计数（编译门禁 x/3、单元验证 x/3）；待审核、blocked、未推送醒目提醒&lt;br&gt;· 详情页：agent 最近的动作（读 / 改了哪个文件、执行了什么命令）、状态时间线（history）&lt;br&gt;· 详情页操作：审核、恢复 / 放弃、暂停 / 继续 / 取消、修改信息、重新推送&lt;br&gt;· 后台处理意外停止时醒目提示，可一键重新启动&lt;br&gt;· 原始事件完整保存在 runs/&amp;lt;编号&amp;gt;/&amp;lt;步骤&amp;gt;.jsonl" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;spacing=8;strokeColor=#d6b656;fillColor=#fffbea;rounded=1;" vertex="1" parent="1">
-          <mxGeometry x="1280" y="1240" width="680" height="160" as="geometry" />
+        <mxCell id="fe_box" value="&lt;b style=&quot;font-size:14px&quot;&gt;前端进度（页面每 5 秒读取状态文件刷新）&lt;/b&gt;&lt;br&gt;· 列表：每个条目的状态、失败计数（编译门禁 x/3、单元验证 x/3）；待审核、blocked、未推送醒目提醒&lt;br&gt;· 详情页：agent 最近的动作（读 / 改了哪个文件、执行了什么命令）、状态时间线（history）&lt;br&gt;· 新建任务：单条录入或批量导入，可勾选跳过 SWE.1～SWE.4（跳过 SWE.3 时一并跳过 SWE.4）&lt;br&gt;· 详情页操作：审核（选 A/B、退回、拒绝、确认与软件无关）、恢复 / 放弃、暂停 / 继续 / 取消、修改信息、重新推送&lt;br&gt;· 数据统计：耗时、任务中断次数，可按结束日期、工程、类型、结束状态筛选，可看单个任务的明细&lt;br&gt;· 后台处理意外停止时醒目提示，可一键重新启动&lt;br&gt;· 程序代码更新后顶部提示「程序已更新 · 重启服务」；后台处理在两步之间自动换用新代码&lt;br&gt;· 原始事件完整保存在 runs/&amp;lt;编号&amp;gt;/&amp;lt;步骤&amp;gt;.jsonl" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;spacing=8;strokeColor=#d6b656;fillColor=#fffbea;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="1280" y="1380" width="680" height="216" as="geometry" />
         </mxCell>
-        <mxCell id="ctl_box" value="&lt;b style=&quot;font-size:14px&quot;&gt;人工控制：暂停 / 继续 / 取消 / 修改信息（任何未结束的条目）&lt;/b&gt;&lt;br&gt;· 暂停：正在运行的 agent 或编译立即结束，撤销这一步没提交的改动；合并会等它跑完。记下暂停时的状态（paused_from），切为 paused，不占处理位置，后面的条目照常处理&lt;br&gt;· 修改信息：已暂停或排队中可改标题、字段、验证准则、附件&lt;br&gt;· 继续：切回 new 排队。暂停期间没改信息 → 从 paused_from 这一步的开头重做；改过条目信息或所属工程的设置（开发分支、编译命令等）→ 删除 worktree、分支和方案，从 design_a 重新开始&lt;br&gt;· 取消：结束运行、删除 worktree 和分支，切为 cancelled（终态，不能继续）&lt;br&gt;· 运行中所属工程的设置被改：自动按“改过信息”从头开始（合并已开始的除外）&lt;br&gt;· 处理中的暂停 / 取消请求未完成前，该条目的其他操作都被拒绝" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;spacing=8;strokeColor=#d6b656;fillColor=#fffbea;rounded=1;" vertex="1" parent="1">
-          <mxGeometry x="1280" y="1420" width="680" height="200" as="geometry" />
+        <mxCell id="ctl_box" value="&lt;b style=&quot;font-size:14px&quot;&gt;人工控制：暂停 / 继续 / 取消 / 修改信息（任何未结束的条目）&lt;/b&gt;&lt;br&gt;· 暂停：正在运行的 agent 或编译立即结束，撤销这一步没提交的改动；合并会等它跑完。记下暂停时的状态（paused_from），切为 paused，不占处理位置，后面的条目照常处理&lt;br&gt;· 修改信息：已暂停或排队中可改标题、字段、验证准则、附件、开发分支、跳过的流程&lt;br&gt;· 继续：切回 new 排队。暂停期间没改信息 → 从 paused_from 这一步的开头重做；改过条目信息或所属工程的设置（开发分支、编译命令等）→ 删除 worktree、分支和方案，从 design_a 重新开始&lt;br&gt;· 取消：结束运行、删除 worktree 和分支，切为 cancelled（终态，不能继续）&lt;br&gt;· 运行中所属工程的设置被改：自动按“改过信息”从头开始（合并已开始的除外）&lt;br&gt;· 处理中的暂停 / 取消请求未完成前，该条目的其他操作都被拒绝" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;spacing=8;strokeColor=#d6b656;fillColor=#fffbea;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="1280" y="1612" width="680" height="200" as="geometry" />
         </mxCell>
         <mxCell id="e_hr_skip" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#e8590c;fontColor=#e8590c;dashed=1;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;exitX=0;exitY=0.85;exitDx=0;exitDy=0;entryX=0.85;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="hr" target="c1">
           <mxGeometry relative="1" as="geometry" x="0.05">
@@ -278,8 +289,8 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="t_hr_skip" value="问题修复且不涉及&lt;br&gt;需求 / 架构变更&lt;br&gt;（或工程无 SRS/SAD）：&lt;br&gt;跳过 doc_update，直接编码" style="text;html=1;align=left;verticalAlign=top;fontSize=11;fontColor=#e8590c;" vertex="1" parent="1">
-          <mxGeometry x="466" y="884" width="148" height="70" as="geometry" />
+        <mxCell id="t_hr_skip" value="问题修复且不涉及&lt;br&gt;需求 / 架构变更，工程无 SRS/SAD，&lt;br&gt;或任务跳过 SWE.1 和 SWE.2：&lt;br&gt;跳过 doc_update，直接编码" style="text;html=1;align=left;verticalAlign=top;fontSize=11;fontColor=#e8590c;" vertex="1" parent="1">
+          <mxGeometry x="466" y="884" width="150" height="72" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>

@@ -30,6 +30,7 @@ python "<本 skill 目录>/req.py" <命令> [参数]
 | 审核通过并选定方案 | `req approve <ID> --select A\|B --comment "<意见>"` | 立即 `req kick` |
 | 退回重做 | `req return <ID> --comment "<意见>"`（意见必填） | 立即 `req kick` |
 | 拒绝 | `req reject <ID> --comment "<理由>"` | — |
+| 同意"与软件无关"，结束任务（审核摘要里有方案判断与软件无关时才可用） | `req unrelated <ID> --comment "<意见>"` | — |
 | blocked 后恢复 | `req resume <ID> [--to <步骤>] [--reset-counters] --note "<说明>"`（不写 `--to` 就从卡住时的状态恢复，`show` 里"卡住的步骤"；只有要从更早的步骤重做时才写） | 立即 `req kick` |
 | 放弃 blocked 的需求 | `req abandon <ID> --comment "<理由>"` | — |
 | 重新推送（已完成但标了"未推送"） | `req push <ID> --note "<说明>"` | — |
@@ -43,7 +44,7 @@ python "<本 skill 目录>/req.py" <命令> [参数]
 - **提交问题**：问题现象、期望结果缺哪项先问用户，复现步骤尽量问到；修复验证准则可不填（按复现步骤和期望结果自动生成）。问题的编号是 `BUG-xxx`，审核、退回、恢复等操作和需求完全一样。审核问题时，额外提醒用户看两份方案对"是否需要更新 SRS/SAD"的判断（`--review` 输出里的"文档影响"）。
 - **跳过流程**：用户说"跳过 SWE.1 / 不更新 SRS""不用单元验证"等时，`req new` 加 `--skip`，取值逗号分隔：`swe1`（不更新 SRS）、`swe2`（不更新 SAD）、`swe3`（不更新 SWDD，会同时跳过 swe4）、`swe4`（不做单元验证）。默认都不跳过；用户没提就不加。`req show` 会显示"跳过的流程"。
 - **提交需求**：标题、描述、验证准则缺哪项就先问用户；`projects.yaml` 里有多个工程时问清是哪个工程（`req list` 看不到工程清单时，读工作目录下的 `projects.yaml`）。
-- **改变状态的操作先确认**：`approve` / `return` / `reject` / `resume` / `abandon` / `cancel` / `continue` 执行前，先把要执行的命令和意见原文复述给用户，得到确认再执行。用户在同一句话里已经明确给出决定（如"REQ-004 选 A，同意评审意见"）时，复述后直接执行即可。
+- **改变状态的操作先确认**：`approve` / `return` / `reject` / `unrelated` / `resume` / `abandon` / `cancel` / `continue` 执行前，先把要执行的命令和意见原文复述给用户，得到确认再执行。用户在同一句话里已经明确给出决定（如"REQ-004 选 A，同意评审意见"）时，复述后直接执行即可。
 - `kick` 会在后台启动编排程序并立即返回，跑到需要人或结束为止；已经在跑时会提示，不会重复启动。告诉用户大概要多久（设计评审约 10 分钟，审核后到合入约 10～25 分钟），结束时会有通知（若配置了 webhook）。
 - 不要使用 `step` / `rewind` / `run` / `--fake*`：它们是调试命令，只在用户明确要求调试时使用。
 

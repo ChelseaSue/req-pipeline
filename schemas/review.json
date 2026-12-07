@@ -202,13 +202,17 @@
       "items": {
         "type": "string"
       }
+    },
+    "software_opinion": {
+      "type": "string"
     }
   },
   "required": [
     "scores",
     "recommend",
     "comments",
-    "must_fix"
+    "must_fix",
+    "software_opinion"
   ],
   "additionalProperties": false
 }

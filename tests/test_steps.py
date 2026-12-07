@@ -19,12 +19,13 @@ PROPOSAL = {"A": "# 方案甲\n用定时器计数实现长按检测。", "B": "#
 def design_result(side):
     return {"summary": f"摘要{side}", "modules": ["button"], "files": ["src/button/button.c"],
             "doc_impact": {"srs": True, "sad": True, "reason": "新增长按行为"}, "proposal_md": PROPOSAL[side],
-            "branch_slug": f"long-press-{side.lower()}"}
+            "branch_slug": f"long-press-{side.lower()}", "software_related": True, "software_reason": "要改按键模块"}
 
 
 def review_result(rec):
     s = {k: 7 for k in ("requirement_fit", "architecture", "change_scope", "risk", "testability")}
-    return {"scores": {"A": s, "B": {**s, "risk": 9}}, "recommend": rec, "comments": "COMMENT-MARKER-7f3", "must_fix": []}
+    return {"scores": {"A": s, "B": {**s, "risk": 9}}, "recommend": rec, "comments": "COMMENT-MARKER-7f3", "must_fix": [],
+            "software_opinion": ""}
 
 
 class FakeRunner:

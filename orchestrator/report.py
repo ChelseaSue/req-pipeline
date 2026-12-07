@@ -10,6 +10,7 @@ STATUS_TEXT = {
     "review_b": "评审（agent2）", "pending_approval": "待审核", "doc_update": "更新 SRS/SAD", "develop": "编码",
     "build_setup": "编译适配", "build_check": "编译门禁", "unit_verify": "SWDD 与单元验证", "merging": "合并与推送", "done": "已完成",
     "rejected": "已拒绝", "blocked": "需要人工处理", "paused": "已暂停", "cancelled": "已取消",
+    "unrelated": "与软件无关",
 }
 
 
@@ -30,6 +31,9 @@ def review_lines(r: dict[str, Any]) -> list[str]:
             if d.get("doc_impact"):
                 from orchestrator.steps import doc_impact_text
                 out.append(f"  文档影响：{doc_impact_text(d['doc_impact'])}")
+            if d.get("software_related") is False:
+                from orchestrator.steps import software_text
+                out.append(f"  软件相关性：{software_text(False, d.get('software_reason', ''))}")
             out.append(f"  全文：{d.get('file', '')}")
     for key, who in (("by_agent1", "agent1"), ("by_agent2", "agent2")):
         v = r["reviews"].get(key)
@@ -38,7 +42,12 @@ def review_lines(r: dict[str, Any]) -> list[str]:
         t = v.get("totals", {})
         out += ["", f"{who} 评审：推荐 {v.get('recommend')}（A {t.get('A')} 分 / B {t.get('B')} 分，满分 50）"]
         out += [f"  - 必须处理：{m}" for m in v.get("must_fix", [])]
+        if v.get("software_opinion"):
+            out.append(f"  对\"与软件无关\"的意见：{v['software_opinion']}")
     if r.get("consensus") is not None:
         out += ["", f"双方推荐{'一致' if r['consensus'] else '不一致'}"]
+    from orchestrator.machine import unrelated_sides
+    if unrelated_sides(r):
+        out.append(f"方案 {' / '.join(unrelated_sides(r))} 判断与软件无关：同意时可以直接结束任务（unrelated {r['id']}）")
     out += [f"文档与方案不同：{p}" for p in (r["outputs"].get("doc_update") or {}).get("proposal_deviations", [])]
     return out

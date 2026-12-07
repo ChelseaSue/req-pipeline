@@ -2,7 +2,7 @@
 (runs: started_at / ended_at / duration_s / outcome; history: time / actor / from / to / note).
 
 Rules (交互与样式说明 v4, 数据统计):
-- an item is in the sample once it reached done / rejected / cancelled; its end is the first time it got there
+- an item is in the sample once it reached done / rejected / cancelled / 与软件无关; its end is the first time it got there
   (a later 重新推送 keeps it), the total is created -> end, waits included;
 - step time = the sum of every run of that step (failed, redone and stopped runs included); retries inside one run
   are already summed in that run; a step without a usable time is left out of that step's sample, and so is a
@@ -23,7 +23,7 @@ from typing import Any, Iterable
 from orchestrator.store import kind_of
 from orchestrator.webdata import label
 
-TERMINAL = ("done", "rejected", "cancelled")
+TERMINAL = ("done", "rejected", "cancelled", "unrelated")
 STEP_ROWS = ("design_a", "design_b", "review_a", "review_b", "pending_approval", "doc_update", "develop",
              "build_setup", "build_check", "unit_verify", "merging")
 STEP_LABEL = {**{s: label(s) for s in STEP_ROWS}, "pending_approval": "人工审核等待", "flow": "流程级"}
@@ -107,7 +107,7 @@ def interruptions(req: dict[str, Any]) -> list[dict[str, Any]]:
             step = ev["step"] if ev["step"] in STEP_ROWS else "flow"
             out.append({**ev, "step": step, "step_label": STEP_LABEL.get(step, step), "time": when, "handlings": []})
             continue
-        handling = actor == "human" and not (frm == "pending_approval" and to in ("doc_update", "design_a", "rejected"))
+        handling = actor == "human" and not (frm == "pending_approval" and to in ("doc_update", "design_a", "rejected", "unrelated"))
         if handling and out:
             out[-1]["handlings"].append({"time": when, "action": _handling_name(frm, to, note), "note": note})
     push = ((req.get("outputs") or {}).get("merging") or {}).get("push_problems")

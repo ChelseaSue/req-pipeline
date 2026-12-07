@@ -60,6 +60,12 @@ def doc_impact_text(impact: dict[str, Any] | None) -> str:
     return (f"需要更新 {' 和 '.join(need)}" if need else "不需要更新 SRS / SAD") + reason
 
 
+def software_text(related: bool, reason: str = "") -> str:
+    """'需要改动本工程软件' / '与软件无关（理由）' for proposals, the review summary and the review page."""
+    text = "需要改动本工程软件" if related else "与软件无关，不需要改动本工程代码"
+    return text + (f"（{reason}）" if reason else "")
+
+
 def render(template: str, **values: Any) -> str:
     """Replace {{name}} placeholders (braces in Markdown/JSON stay untouched)."""
     for k, v in values.items():
@@ -274,12 +280,16 @@ class AgentSteps:
         impact["reason"] = d["doc_impact"].get("reason", "")
         path = self.home.proposals / req["id"] / f"r{rnd}" / f"{side}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        # The structured judgement is appended so reviewers and the human see exactly what doc_update will follow.
-        path.write_text(d["proposal_md"].rstrip() + "\n\n---\n\n> 文档影响：" + doc_impact_text(impact) + "\n",
+        related = d.get("software_related", True) is not False
+        # The structured judgements are appended so reviewers and the human see exactly what later steps follow.
+        path.write_text(d["proposal_md"].rstrip() + "\n\n---\n\n> 文档影响：" + doc_impact_text(impact) + "\n"
+                        + "> 软件相关性：" + software_text(related, d.get("software_reason", "")) + "\n",
                         encoding="utf-8")
         data = {"file": path.as_posix(), "summary": d["summary"], "modules": d["modules"], "files": d["files"],
-                "branch_slug": d.get("branch_slug", ""), "doc_impact": impact, "base_commit": req["design"]["base_commit"], "chars": len(d["proposal_md"])}
-        return Outcome("ok", data, f"方案 {side} 完成：{d['summary'][:80]}", run)
+                "branch_slug": d.get("branch_slug", ""), "doc_impact": impact, "base_commit": req["design"]["base_commit"], "chars": len(d["proposal_md"]),
+                "software_related": related, "software_reason": d.get("software_reason", "")}
+        return Outcome("ok", data, f"方案 {side} 完成" + ("（判断与软件无关）" if not related else "")
+                       + f"：{d['summary'][:80]}", run)
 
     # ---------------------------------------------------------- 4a: review
     def _review(self, step: str, req: dict[str, Any]) -> Outcome:
