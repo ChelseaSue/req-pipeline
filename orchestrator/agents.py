@@ -339,11 +339,17 @@ def run_agent(agent: str, spec: AgentSpec, prompt: str, *, workdir: Path, timeou
     return res
 
 
+CODEX_DEFAULTS = {"model": "gpt-6.3-astra", "effort": "high"}   # GPT-6.3 Astra High (user setting 2026-12-14)
+
+
 def spec_from_config(cfg: dict[str, Any], agent: str) -> AgentSpec:
+    """An agent's settings from projects.yaml. A Codex agent without `model` / `effort` gets CODEX_DEFAULTS, passed
+    explicitly so the result does not depend on each machine's ~/.codex/config.toml."""
     a = cfg["agents"][agent]
     env = {k: str(v) for k, v in (a.get("env") or {}).items()}
-    return AgentSpec(cli=a["cli"], model=a.get("model"), effort=a.get("effort"), command=a.get("command"),
-                     env=env or None)
+    defaults = CODEX_DEFAULTS if a["cli"] == "codex" else {}
+    return AgentSpec(cli=a["cli"], model=a.get("model") or defaults.get("model"),
+                     effort=a.get("effort") or defaults.get("effort"), command=a.get("command"), env=env or None)
 
 
 if __name__ == "__main__":                 # quick manual check: python -m orchestrator.agents

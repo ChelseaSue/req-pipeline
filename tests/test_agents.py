@@ -137,5 +137,8 @@ def test_codex_model_and_effort_come_from_the_config(tmp_path):
     assert args[args.index("-m") + 1] == "gpt-6.2-sol"
     assert args[args.index("-c") + 1] == 'model_reasoning_effort="high"' and args[-1] == "-"
     plain = _codex_args(spec_from_config({"agents": {"a": {"cli": "codex"}}}, "a"), StepPolicy(), tmp_path,
-                        tmp_path / "s.json", tmp_path / "o.json")
-    assert "-c" not in plain and "-m" not in plain
+                        tmp_path / "s.json", tmp_path / "o.json")     # left out: GPT-6.3 Astra High
+    assert plain[plain.index("-m") + 1] == "gpt-6.3-astra"
+    assert plain[plain.index("-c") + 1] == 'model_reasoning_effort="high"'
+    claude = spec_from_config({"agents": {"a": {"cli": "claude"}}}, "a")
+    assert (claude.model, claude.effort) == (None, None)                  # Claude keeps its own default
