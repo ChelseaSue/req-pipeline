@@ -4,7 +4,8 @@ Branch layout per item:
     target branch  (e.g. autotest)            <- one --no-ff merge commit per item, then pushed
     bugfix-YYYYMMDD-<slug> / req-YYYYMMDD-<slug>
                                               <- checked out in worktree_root/<ID>; one commit per step while
-                                                 it is worked on, squashed into one and pushed before the merge
+                                                 it is worked on, squashed into one and pushed before the merge.
+                                                 An item that is not to be merged ends here: the branch is kept
 
 The main working copy (projects.yaml `repo`) is never checked out. The merge is done without a working copy
 (commit-tree + update-ref), unless the target branch is checked out in some worktree, in which case it is
@@ -89,8 +90,9 @@ def _same(a: Path, b: Path) -> bool:
 
 # ------------------------------------------------------------------ worktree lifecycle
 
-def create_worktree(repo: Path, target: str, feature: str, wt: Path) -> None:
-    """Create feature branch from target and check it out in wt. Idempotent (safe to retry after a crash)."""
+def create_worktree(repo: Path, target: str, feature: str, wt: Path, start: str = "") -> None:
+    """Create feature branch from `start` (default: target) and check it out in wt. Idempotent (safe to retry after a
+    crash)."""
     if not branch_exists(repo, target):
         raise GitError(f"目标分支 {target} 不存在")
     at = checked_out_at(repo, feature)
@@ -104,7 +106,7 @@ def create_worktree(repo: Path, target: str, feature: str, wt: Path) -> None:
     if branch_exists(repo, feature):
         git(repo, "worktree", "add", str(wt), feature)
     else:
-        git(repo, "worktree", "add", "-b", feature, str(wt), target)
+        git(repo, "worktree", "add", "-b", feature, str(wt), start or target)
 
 
 def _force_writable(func, path, _exc) -> None:
@@ -142,6 +144,51 @@ def remove_worktree(repo: Path, wt: Path, feature: str, *, delete_branch: bool) 
         if p.returncode != 0:
             warnings.append(f"分支删除失败：{feature}（{p.stderr.strip()}）")
     return warnings
+
+
+KEEP_IN_ROOT = ("_build",)          # worktree_root entries the pipeline keeps: the project's build command lives here
+
+
+def root_entries(root: Path) -> list[str]:
+    """Names directly under a project's worktree_root (to tell later what a task added there)."""
+    try:
+        return sorted(p.name for p in Path(root).iterdir())
+    except OSError:
+        return []
+
+
+def prune_root(repo: Path, root: Path, before: list[str] | None, dry_run: bool = False) -> list[str]:
+    """Remove what tasks left directly under worktree_root besides worktrees: build scripts that write next to the
+    checkout (01_VRM_APP: postbuild wrote ../03_VRM_Output) end up here and no worktree removal reaches them.
+    Kept: `_build`, design snapshots, every registered worktree, and with `before` everything that was already
+    there when the task's worktree was created. Returns the removed names (best effort, never raises)."""
+    root = Path(root)
+    if not root.is_dir():
+        return []
+    registered = [Path(w["worktree"]) for w in worktrees(repo)] if (Path(repo) / ".git").exists() else []
+    removed = []
+    for p in root.iterdir():
+        if (p.name in KEEP_IN_ROOT or p.name.startswith(SNAPSHOT_PREFIX) or (before is not None and p.name in before)
+                or any(_same(p, w) for w in registered)):
+            continue
+        if dry_run:
+            removed.append(p.name)
+            continue
+        try:
+            shutil.rmtree(p, onerror=_force_writable) if p.is_dir() else p.unlink()
+            removed.append(p.name)
+        except OSError:
+            pass
+    return removed
+
+
+def delete_remote_branch(repo: Path | str, remote: str, branch: str) -> None:
+    """Delete a branch on the remote; a branch that is already gone counts as done."""
+    try:
+        _net(repo, "push", "-q", remote, "--delete", f"refs/heads/{branch}")
+    except GitError as e:
+        if "remote ref does not exist" not in str(e) and "unable to delete" not in str(e):
+            raise
 
 
 def ensure_excludes(repo: Path, patterns: list[str]) -> None:
@@ -431,6 +478,13 @@ def squash(wt: Path, onto: str, message: str) -> str:
         raise GitError(f"临时分支和 {onto} 没有差异，没有可提交的改动")
     git(wt, "commit", "-q", "-m", message)
     return rev(wt, "HEAD")
+
+
+def own_base(wt: Path, target: str, base: str | None) -> str:
+    """The commit the branch's own work starts from, when it is not rebased onto target: `base` (where the branch was
+    created), or the latest target commit it contains when target was merged in since."""
+    mb = out(wt, "merge-base", target, "HEAD")
+    return base if base and is_ancestor(wt, mb, base) and is_ancestor(wt, base, "HEAD") else mb
 
 
 def fast_forward(repo: Path, branch: str, to: str) -> None:

@@ -269,13 +269,13 @@ def test_fingerprint_ignores_build_and_modules_but_not_the_rest():
     fp = fingerprint(BASE)
     soft = {**BASE, "build": {"command": "iarbuild x.ewp -build Debug", "clean_command": "c", "timeout_s": 900},
             "module_roots": ["src/app", "src/drv"], "docs": {**BASE["docs"], "swdd_dir": "doc/swdd"},
-            "worktree_root": "E:/wt"}                               # the whole 编译与模块 card
+            "worktree_root": "E:/wt", "unit_test": {"root": "ut"}}   # 编译与模块 and the two output folders
     assert fingerprint(soft) == fp
     same = {**BASE, "repo": r"D:\r" + "\\", "unit_test": {"root": "unit_test", "deliverables": False}, "name": "x"}
     assert fingerprint(same) == fp                              # saving the page unchanged is no change
     for change in ({"target_branch": "autotest"}, {"repo": "D:/other"},
                    {"docs": {**BASE["docs"], "srs": "docs/SRS_v2.md"}}, {"docs": {**BASE["docs"], "commit": "abc"}},
-                   {"unit_test": {"root": "ut", "deliverables": True}}):
+                   {"unit_test": {"root": "unit_test", "deliverables": True}}):
         assert fingerprint({**BASE, **change}) != fp, change
 
 

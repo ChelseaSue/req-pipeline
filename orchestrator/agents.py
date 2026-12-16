@@ -30,8 +30,13 @@ PROCESS_ERROR = "process_error"
 INVALID_RESULT = "invalid_result"
 QUOTA = "quota"                 # usage / rate limit of the account: retrying immediately cannot help
 STOPPED = "stopped"             # a human paused / cancelled the item while the agent was working
+MODEL = "model"                 # the configured model cannot be used (CLI too old, not on this account): retrying cannot help
 
 _QUOTA_RE = re.compile(r"usage limit|rate limit|quota|exceeded your|too many requests", re.I)
+# BUG-002: codex-cli 0.172.0 had no metadata for gpt-6.3-astra -> "The 'gpt-6.3-astra' model is not supported when using
+# Codex with a ChatGPT account" (0.177.4 runs it)
+_MODEL_RE = re.compile(r"model is not supported|model metadata for|model .{0,40}(does not exist|not found)|unknown model|"
+                       r"invalid model", re.I)
 
 
 @dataclass
@@ -291,7 +296,7 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
                 raise RuntimeError("codex wrote no final message file")
             data = _extract_json(out_path.read_text(encoding="utf-8"))
     except (RuntimeError, OSError) as e:
-        res.error_kind = QUOTA if _QUOTA_RE.search(str(e)) else PROCESS_ERROR
+        res.error_kind = QUOTA if _QUOTA_RE.search(str(e)) else MODEL if _MODEL_RE.search(str(e)) else PROCESS_ERROR
         res.error = str(e)
         return res
     except ValueError as e:                # JSON decode failure
@@ -334,7 +339,7 @@ def run_agent(agent: str, spec: AgentSpec, prompt: str, *, workdir: Path, timeou
         logs += res.logs
         total += res.duration_s
         res.attempts, res.logs, res.duration_s = attempt, logs, round(total, 1)
-        if res.ok or res.error_kind in (TIMEOUT, QUOTA, STOPPED):
+        if res.ok or res.error_kind in (TIMEOUT, QUOTA, STOPPED, MODEL):
             break
     return res
 

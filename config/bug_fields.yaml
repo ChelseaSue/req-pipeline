@@ -1,4 +1,4 @@
-# Bug (问题) fields of the input page (研发工作台 · 录入 · 问题). Same format as req_fields.yaml.
+# Bug (问题) fields of the input page (软件开发工作台 · 录入 · 问题). Same format as req_fields.yaml.
 # A first proposal; adapt it to the company's defect template. Override per installation: put a file with the same
 # name in the working directory (~/.req-pipeline/bug_fields.yaml).
 #

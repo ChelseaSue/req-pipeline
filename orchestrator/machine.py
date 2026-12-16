@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from orchestrator import control
-from orchestrator.store import Store, normalize_skip, now_iso
+from orchestrator.store import Store, merges, normalize_skip, now_iso
 
 # ------------------------------------------------------------------ the table
 
@@ -32,7 +32,7 @@ ON_OK = {
     "unit_verify": "merging", "merging": "pending_acceptance",
 }
 BUILD_SETUP_TRIES = 1          # automatic 编译适配 attempts per build-environment problem, then a person decides
-HOW_TO_FIX_BUILD = ("请人工确认编译方式：在研发工作台「项目信息 → 编译与模块」填写参考编译脚本 / 程序的路径和编译说明"
+HOW_TO_FIX_BUILD = ("请人工确认编译方式：在软件开发工作台「项目信息 → 编译与模块」填写参考编译脚本 / 程序的路径和编译说明"
                     "（也可以写在恢复的备注里），然后恢复到「编译适配」；已经有可用的编译命令时，直接填写编译命令后恢复到「编译门禁」")
 COUNTED = {"build_check": "build_fail", "unit_verify": "unit_verify_fail"}   # fail -> develop, counted
 COMMIT_AFTER = {"doc_update", "develop", "unit_verify"}                      # orchestrator commits their changes
@@ -41,7 +41,7 @@ UNRELATED = "unrelated"        # ended at review: analysis and reviewer agree th
 TERMINAL = {"done", "rejected", "cancelled", UNRELATED}
 QUEUED = "new"
 PAUSED = "paused"              # held by a human (to change its information); does not hold the pipeline
-ACCEPTANCE = "pending_acceptance"   # merged; a person accepts (-> done) or reopens it. Does not hold the pipeline
+ACCEPTANCE = "pending_acceptance"   # merged (or finished on its kept branch); a person accepts (-> done) or reopens it. Does not hold the pipeline
 NOT_HOLDING = {QUEUED, PAUSED, ACCEPTANCE, "pending_approval", "blocked"}   # waiting: only AUTO_STEPS hold (Workflow.active)
 RESUMABLE = AUTO_STEPS | {"pending_approval"}
 
@@ -182,6 +182,11 @@ class Executor(Protocol):
     def changed_modules(self, req: dict[str, Any]) -> list[str]: ...
     def needs_build_setup(self, req: dict[str, Any]) -> bool: ...      # no build command yet -> 编译适配 first
     def repush(self, req: dict[str, Any]) -> tuple[bool, str]: ...     # push what an earlier merge could not
+    def after_accept(self, req: dict[str, Any]) -> list[str]: ...      # 验收通过: delete temporary branches; notes
+
+
+def delivered_text(req: dict[str, Any]) -> str:
+    return "已合入开发分支" if merges(req) else "已完成开发（没有合并，改动在临时分支上）"
 
 
 class ActionError(Exception):
@@ -446,6 +451,7 @@ class Workflow:
         req["selected_proposal"] = selected
         req["review_comment"] = comment
         self.ex.on_approved(req)          # creates worktree; if it raises, the requirement stays pending
+        self._drop_snapshots(req)         # the design snapshot is no longer needed (unless another item designs)
         self._go(req, "doc_update", actor, note)
 
     def return_(self, rid: str, comment: str) -> None:
@@ -463,6 +469,7 @@ class Workflow:
     def reject(self, rid: str, comment: str = "") -> None:
         req = self._load_in(rid, "pending_approval")
         req["review_comment"] = comment
+        self._drop_snapshots(req)
         self.store.transition(req, "rejected", "human", f"拒绝：{comment}".strip("：: "))
 
     def close_unrelated(self, rid: str, comment: str = "") -> None:
@@ -473,7 +480,7 @@ class Workflow:
         if not sides:
             raise ActionError("两份方案都判断需要改动本工程软件；不做这项任务请用「拒绝」")
         req["review_comment"] = comment
-        self.ex.cleanup_snapshots(req)
+        self._drop_snapshots(req)
         self.store.transition(req, UNRELATED, "human",
                               f"确认与软件无关，结束（方案 {' / '.join(sides)} 的判断）" + (f"：{comment}" if comment else ""))
 
@@ -482,12 +489,27 @@ class Workflow:
         """验收通过: a person checked the merged work; the item is closed. A 未推送 mark stays (re-push later)."""
         req = self._load_in(rid, ACCEPTANCE)
         req["acceptance_comment"] = comment
-        self.store.transition(req, "done", "human", "验收通过，关闭任务" + (f"：{comment}" if comment else ""))
+        notes = self._after_accept(req)
+        self.store.transition(req, "done", "human", "验收通过，关闭任务" + (f"：{comment}" if comment else "")
+                              + "".join("；" + n for n in notes))
+
+    def _after_accept(self, req: dict[str, Any]) -> list[str]:
+        """Clean up after 验收通过 (user request 2026-12-14): temporary branches, the design snapshot, build output left
+        next to the worktree. A cleanup failure is noted, it never keeps the item open."""
+        try:
+            notes = self.ex.after_accept(req)
+        except Exception as e:                       # noqa: BLE001 - the acceptance itself stands
+            notes = [f"清理临时分支时出错：{type(e).__name__}: {e}"]
+        if not req.get("push_pending") and not any("没有删除" in n or "出错" in n for n in notes):
+            req["branches_cleaned"] = now_iso()       # housekeeping.cleanup skips it
+        self._drop_snapshots(req)
+        return notes
 
     def reopen(self, rid: str, comment: str) -> None:
         """验收退回: the merged work has a problem. The change stays on the development branch (user rule
         2026-12-07: no revert); the item goes back into the queue and its next round analyses the problem on top of
-        the merged code (steps._design: design_reopen.md). Not while the push is pending: the next round merges into
+        the merged code (steps._design: design_reopen.md). An item that was not merged goes on from its temporary branch,
+        in a new one; the delivered branch stays as it is (projects.start_point). Not while the push is pending: the next round merges into
         the development branch again, the earlier temporary branch and unpushed commits must be pushed first."""
         req = self._load_in(rid, ACCEPTANCE)
         if not comment.strip():
@@ -496,6 +518,7 @@ class Workflow:
             raise ActionError(f"{rid} 还没有推送成功：请先「重新推送」，再退回")
         merged = {"target_branch": req.get("target_branch"), "feature_branch": req.get("feature_branch"),
                   "merge_commit": (req.get("artifacts") or {}).get("merge_commit", ""),
+                  "merged": merges(req), "commit": (req.get("artifacts") or {}).get("delivered_commit", ""),
                   "changed_files": (req.get("artifacts") or {}).get("changed_files") or [],
                   "changed_modules": req.get("changed_modules") or [], "at": now_iso()}
         req.setdefault("deliveries", []).append({"round": req["design"]["round"], **merged, "reopened": comment})
@@ -521,6 +544,8 @@ class Workflow:
         if not req.get("push_pending"):
             raise ActionError(f"{rid} 已经推送过了，不需要重新推送")
         ok, msg = self.ex.repush(req)
+        if ok and req["status"] == "done":          # accepted while unpushed: clean up now that it is pushed
+            msg += "".join("；" + n for n in self._after_accept(req))
         self.store.transition(req, req["status"], "human", "重新推送：" + msg + (f"。{note}" if note else ""))
         if not ok:
             raise ActionError(msg)
@@ -530,6 +555,7 @@ class Workflow:
         """Give up a blocked requirement: clean up its worktree/branch and end it as rejected."""
         req = self._load_in(rid, "blocked")
         warnings = self.ex.on_abandoned(req)
+        self._drop_snapshots(req)
         req["review_comment"] = comment
         note = "放弃：" + (comment or req["block_reason"]) + ("；" + "；".join(warnings) if warnings else "")
         req["block_reason"] = ""
@@ -555,7 +581,7 @@ class Workflow:
         req = req or self.store.load(rid)
         status = req["status"]
         if status in TERMINAL or status in (PAUSED, ACCEPTANCE):
-            raise ActionError(f"{rid} 当前状态是 {status}，不能暂停" + ("：已合入，只能验收通过或退回" if status == ACCEPTANCE else ""))
+            raise ActionError(f"{rid} 当前状态是 {status}，不能暂停" + (f"：{delivered_text(req)}，只能验收通过或退回" if status == ACCEPTANCE else ""))
         if req.get("worktree") and status in AUTO_STEPS:
             self.ex.discard_uncommitted(req)
         # a queued item that goes on from somewhere (approved / resumed while another ran) keeps that place
@@ -570,7 +596,7 @@ class Workflow:
         if req["status"] in TERMINAL:
             raise ActionError(f"{rid} 已经结束（{req['status']}），不能取消")
         if req["status"] == ACCEPTANCE:
-            raise ActionError(f"{rid} 已合入开发分支，不能取消：请验收通过，或退回重新分析")
+            raise ActionError(f"{rid} {delivered_text(req)}，不能取消：请验收通过，或退回重新分析")
         warnings = self._cleanup(req)
         req["block_reason"] = ""
         self.store.transition(req, "cancelled", actor,
@@ -627,19 +653,36 @@ class Workflow:
         for k in ("title", "description", "acceptance_criteria", "source_req_id", "attributes", "dev_branch"):
             if k in changes:
                 req[k] = changes[k]
+        if "merge" in changes:
+            req["merge"] = bool(changes["merge"])
         if "skip" in changes:
             req["skip"] = normalize_skip(changes["skip"])
         if attachments:
             req["attachments"] = list(req.get("attachments") or []) + self.store.add_attachments(req, attachments)
-        if req["status"] == PAUSED:
-            req["info_changed"] = True
+        if req["status"] == PAUSED and (set(changes) - {"merge"} or attachments):
+            req["info_changed"] = True               # merging or not only matters at the end: nothing to redo
         added = f"，追加附件 {len(attachments)} 个" if attachments else ""
-        self.store.transition(req, req["status"], actor, f"修改信息{added}")
+        how = ("，改为完成后合并进开发分支" if req["merge"] else "，改为完成后不合并、保留临时分支") if "merge" in changes else ""
+        self.store.transition(req, req["status"], actor, f"修改信息{added}{how}")
 
     def _cleanup(self, req: dict[str, Any]) -> list[str]:
         warnings = self.ex.on_abandoned(req) if req.get("worktree") else []
-        self.ex.cleanup_snapshots(req)
+        self._drop_snapshots(req)
         return warnings
+
+    DESIGN_STEPS = ("design_a", "design_b", "review_a", "review_b")
+
+    def _drop_snapshots(self, req: dict[str, Any]) -> None:
+        """Remove the project's design snapshots, unless another item of the same project is designing or reviewing
+        right now and reads one of them (possible since waiting items free the slot, lesson 50); the next design
+        start removes stale ones anyway (gitops.ensure_snapshot)."""
+        busy = any(r["id"] != req["id"] and r.get("project") == req.get("project") and r["status"] in self.DESIGN_STEPS
+                   for r in self.store.all())
+        if not busy:
+            try:
+                self.ex.cleanup_snapshots(req)
+            except Exception:                        # noqa: BLE001 - best effort, a locked folder goes next time
+                pass
 
     def _reset(self, req: dict[str, Any], reason: str) -> list[str]:
         """Clean up and forget all progress, as if the item had just been submitted. The old proposals are kept

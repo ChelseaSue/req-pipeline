@@ -3,7 +3,7 @@
 1. working directory + projects.yaml (kept when it exists)
 2. the domain skills (srs / sad / swdd / swuv) into ~/.claude/skills (and ~/.codex/skills when Codex is used)
 3. the req-pipeline skill entry: ~/.claude/skills/req-pipeline -> this program folder (a junction, no admin rights)
-4. the desktop shortcut "研发工作台"
+4. the desktop shortcut "软件开发工作台"
 5. doctor
 """
 from __future__ import annotations

@@ -19,7 +19,7 @@ def make(store, script=None, max_failures=3):
 
 
 def new_req(store, title="按键长按 2 秒熄灭 LED"):
-    return store.create(title=title, description="d", acceptance_criteria=["长按 2 秒熄灭"], project="demo-fw")["id"]
+    return store.create(title=title, description="d", acceptance_criteria=["长按 2 秒熄灭"], project="demo-fw", merge=True)["id"]
 
 
 def run_until_idle(wf, limit=100):
@@ -60,7 +60,7 @@ def test_happy_path_new_to_done(store):
     assert [h["to"] for h in r["history"]] == ["new"] + DESIGN_PATH + ["pending_approval"] + BUILD_PATH + ["pending_acceptance"]
     assert len(r["runs"]) == len(DESIGN_PATH + BUILD_PATH)
     wf.accept(rid, "验收通过")
-    assert status(store, rid) == "done" and store.load(rid)["history"][-1]["note"] == "验收通过，关闭任务：验收通过"
+    assert status(store, rid) == "done" and store.load(rid)["history"][-1]["note"].startswith("验收通过，关闭任务：验收通过；（假）已删除临时分支")
 
 
 def test_consensus_false_when_recommendations_differ(store):

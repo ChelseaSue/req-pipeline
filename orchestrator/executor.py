@@ -11,7 +11,7 @@ from typing import Any, Callable
 from orchestrator import gitops, projects
 from orchestrator.machine import AGENT_STEPS, Outcome
 from orchestrator.modules import changed_modules
-from orchestrator.store import kind_of, now_iso
+from orchestrator.store import kind_of, merges, now_iso
 
 
 def slug(text: str, limit: int = 40) -> str:
@@ -28,6 +28,14 @@ def branch_name(req: dict[str, Any], day: str | None = None) -> str:
     chosen = (req.get("design") or {}).get(req.get("selected_proposal") or "") or {}
     words = slug(chosen.get("branch_slug") or "") or slug(req["id"])
     return f"{'bugfix' if kind_of(req) == 'bug' else 'req'}-{day or datetime.now().strftime('%Y%m%d')}-{words}"
+
+
+def removable_branches(req: dict[str, Any]) -> list[str]:
+    """Temporary branches whose work is on the development branch: this round's and the earlier rounds' of a merged
+    item. Of an item that is not merged, only those of rounds that were merged before the choice was changed."""
+    old = [d for d in req.get("deliveries") or [] if merges(req) or d.get("merged") is not False]
+    names = ([req.get("feature_branch")] if merges(req) else []) + [d.get("feature_branch") for d in old]
+    return [b for b in dict.fromkeys(names) if b]
 
 
 COMMAND_NOT_FOUND = {9009, 127}          # cmd.exe in a batch / POSIX shells
@@ -88,12 +96,14 @@ class RealExecutor:
     def on_approved(self, req: dict[str, Any]) -> None:
         repo, target, feature, wt = self._paths(req)
         feature = req.get("feature_branch") or self._new_branch(repo, req, wt)
-        gitops.create_worktree(repo, target, feature, wt)
+        # what is under worktree_root before this task works there (prune_root removes only what was added)
+        req["root_before"] = gitops.root_entries(Path(self._project(req)["worktree_root"]))
+        start, req["start_branch"] = projects.start_point(req, self._project(req))
+        gitops.create_worktree(repo, target, feature, wt, start)
         req["target_branch"], req["feature_branch"], req["worktree"] = target, feature, wt.as_posix()
-        req["artifacts"]["base_commit"] = gitops.rev(repo, target)
-        # The design-phase snapshot is no longer needed once the requirement has its own worktree
-        # (step 5: it used to linger until the next requirement's design started).
-        gitops.remove_snapshots(repo, Path(self._project(req)["worktree_root"]))
+        req["artifacts"]["base_commit"] = gitops.rev(repo, start)
+        # Design snapshots are removed by the Workflow (_drop_snapshots): only when no other item of the project is
+        # designing at the moment (an approval while another item designs removed the snapshot it was reading).
 
     def discard_uncommitted(self, req: dict[str, Any]) -> None:
         """Pause: throw away what the stopped step left uncommitted in the worktree (an unfinished merge too),
@@ -115,7 +125,50 @@ class RealExecutor:
         if not req.get("worktree"):
             return []
         repo, _, feature, wt = self._paths(req)
-        return gitops.remove_worktree(repo, wt, feature, delete_branch=True)
+        warnings = gitops.remove_worktree(repo, wt, feature, delete_branch=True)
+        self._prune_root(req)
+        return warnings
+
+    def _prune_root(self, req: dict[str, Any]) -> list[str]:
+        """Build output a task left next to its worktree (outside it), e.g. 03_VRM_Output from a postbuild script."""
+        p = self._project(req)
+        if not p.get("repo") or not p.get("worktree_root"):
+            return []
+        return gitops.prune_root(Path(p["repo"]), Path(p["worktree_root"]), req.get("root_before"))
+
+    def after_accept(self, req: dict[str, Any]) -> list[str]:
+        """验收通过: the change is on the development branch, so the temporary branches have served their purpose.
+        Delete them locally and on the remote, for this delivery and for earlier rounds of a reopened item
+        (user request 2026-12-14). Not while the push is pending: 重新推送 still needs the local branch; it cleans
+        up once it succeeds. An item that is not merged keeps its branch: the work is nowhere else.
+        Returns notes for the timeline (failures included, never raises)."""
+        kept = [] if merges(req) else [f"没有合并，临时分支 {req.get('feature_branch')} 保留"]
+        if kept and req.get("push_pending"):
+            return [kept[0] + "（还没有推送）"]
+        if req.get("push_pending"):
+            return ["未推送：临时分支保留，重新推送成功后删除"]
+        p = self._project(req)
+        repo = Path(p.get("repo") or "")
+        if not (repo / ".git").exists():
+            return []
+        remote = self._remote(req)
+        notes, done = [], []
+        for b in removable_branches(req):
+            if gitops.checked_out_at(repo, b) is None and gitops.branch_exists(repo, b):
+                gitops.git(repo, "branch", "-D", b, check=False)
+            if remote:
+                try:
+                    gitops.delete_remote_branch(repo, remote, b)
+                except gitops.GitError as e:
+                    notes.append(f"远程临时分支 {b} 没有删除：{e}")
+                    continue
+            done.append(b)
+        if done:
+            notes.insert(0, f"已删除临时分支 {'、'.join(done)}" + (f"（含 {remote} 上的）" if remote else ""))
+        removed = self._prune_root(req)
+        if removed:
+            notes.append(f"已清理工作目录外的编译输出：{'、'.join(removed)}")
+        return kept + notes
 
     def on_rewind(self, req: dict[str, Any], to: str) -> None:
         """Reset the feature branch to just before the first commit made by step `to` (or a later step)."""
@@ -153,7 +206,7 @@ class RealExecutor:
         _, target, _, wt = self._paths(req)
         files = gitops.changed_files(wt, target)
         req["artifacts"]["changed_files"] = files
-        return changed_modules(files, self._project(req).get("module_roots", []))
+        return changed_modules(files, projects.module_roots(self._project(req), wt, "HEAD"))
 
     def needs_build_setup(self, req: dict[str, Any]) -> bool:
         """No build command yet (none configured, none adapted): 编译适配 works one out before the build gate."""
@@ -163,7 +216,7 @@ class RealExecutor:
         if step == "build_check":
             return self._build_check(req)
         if step == "merging":
-            return self._merging(req)
+            return self._merging(req) if merges(req) else self._keep_branch(req)
         if step not in AGENT_STEPS:
             raise ValueError(f"未知步骤 {step}")
         if self.agent_steps is None:
@@ -246,6 +299,9 @@ class RealExecutor:
         req["artifacts"]["merge_commit"] = sha
         problems = self._push_both(repo, remote, target, feature, pub) if remote else []
         warnings = gitops.remove_worktree(repo, wt, feature, delete_branch=not problems)
+        removed = self._prune_root(req)
+        if removed:
+            warnings.append(f"已清理工作目录外的编译输出：{'、'.join(removed)}")
         self._mark_pending(req, problems)
         if not remote:
             msg = (f"已合并到 {target}（{sha[:8]}）；没有推送（工程设置了不推送，或仓库没有远程 "
@@ -260,6 +316,47 @@ class RealExecutor:
                               "pushed": bool(remote) and not problems, "push_problems": problems,
                               "cleanup_warnings": warnings}, msg, {"logs": pub.get("logs", [])})
 
+    def _keep_branch(self, req: dict[str, Any]) -> Outcome:
+        """The item is not to be merged (user request 2026-12-16): squash its commits into one, remove the worktree (so
+        that the branch can be checked out elsewhere) and keep the temporary branch, pushed like any temporary branch
+        when the project pushes. The development branch is neither read from the remote nor changed, and there is no
+        rebase: a person decides when and how to merge."""
+        repo, target, feature, wt = self._paths(req)
+        remote = self._remote(req)
+        pub = req["artifacts"].setdefault("publish", {})
+        base = req["artifacts"].get("base_commit")
+        try:
+            if not pub.get("delivered"):
+                if wt.exists():
+                    head = gitops.rev(wt, "HEAD")
+                    if pub.get("squashed") != head:
+                        pub["pre_squash"] = head
+                        pub["squashed"] = gitops.squash(wt, gitops.own_base(wt, target, base)[:12],
+                                                        self._commit_message(req))
+                    pub["delivered"] = pub["squashed"]
+                else:                                        # finished before a crash, state not saved
+                    pub["delivered"] = gitops.rev(repo, feature)
+        except gitops.GitError as e:
+            return Outcome("blocked", {"git_error": str(e), **pub}, f"整理临时分支没有完成：{e}。处理后点恢复，会接着做")
+        sha = req["artifacts"]["delivered_commit"] = pub["delivered"]
+        problems = self._push_both(repo, remote, target, feature, pub, merged=False) if remote else []
+        warnings = gitops.remove_worktree(repo, wt, feature, delete_branch=False)
+        removed = self._prune_root(req)
+        if removed:
+            warnings.append(f"已清理工作目录外的编译输出：{'、'.join(removed)}")
+        self._mark_pending(req, problems)
+        msg = f"按任务设置不合并进开发分支：改动已整理成一个提交（{sha[:8]}），保留在临时分支 {feature}"
+        if not remote:
+            msg += "（只在本地：工程设置了不推送，或仓库没有远程）"
+        elif problems:
+            msg += f"；未推送到远程：{'；'.join(problems)}。能连上远程后在详情页点「重新推送」"
+        else:
+            msg += f"，已推送到 {remote}"
+        msg += "".join("；" + x for x in warnings)
+        return Outcome("ok", {"merged": False, "commit": sha, "feature_branch": feature,
+                              "pushed": bool(remote) and not problems, "push_problems": problems,
+                              "cleanup_warnings": warnings}, msg)
+
     def repush(self, req: dict[str, Any]) -> tuple[bool, str]:
         """重新推送 an item that finished with 未推送: sync with the remote again (it may have moved meanwhile), then
         push what is still missing. The local temporary branch is deleted once both branches are pushed."""
@@ -268,6 +365,13 @@ class RealExecutor:
         if not remote:
             return False, "工程设置了不推送，或仓库没有远程，无法推送"
         pub = req["artifacts"].setdefault("publish", {})
+        if not merges(req):
+            problems = self._push_both(repo, remote, target, feature, pub, merged=False)
+            self._mark_pending(req, problems)
+            return ((False, f"仍未推送：{'；'.join(problems)}") if problems
+                    else (True, f"已推送 {feature} 到 {remote}，临时分支保留"))
+        if req.get("status") == "done":           # accepted: the temporary branch is deleted next, do not push it
+            pub.setdefault("feature_pushed", "（验收已通过，不再推送）")
         notes: list[str] = []
         if not pub.get("target_pushed"):
             self._sync_target(repo, remote, target, notes, pub)
@@ -281,10 +385,12 @@ class RealExecutor:
         return True, (f"已推送 {feature} 和 {target} 到 {remote}，本地临时分支已删除"
                       + "".join("；" + x for x in notes + self._carried(pub, target)))
 
-    def _push_both(self, repo: Path, remote: str, target: str, feature: str, pub: dict[str, Any]) -> list[str]:
-        """Push the temporary branch, then the development branch; what fails is returned, not raised."""
+    def _push_both(self, repo: Path, remote: str, target: str, feature: str, pub: dict[str, Any],
+                   merged: bool = True) -> list[str]:
+        """Push the temporary branch, then (when the work was merged) the development branch; what fails is returned,
+        not raised."""
         problems = []
-        for branch, key, force in ((feature, "feature_pushed", True), (target, "target_pushed", False)):
+        for branch, key, force in ((feature, "feature_pushed", True), (target, "target_pushed", False))[:2 if merged else 1]:
             if pub.get(key):
                 continue
             try:

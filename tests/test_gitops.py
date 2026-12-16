@@ -197,7 +197,7 @@ def setup(tmp_path, cfg, edits):
     store = Store(tmp_path / "requirements", tmp_path / "runs" / "events.jsonl")
     ex = RealExecutor(cfg, tmp_path / "runs", agent_steps=Agents(edits))
     wf = Workflow(store, ex, max_failures=3)
-    rid = store.create(title="长按熄灭", description="", acceptance_criteria=[], project="demo")["id"]
+    rid = store.create(title="长按熄灭", description="", acceptance_criteria=[], project="demo", merge=True)["id"]
     while wf.tick():
         pass
     wf.approve(rid, "A")
@@ -295,7 +295,7 @@ def test_rebuild_after_rebase_failure_goes_back_to_develop(tmp_path, repo, cfg):
 def test_agent_steps_missing_blocks_with_hint(tmp_path, cfg):
     store = Store(tmp_path / "requirements", tmp_path / "runs" / "events.jsonl")
     wf = Workflow(store, RealExecutor(cfg, tmp_path / "runs"), 3)
-    rid = store.create(title="t", description="", acceptance_criteria=[], project="demo")["id"]
+    rid = store.create(title="t", description="", acceptance_criteria=[], project="demo", merge=True)["id"]
     wf.tick(); wf.tick()
     req = store.load(rid)
     assert req["status"] == "blocked" and "步骤 4" in req["block_reason"]
@@ -305,7 +305,7 @@ def test_approve_fails_cleanly_when_target_branch_missing(tmp_path, cfg):
     cfg["projects"]["demo"]["target_branch"] = "develop/nope"
     store = Store(tmp_path / "requirements", tmp_path / "runs" / "events.jsonl")
     wf = Workflow(store, RealExecutor(cfg, tmp_path / "runs", agent_steps=FakeExecutor().run_step), 3)
-    rid = store.create(title="t", description="", acceptance_criteria=[], project="demo")["id"]
+    rid = store.create(title="t", description="", acceptance_criteria=[], project="demo", merge=True)["id"]
     while wf.tick():
         pass
     with pytest.raises(gitops.GitError, match="不存在"):

@@ -46,6 +46,26 @@ def _version(cmd: list[str], which: Callable[[str], str | None]) -> str | None:
     return line[:80]                                  # ceedling prints a banner before its version
 
 
+def _vtuple(text: str) -> tuple[int, ...]:
+    import re
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(x) for x in m.groups()) if m else ()
+
+
+def codex_behind(cli_version: str, cache: Path | None = None) -> str:
+    """The Codex client version that last fetched the model list (~/.codex/models_cache.json) when the command-line
+    codex is older than it, else "". BUG-002: the npm codex 0.172.0 could not use gpt-6.3-astra, which the VS Code
+    extension's 0.177.4 listed and ran."""
+    import json
+    cache = cache or Path.home() / ".codex" / "models_cache.json"
+    try:
+        client = json.loads(cache.read_text(encoding="utf-8")).get("client_version") or ""
+    except (OSError, ValueError):
+        return ""
+    have, seen = _vtuple(cli_version), _vtuple(client)
+    return client if have and seen and have < seen else ""
+
+
 TOOLS = [  # group, name, command, state when missing, how to fix
     ("基础", "git", ["git", "--version"], FAIL, "安装 Git for Windows：https://git-scm.com"),
     ("单元验证工具链", "gcc", ["gcc", "--version"], WARN, "安装 MinGW-w64（gcc 14+），并把 bin 加入 PATH"),
@@ -94,6 +114,12 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
                "codex": "npm install -g @openai/codex，然后运行一次 codex 完成登录；没有 Codex 时把 agent2 改成 {cli: claude}"
                }.get(cli, f"安装 {cli}")
         add("agent", f"{cli} CLI", OK if ver else FAIL, ver or "未找到", "" if ver else fix)
+        if cli == "codex" and ver:
+            behind = codex_behind(ver)
+            if behind:
+                add("agent", "codex CLI 版本", WARN, f"命令行版 {ver} 比本机 Codex 客户端（VS Code 扩展 / 桌面版）用的 {behind} 旧，"
+                    "新模型（如 gpt-6.3-astra）可能用不了，agent2 步骤会报\"model is not supported\"",
+                    "npm install -g @openai/codex@latest")
 
     # ---- optional
     from orchestrator import docconv, launcher
@@ -101,7 +127,7 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
     add("可选", "pandoc", OK if pandoc else WARN, pandoc or "未安装（Word 转 Markdown 用内置转换器）",
         "" if pandoc else "需要更好的 Word 转换效果时：pip install pypandoc_binary")
     edge = launcher._edge()
-    add("可选", "Microsoft Edge", OK if edge else WARN, edge or "未找到（研发工作台改用默认浏览器打开）")
+    add("可选", "Microsoft Edge", OK if edge else WARN, edge or "未找到（软件开发工作台改用默认浏览器打开）")
 
     # ---- working directory and projects
     if not h.config.exists():
@@ -110,12 +136,12 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
         add("工作目录", "projects.yaml", OK, str(h.config))
         projects_cfg = cfg.get("projects") or {}
         if not projects_cfg:
-            add("工作目录", "工程", WARN, "还没有登记工程", "打开研发工作台 → 项目信息 → 选择目录")
+            add("工作目录", "工程", WARN, "还没有登记工程", "打开软件开发工作台 → 项目信息 → 选择目录")
         from orchestrator.projects import validate_project
         for name, entry in projects_cfg.items():
             problems = validate_project(entry)
             add("工作目录", f"工程 {name}", FAIL if problems else OK, "；".join(problems) or entry.get("repo", ""),
-                "在研发工作台的项目信息页修改，或编辑 projects.yaml" if problems else "")
+                "在软件开发工作台的项目信息页修改，或编辑 projects.yaml" if problems else "")
 
     # ---- skills
     from orchestrator import skills_sync
@@ -129,8 +155,8 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
     add("skills", "req-pipeline skill 入口", state, detail, "" if state == OK else "运行 req setup")
 
     # ---- desktop shortcut
-    lnk = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop" / "研发工作台.lnk"
-    add("研发工作台", "桌面快捷方式", OK if lnk.exists() else WARN, str(lnk) if lnk.exists() else "未创建",
+    lnk = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop" / "软件开发工作台.lnk"
+    add("软件开发工作台", "桌面快捷方式", OK if lnk.exists() else WARN, str(lnk) if lnk.exists() else "未创建",
         "" if lnk.exists() else "运行 req shortcut")
     return items
 

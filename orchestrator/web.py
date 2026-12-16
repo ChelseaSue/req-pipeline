@@ -1,4 +1,4 @@
-"""研发工作台: web pages for entering requirements and bugs, uploading requirement sheets, project settings,
+"""软件开发工作台: web pages for entering requirements and bugs, uploading requirement sheets, project settings,
 and following progress.
 
 `Backend` holds all logic (testable without a browser); the pages (web_pages.py, UI v4) only build widgets.
@@ -18,7 +18,7 @@ import yaml
 from orchestrator import control, docconv, gitops, launcher, projects, reqsheet, version
 from orchestrator.config import Home, load_config
 from orchestrator.report import STATUS_TEXT
-from orchestrator.store import KIND_LABEL, Store, kind_of, normalize_skip
+from orchestrator.store import KIND_LABEL, Store, kind_of, merges, normalize_skip
 
 
 KICK_GRACE_S = 30                    # after a kick, the loop gets this long to take the lock
@@ -192,9 +192,10 @@ class Backend:
 
     def update_item(self, rid: str, values: dict[str, str], title: str = "",
                     attachments: list[tuple[str, bytes]] | None = None, project: str | None = None,
-                    dev_branch: str | None = None, skip: list[str] | None = None) -> tuple[bool, list[str]]:
-        """Change a paused / queued item's information, incl. its project, its own development branch and the
-        processes it skips. Returns (done, errors or warnings)."""
+                    dev_branch: str | None = None, skip: list[str] | None = None,
+                    merge: bool | None = None) -> tuple[bool, list[str]]:
+        """Change a paused / queued item's information, incl. its project, its own development branch, the
+        processes it skips and whether it is merged (only that changed: nothing has to be redone). Returns (done, errors or warnings)."""
         from orchestrator.machine import ActionError
         ctl = self.pending_control(rid)
         if ctl:
@@ -223,6 +224,10 @@ class Backend:
                 kw["dev_branch"] = dev_branch
         if skip is not None and normalize_skip(skip) != normalize_skip(req.get("skip")):
             kw["skip"] = skip
+        if merge is not None and merge != merges(req):
+            if not attachments and all(req.get(k) == v for k, v in kw.items()):
+                kw = {}
+            kw["merge"] = merge
         try:
             self.workflow().edit(rid, kw, attachments or [])
         except ActionError as e:
@@ -416,7 +421,7 @@ class Backend:
         r = self.store().load(rid)
         entry = self.cfg()["projects"].get(r["project"]) or {}
         return {"req": r, "status_text": wd.status_text(r), "tone": wd.tone(r), "stages": wd.stages(r),
-                "branch": wd.branch_info(r, entry), "failure": wd.last_failure(r), "timeline": wd.timeline(r),
+                "branch": wd.branch_info(r, entry), "merge": wd.merge_info(r, entry), "failure": wd.last_failure(r), "timeline": wd.timeline(r),
                 "where": wd.where(r)}
 
     def unsaved_repo(self) -> str:
@@ -480,9 +485,11 @@ class Backend:
         info["registered"], info["readonly"] = name or "", bool(name and name in self.handwritten())
         if entry and not info["fatal"]:
             info["name"] = name
-            for k in ("build", "module_roots", "worktree_root", "unit_test"):
+            for k in ("build", "worktree_root", "unit_test"):
                 if entry.get(k):
                     info[k] = entry[k]
+            if "module_roots" in entry:               # may be left empty on purpose: recognised automatically
+                info["module_roots"] = entry["module_roots"] or []
             docs = entry.get("docs") or {}
             info["swdd_dir"] = docs.get("swdd_dir") or info["swdd_dir"]
             info["docs"] = projects.doc_info(repo, info["target_branch"], {k: docs.get(k, "") for k in projects.DOC_KINDS})
@@ -621,15 +628,16 @@ class Backend:
 
     def submit(self, values: dict[str, str], project: str, title: str = "", kind: str = "requirement",
                attachments: list[tuple[str, bytes]] | None = None,
-               skip: list[str] | None = None) -> tuple[str | None, reqsheet.Check]:
+               skip: list[str] | None = None, merge: bool = False) -> tuple[str | None, reqsheet.Check]:
         """Create one requirement or bug and start the pipeline. Returns (REQ-/BUG- id or None, check).
-        `skip`: the ASPICE processes it leaves out (store.SKIP_KEYS), none by default."""
+        `skip`: the ASPICE processes it leaves out (store.SKIP_KEYS), none by default.
+        `merge`: merge the finished work into the development branch; by default it stays on its temporary branch."""
         fields = self.fields(kind)
         check = reqsheet.validate(values, fields, self.existing_ids(kind), kind)
         check.errors = self.project_problems(project) + check.errors + Store.check_attachments(attachments or [])
         if check.errors:
             return None, check
-        req = self.store().create(project=project, attachments=attachments or [], skip=skip,
+        req = self.store().create(project=project, attachments=attachments or [], skip=skip, merge=merge,
                                   **reqsheet.to_requirement(values, fields, title, kind))
         self.set_ui_state(last_project=project)
         check.warnings.append(self._kick(self.home))
@@ -649,9 +657,9 @@ class Backend:
         return reqsheet.template_xlsx(self.fields(kind), kind)
 
     def import_rows(self, rows: list[dict[str, str]], project: str, kind: str = "requirement",
-                    skip: list[str] | None = None) -> tuple[list[str], list[str]]:
-        """Create several requirements or bugs in sheet order, then start the pipeline once. `skip` applies to
-        every row (the page has one set of 跳过 checkboxes for the import)."""
+                    skip: list[str] | None = None, merge: bool = False) -> tuple[list[str], list[str]]:
+        """Create several requirements or bugs in sheet order, then start the pipeline once. `skip` and `merge`
+        apply to every row (the page has one set of these choices for the import)."""
         problems = self.project_problems(project)
         if problems:
             return [], problems
@@ -662,7 +670,7 @@ class Backend:
             if check.errors:
                 errors.append(f"{values.get('source_req_id') or values.get('description', '')[:20]}：{'；'.join(check.errors)}")
                 continue
-            req = store.create(project=project, skip=skip, **reqsheet.to_requirement(values, fields, kind=kind))
+            req = store.create(project=project, skip=skip, merge=merge, **reqsheet.to_requirement(values, fields, kind=kind))
             created.append(req["id"])
             if req["source_req_id"]:
                 existing.add(req["source_req_id"])
@@ -706,9 +714,24 @@ def auto_approve_kick(backend: Backend) -> str:
         return ""
 
 
+def prune_old_logs(backend: Backend) -> list[str]:
+    """Step logs of items finished more than log_retention_days ago (housekeeping.prune_logs); never raises."""
+    try:
+        from orchestrator import housekeeping
+        return housekeeping.prune_logs(backend.home, backend.store(), housekeeping.log_retention_days(backend.cfg()))
+    except Exception:                            # a watchdog must never take the server down
+        return []
+
+
 def watch_auto_approve(backend: Backend, every_s: float = AUTO_APPROVE_WATCH_S) -> None:
+    """Background chores of the web server: kick the loop for reviews due for automatic approval (every 10 min),
+    prune old logs (at start, then once a day)."""
+    last_prune = 0.0
     while True:
         auto_approve_kick(backend)
+        if time.time() - last_prune >= 24 * 3600:
+            prune_old_logs(backend)
+            last_prune = time.time()
         time.sleep(every_s)
 
 
@@ -735,9 +758,9 @@ def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = Fal
     register_pages(backend)
     app.on_startup(lambda: threading.Thread(target=watch_auto_approve, args=(backend,), daemon=True).start())
     if wait_free and not launcher.wait_port_free(port, wait_free):
-        raise RuntimeError(f"端口 {port} 在 {wait_free:.0f} 秒内没有空出来：旧的研发工作台还在运行")
+        raise RuntimeError(f"端口 {port} 在 {wait_free:.0f} 秒内没有空出来：旧的软件开发工作台还在运行")
     backend.token = launcher.new_token(home, port)
     if open_window:
         app.on_startup(lambda: launcher.open_app(port))
-    ui.run(host="127.0.0.1", port=port, title="研发工作台", reload=False, show=False, language="zh-CN",
+    ui.run(host="127.0.0.1", port=port, title="软件开发工作台", reload=False, show=False, language="zh-CN",
            show_welcome_message=False, favicon="📋")

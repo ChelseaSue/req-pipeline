@@ -201,6 +201,29 @@ def _find_exe(name: str, patterns: list[str]) -> str:
     return hits[-1] if hits else ""
 
 
+def detect_module_roots(tracked: list[str]) -> list[str]:
+    """Source folders recognised in a branch's file list: a usual name (src, Source, ...) with module folders in it, at
+    the top level, else one level down (a repository holding several programs: 01_VRM_APP/Source). [] when none."""
+    top = [r for r in MODULE_ROOT_CANDIDATES if modules_in(tracked, [r])]
+    if top:
+        return top[:1]
+    nested = sorted({"/".join(p.split("/")[:2]) for p in tracked
+                     if p.count("/") > 2 and p.split("/")[1] in MODULE_ROOT_CANDIDATES})
+    return [r for r in nested if modules_in(tracked, [r])]
+
+
+def module_roots(project: dict[str, Any], repo: str | Path = "", ref: str = "") -> list[str]:
+    """The project's module roots; when the setting is left empty (it is optional), the ones recognised in `ref`
+    (a branch or commit of `repo`)."""
+    roots = [r for r in project.get("module_roots") or [] if str(r).strip()]
+    if roots or not repo or not ref:
+        return roots
+    try:
+        return detect_module_roots(gitops.tracked_files(repo, ref))
+    except (gitops.GitError, OSError):
+        return []
+
+
 def _quote(path: str) -> str:
     return f'"{path}"' if " " in path else path
 
@@ -307,7 +330,7 @@ def _swdd_dir(tracked: list[str]) -> str:
         for i, s in enumerate(parts[:-1]):
             if s.lower() == "swdd":
                 return "/".join(parts[: i + 1])
-    return "docs/swdd"
+    return DEFAULT_SWDD_DIR
 
 
 def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dict[str, Any]:
@@ -332,7 +355,7 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
     last = last_commit(repo, target)
     tracked = gitops.tracked_files(repo, target)          # the development branch, not the working copy
     builds = detect_builds(repo, target, tracked)
-    roots = [r for r in MODULE_ROOT_CANDIDATES if modules_in(tracked, [r])]
+    roots = detect_module_roots(tracked)
     # Pre-fill only a build whose tool exists on this machine; the others are offered with their warning.
     first = next((b for b in builds if not b["note"]), {"command": "", "clean_command": ""})
     info.update({
@@ -340,14 +363,14 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
         "last_commit": last, "dirty": len(gitops.dirty_files(repo)),
         "builds": builds,
         "build": {"command": first["command"], "clean_command": first["clean_command"], "timeout_s": 300},
-        "module_roots": roots[:1] or ["src"], "module_root_found": bool(roots),
+        "module_roots": roots, "module_root_found": bool(roots),
         "docs": doc_info(repo, target),
         "swdd_dir": _swdd_dir(tracked),
         "unit_test": {"root": "unit_test", "deliverables": False},
         "worktree_root": default_worktree_root(repo.name).as_posix(),
     })
     if not roots:
-        info["problems"].append("没找到常见的源码目录，请手动填写模块根目录")
+        info["problems"].append("没找到常见的源码目录，请手动填写模块根目录（不填时不更新 SWDD、不做单元验证）")
     return info
 
 
@@ -357,6 +380,22 @@ def item_branch(req: dict[str, Any], project: dict[str, Any]) -> str:
     return req.get("target_branch") or req.get("dev_branch") or project.get("target_branch") or ""
 
 
+def start_point(req: dict[str, Any], project: dict[str, Any]) -> tuple[str, str]:
+    """(what the next round's work starts from, that branch's name or ""). Normally the development branch. An item
+    that was not merged and then reopened goes on from its own temporary branch: its earlier work is only there.
+    Unless that branch went into the development branch meanwhile (a person merged it)."""
+    target = item_branch(req, project)
+    last = (req.get("deliveries") or [{}])[-1]
+    if last.get("merged") is not False:
+        return target, ""
+    repo, branch, commit = Path(project["repo"]), last.get("feature_branch") or "", last.get("commit") or ""
+    ref = branch if branch and gitops.branch_exists(repo, branch) else commit
+    if not ref or gitops.git(repo, "cat-file", "-e", f"{ref}^{{commit}}", check=False).returncode != 0 \
+            or gitops.is_ancestor(repo, ref, target):
+        return target, ""
+    return ref, branch
+
+
 def local_branches(repo: str | Path) -> list[str]:
     if not repo or not Path(repo).is_dir():
         return []
@@ -364,8 +403,9 @@ def local_branches(repo: str | Path) -> list[str]:
     return [b for b in out.splitlines() if b]
 
 
-# The 编译与模块 card of the 项目信息 page: read fresh by the build gate / unit verification each time
-SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "worktree_root")
+# The 编译与模块 card and the two output folders (SWDD / 单元验证) of the 项目信息 page: read fresh by the build gate / unit verification each time
+SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "unit_test.root", "worktree_root")
+DEFAULT_SWDD_DIR = "docs/swdd"
 DEFAULT_UNIT_TEST = {"root": "unit_test", "deliverables": False}
 
 
@@ -379,7 +419,7 @@ def fingerprint(entry: dict[str, Any] | None) -> str:
     SRS / SAD (paths, plus docs.commit when new documents were committed), unit test settings. An item in progress
     or paused starts over when it changes (user rule).
 
-    The 编译与模块 card (SOFT_KEYS: build / clean command, module roots, SWDD folder, worktree root) is left out on
+    SOFT_KEYS (build / clean command, module roots, SWDD and unit verification folders, worktree root) are left out on
     purpose: the build gate and unit verification read those fresh each time, an item's worktree keeps its path and
     snapshots are found by name (gitops.remove_snapshots), so a running / paused item carries on with the new values.
     Paths are normalised so that saving the page unchanged (other slashes, defaults filled in) is no change."""
@@ -389,7 +429,8 @@ def fingerprint(entry: dict[str, Any] | None) -> str:
     docs = e.get("docs") or {}
     key = {"repo": _norm_path(e.get("repo")), "target_branch": e.get("target_branch") or "",
            "docs": {k: _norm_path(docs.get(k)) for k in ("srs", "sad")} | {"commit": docs.get("commit") or ""},
-           "unit_test": e.get("unit_test") or DEFAULT_UNIT_TEST}
+           # the folder itself is soft; the key keeps its default so that fingerprints stored earlier stay valid
+           "unit_test": {**DEFAULT_UNIT_TEST, **(e.get("unit_test") or {}), "root": DEFAULT_UNIT_TEST["root"]}}
     return hashlib.sha1(json.dumps(key, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
@@ -483,12 +524,13 @@ def validate_project(entry: dict[str, Any], pending: set[str] | frozenset[str] =
             problems.append(f"{label} 在工作流里必须是 Markdown（.md）文件（Word 版在项目信息页保存时会转换）：{path}")
         elif branch_ok and path not in pending and not gitops.exists_in(repo, branch, path):
             problems.append(f"{label} 文件不存在（开发分支 {branch} 里没有）：{path}")
-    if not entry.get("module_roots"):
-        problems.append("没有设置模块根目录")
+    for label, path in (("SWDD 目录", docs.get("swdd_dir")), ("单元验证目录", (entry.get("unit_test") or {}).get("root"))):
+        p = str(path or "").replace("\\", "/")
+        if p and (p.startswith("/") or ":" in p or ".." in p.split("/") or p.strip("/.") == ""):
+            problems.append(f"{label}要写成仓库里的相对路径（例如 docs/swdd）：{path}")
+    # module roots and worktree root are optional: recognised in the branch / the default folder
     wt = entry.get("worktree_root")
-    if not wt:
-        problems.append("没有设置 worktree 根目录")
-    else:
+    if wt:
         from orchestrator.config import home as current_home
         if _inside(wt, current_home().root):
             problems.append(f"worktree 根目录不能放在工作目录里（agent 不能接触工作目录）：{wt}；"
@@ -506,6 +548,6 @@ def save_project(home: Home, name: str, entry: dict[str, Any]) -> Path:
     if path.exists():                    # set by hand in the file, not on the page (lesson 38): keep them
         old = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         data.update({k: old[k] for k in ("push", "remote") if k in old and k not in data})
-    path.write_text("# Registered from the web page (研发工作台 · 项目信息). Same keys as an entry under projects: in projects.yaml.\n"
+    path.write_text("# Registered from the web page (软件开发工作台 · 项目信息). Same keys as an entry under projects: in projects.yaml.\n"
                     + yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
     return path

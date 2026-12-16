@@ -2,7 +2,7 @@
 
 Usage: python fake_cli.py <claude|codex> [real CLI args...]
 Behaviour is chosen by environment variables:
-  FAKE_MODE   ok | badschema | notjson | crash | sleep | flaky | quota
+  FAKE_MODE   ok | badschema | notjson | crash | sleep | flaky | quota | model
   FAKE_DATA   JSON returned as the structured result (default {"ok": true})
   FAKE_SLEEP  seconds to sleep in "sleep" mode (default 60)
   FAKE_STATE  file used by "flaky" mode: first call crashes, second succeeds
@@ -44,8 +44,9 @@ else:
 if mode == "crash":
     print("fake crash", file=sys.stderr)
     sys.exit(3)
-if mode == "quota":
-    msg = "You've hit your usage limit. Try again later."
+if mode in ("quota", "model"):
+    msg = ("You've hit your usage limit. Try again later." if mode == "quota" else
+           "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.")
     if cli == "claude":
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": msg})
     else:

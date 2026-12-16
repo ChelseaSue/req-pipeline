@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from orchestrator.machine import Outcome
+from orchestrator.store import merges
 
 DEFAULT_DATA: dict[str, dict[str, Any]] = {
     "design_a": {"file": "private/proposals/A.md", "modules": ["button"], "summary": "方案 A（假）"},
@@ -47,6 +48,8 @@ class FakeExecutor:
         if item == "ok":
             if step == "build_setup":
                 self.build_ready = True                  # the adapted command is saved for the project
+            if step == "merging" and not merges(req):
+                return Outcome("ok", {"merged": False, "commit": "fake0000"}, f"（假）没有合并，保留 {req['feature_branch']}")
             return Outcome("ok", dict(DEFAULT_DATA.get(step, {})), run={"attempts": 1, "duration_s": 0.0})
         return Outcome(item, message=f"fake {item} in {step}", run={"attempts": 1, "duration_s": 0.0})
 
@@ -65,6 +68,14 @@ class FakeExecutor:
     def on_abandoned(self, req: dict[str, Any]) -> list[str]:
         self.abandoned.append(req["id"])
         return []
+
+    def after_accept(self, req: dict[str, Any]) -> list[str]:
+        self.events.append(("after_accept", req["id"]))
+        if not merges(req):
+            return [f"没有合并，临时分支 {req.get('feature_branch')} 保留"]
+        if req.get("push_pending"):                     # same wording as RealExecutor.after_accept
+            return ["未推送：临时分支保留，重新推送成功后删除"]
+        return [f"（假）已删除临时分支 {req.get('feature_branch')}"]
 
     def discard_uncommitted(self, req: dict[str, Any]) -> None:
         self.events.append(("discard_uncommitted", req["id"]))

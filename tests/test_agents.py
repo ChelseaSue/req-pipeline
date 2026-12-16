@@ -128,6 +128,28 @@ def test_usage_limit_is_not_retried(cli, tmp_path, env):
     assert not res.ok and res.error_kind == QUOTA and res.attempts == 1 and "usage limit" in res.error
 
 
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_unusable_model_is_not_retried(cli, tmp_path, env):
+    """BUG-002: an old codex CLI rejected gpt-6.3-astra; retrying cannot help, the step says how to fix it."""
+    from orchestrator.agents import MODEL
+    from orchestrator.steps import AgentSteps
+    env(FAKE_MODE="model")
+    res = run(cli, tmp_path)
+    assert not res.ok and res.error_kind == MODEL and res.attempts == 1 and "not supported" in res.error
+    out = AgentSteps._failed(res, {})
+    assert out.kind == "agent_error" and "npm install -g @openai/codex@latest" in out.message
+
+
+def test_doctor_warns_when_the_codex_cli_is_older_than_the_client(tmp_path):
+    import json
+    from orchestrator.doctor import codex_behind
+    cache = tmp_path / "models_cache.json"
+    cache.write_text(json.dumps({"client_version": "0.177.4"}), encoding="utf-8")
+    assert codex_behind("codex-cli 0.172.0", cache) == "0.177.4"
+    assert codex_behind("codex-cli 0.177.4", cache) == "" and codex_behind("codex-cli 0.178.0", cache) == ""
+    assert codex_behind("codex-cli 0.172.0", tmp_path / "none.json") == ""
+
+
 def test_codex_model_and_effort_come_from_the_config(tmp_path):
     from orchestrator.agents import StepPolicy, _codex_args, spec_from_config
     cfg = {"agents": {"agent2": {"cli": "codex", "model": "gpt-6.2-sol", "effort": "high"}}}

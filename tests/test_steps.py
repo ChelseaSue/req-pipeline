@@ -62,7 +62,7 @@ def env(tmp_path, repo):
     store = Store(h.requirements, h.events)
     runner = FakeRunner()
     wf = Workflow(store, RealExecutor(cfg, h.runs, agent_steps=AgentSteps(cfg, h, runner=runner)), 3)
-    rid = store.create(title="长按 2 秒熄灭 LED", description="按住按键 2 秒 LED 熄灭",
+    rid = store.create(title="长按 2 秒熄灭 LED", merge=True, description="按住按键 2 秒 LED 熄灭",
                        acceptance_criteria=["长按 2 秒后熄灭", "短按行为不变"], project="demo")["id"]
     return h, cfg, store, wf, runner, rid
 

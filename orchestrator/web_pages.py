@@ -1,4 +1,4 @@
-"""研发工作台 pages, UI v4 (req-pipeline-ui-design-v4): 任务列表 · 新建任务 · 任务详情 · 项目信息 · 数据统计.
+"""软件开发工作台 pages, UI v4 (req-pipeline-ui-design-v4): 任务列表 · 新建任务 · 任务详情 · 项目信息 · 数据统计.
 
 Only widgets live here; what is shown comes from web.Backend, webdata (item -> display data) and stats.
 Routes: /  任务列表 · /new 新建任务（单条录入 | 批量导入）· /upload -> /new?tab=batch · /req/<id> 任务详情 ·
@@ -21,7 +21,7 @@ from fastapi import Header
 from orchestrator import control, docconv, folder_picker, gitops, launcher, projects, reqsheet, stats, version
 from orchestrator import webdata as wd
 from orchestrator.steps import IMAGE_EXTS
-from orchestrator.store import (KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, SKIP_KEYS, SKIP_LABEL, kind_of,
+from orchestrator.store import (KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, SKIP_KEYS, SKIP_LABEL, kind_of, merges,
                                 normalize_skip, skip_text)
 from orchestrator.web_style import CSS, PRIMARY
 
@@ -76,14 +76,14 @@ def register_pages(backend: Any) -> None:
 
     # ================================================================== building blocks
     def frame(title: str, active: str) -> None:
-        ui.page_title(f"{title} · 研发工作台")
+        ui.page_title(f"{title} · 软件开发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
         with ui.header().classes("wb-header items-center px-16 no-wrap"):
             with ui.row().classes("wb-brand items-center no-wrap"):
                 with ui.element("div").classes("wb-logo"):
                     ui.icon("bar_chart").classes("text-2xl")
-                ui.label("研发工作台")
+                ui.label("软件开发工作台")
             with ui.row().classes("wb-nav items-center gap-2 no-wrap"):
                 for text, target in NAV:
                     ui.link(text, target).classes("active" if target == active else "")
@@ -108,7 +108,7 @@ def register_pages(backend: Any) -> None:
 
     def ask_restart(holder: Any) -> None:
         with holder:
-            confirm_dialog("重启研发工作台", [
+            confirm_dialog("重启软件开发工作台", [
                 "程序代码已更新，重启网页服务后新版本才生效。",
                 "重启需要几秒：所有打开的工作台窗口会断开，随后自动刷新；其他窗口里还没提交的输入会丢失。",
                 "后台处理不受影响：正在执行的步骤照常做完，之后自动换用新代码继续。"], "确认重启",
@@ -119,7 +119,7 @@ def register_pages(backend: Any) -> None:
         with holder:
             with ui.dialog().props("persistent") as wait, ui.card().classes("wb-card items-center gap-3 p-8"):
                 ui.spinner(size="xl")
-                ui.label("正在重启研发工作台…").classes("wb-h2 text-2xl")
+                ui.label("正在重启软件开发工作台…").classes("wb-h2 text-2xl")
                 ui.label("先检查新代码能否正常加载，新版本启动后页面自动刷新。").classes("wb-muted")
             wait.open()
         problem = await run.io_bound(backend.restart_server)     # loading the new code takes a few seconds
@@ -128,7 +128,7 @@ def register_pages(backend: Any) -> None:
                 wait.close()
                 with ui.dialog() as dlg, ui.card().classes("wb-card gap-3").style("max-width:860px;width:92vw"):
                     ui.label("没有重启").classes("wb-h2 text-2xl")
-                    ui.label("研发工作台继续使用当前版本。修正后再点「重启服务」。").classes("wb-muted")
+                    ui.label("软件开发工作台继续使用当前版本。修正后再点「重启服务」。").classes("wb-muted")
                     ui.label(problem).classes("wb-pre text-red-700")
                     btn("关闭", dlg.close)
                 dlg.open()
@@ -144,7 +144,7 @@ def register_pages(backend: Any) -> None:
                       if (t.includes('{expected}')) {{ location.reload(); return; }}
                     }} catch (e) {{}}
                   }}
-                  alert('研发工作台 90 秒内没有重新启动，请看工作目录 runs/serve.log');
+                  alert('软件开发工作台 90 秒内没有重新启动，请看工作目录 runs/serve.log');
                 }})();""")
 
     @contextmanager
@@ -318,6 +318,19 @@ def register_pages(backend: Any) -> None:
                     boxes[k] = ui.checkbox(f"跳过 {SKIP_LABEL[k]}", value=k in cur, on_change=sync)
         sync()
         return boxes
+
+    def merge_box(target: str, current: bool = False) -> Any:
+        """完成后合并进开发分支: 否 by default (user request 2026-12-16). .value is "yes" / "no"."""
+        with labeled("完成后合并进开发分支"):
+            return ui.radio({"no": "否：不合并，保留临时分支",
+                             "yes": f"是：合并进开发分支 {target or '（未设置）'}，完成后删除临时分支"},
+                            value="yes" if current else "no").props("inline").classes("wb-merge")
+
+    def dialog_head(title: str, dlg: Any, close: str = "关闭") -> None:
+        """Title and 关闭 of a long dialog: stays at the top while its content scrolls."""
+        with ui.row().classes("wb-dlg-head w-full items-center no-wrap gap-4"):
+            ui.label(title).classes("wb-h2 text-2xl grow")
+            btn(close, dlg.close)
 
     def skip_values(boxes: dict[str, Any]) -> list[str]:
         return [k for k in SKIP_KEYS if boxes[k].value]
@@ -573,6 +586,7 @@ def register_pages(backend: Any) -> None:
         if att:
             files = attachment_box(att)
         ui.separator()
+        merge = merge_box((backend.cfg()["projects"].get(project or "") or {}).get("target_branch", ""))
         skip = skip_box()
 
         def submit() -> None:
@@ -580,7 +594,7 @@ def register_pages(backend: Any) -> None:
             if id_w is not None:
                 values["source_req_id"] = id_w.value or ""
             rid, check = backend.submit(values, project or "", title.value or "", kind, list(files),
-                                        skip=skip_values(skip))
+                                        skip=skip_values(skip), merge=merge.value == "yes")
             if not rid:
                 ui.notify("不能提交：" + "；".join(check.errors), type="negative", multi_line=True)
                 return
@@ -610,8 +624,9 @@ def register_pages(backend: Any) -> None:
         ui.separator()
         if kind == "bug":
             ui.label("表格导入不含附件：需要截图、日志等附件的问题，请用「单条录入」提交。").classes("wb-muted")
+        merge = merge_box((backend.cfg()["projects"].get(project or "") or {}).get("target_branch", ""))
         skip = skip_box()
-        ui.label("这里的跳过设置对本次导入的全部条目生效。").classes("wb-small")
+        ui.label("这里的合并和跳过设置对本次导入的全部条目生效。").classes("wb-small")
 
         async def on_upload(e: Any) -> None:
             data = await e.file.read()
@@ -689,7 +704,8 @@ def register_pages(backend: Any) -> None:
 
         def do_import() -> None:
             rows = [r.values for r in state["rows"] if r.row in state["chosen"]]
-            created, messages = backend.import_rows(rows, project or "", kind, skip=skip_values(skip))
+            created, messages = backend.import_rows(rows, project or "", kind, skip=skip_values(skip),
+                                                   merge=merge.value == "yes")
             if not created:
                 ui.notify(f"没有导入任何{label}：" + "；".join(messages), type="negative", multi_line=True)
                 return
@@ -733,9 +749,7 @@ def register_pages(backend: Any) -> None:
         def show_text(title: str, text: str, markdown: bool = True) -> None:
             dialogs.clear()
             with dialogs, ui.dialog().props("maximized") as dlg, ui.card().classes("w-full"):
-                with ui.row().classes("w-full items-center"):
-                    ui.label(title).classes("wb-h2 grow")
-                    ui.button(icon="close", on_click=dlg.close).props("flat round")
+                dialog_head(title, dlg)
                 if not text:
                     ui.label("内容不存在或无法读取").classes("text-red-700")
                 elif markdown:
@@ -747,9 +761,7 @@ def register_pages(backend: Any) -> None:
         def all_timeline(items: list[dict[str, str]]) -> None:
             dialogs.clear()
             with dialogs, ui.dialog() as dlg, ui.card().classes("wb-card").style("max-width:900px;width:94vw;max-height:88vh"):
-                with ui.row().classes("w-full items-center"):
-                    ui.label(f"{rid} 状态时间线（共 {len(items)} 条）").classes("wb-h2 grow")
-                    ui.button(icon="close", on_click=dlg.close).props("flat round")
+                dialog_head(f"{rid} 状态时间线（共 {len(items)} 条）", dlg)
                 with ui.scroll_area().classes("w-full").style("height:70vh"):
                     timeline_items(items, full=True)
             dlg.open()
@@ -776,9 +788,7 @@ def register_pages(backend: Any) -> None:
             dialogs.clear()
             with dialogs, ui.dialog() as dlg, ui.card().classes("wb-card gap-3").style(
                     "max-width:960px;width:94vw;max-height:88vh;overflow:auto"):
-                with ui.row().classes("w-full items-center"):
-                    ui.label(("问题内容" if kind == "bug" else "需求内容") + f" · {rid}").classes("wb-h2 grow")
-                    ui.button(icon="close", on_click=dlg.close).props("flat round")
+                dialog_head(("问题内容" if kind == "bug" else "需求内容") + f" · {rid}", dlg)
                 content_body(r, fields)
             dlg.open()
 
@@ -831,6 +841,11 @@ def register_pages(backend: Any) -> None:
 
         def ask_repush(r: dict[str, Any]) -> None:
             note = {"text": ""}
+            if not merges(r):
+                confirm_dialog(f"重新推送 {rid}", [f"把临时分支 {r.get('feature_branch') or ''} 推送到远程。",
+                                               "任务设置为不合并：不动开发分支，临时分支保留。"],
+                               "确认推送", lambda: do_decide("push", note["text"]), note=note)
+                return
             confirm_dialog(f"重新推送 {rid}", [f"把临时分支 {r.get('feature_branch') or ''} 和开发分支推送到远程。",
                                            "推送前会先和远程开发分支同步；推送成功后删除本地临时分支，清除「未推送」标记。"],
                            "确认推送", lambda: do_decide("push", note["text"]), note=note)
@@ -838,24 +853,14 @@ def register_pages(backend: Any) -> None:
         def header(d: dict[str, Any], ctl: dict[str, Any] | None) -> None:
             r = d["req"]
             s = r["status"]
-            ui.label("‹ 返回任务列表").classes("wb-back").on("click", lambda: ui.navigate.back())
-            with ui.row().classes("w-full items-start no-wrap wb-cols gap-4"):
-                with ui.column().classes("gap-3 grow"):
-                    ui.label(f"{r['id']} {r['title']}").classes("wb-title")
-                    with ui.row().classes("items-center gap-4"):
-                        chip(wd.label(s), "green" if s == "done" else d["tone"])
-                        if r.get("push_pending"):
-                            chip("未推送", "amber")
-                        sub = subtitle(d)
-                        if sub:
-                            ui.label(sub).classes("wb-muted text-base")
-                    with ui.row().classes("items-center gap-12 wb-muted text-base"):
-                        ui.label(f"工程 {r['project']} · 类型 {KIND_LABEL[kind_of(r)]}")
-                        b = d["branch"]
-                        ui.label(f"{b['label'] if b['label'] != '将使用' else '开发分支 将使用'} {b['branch']} · {b['source']}")
-                        if skip_text(r):
-                            ui.label(f"跳过 {skip_text(r)}")
-                with ui.row().classes("gap-3 no-wrap"):
+            with ui.row().classes("wb-taskbar w-full items-center gap-4"):      # always in view (position: sticky)
+                btn("返回任务列表", lambda: ui.navigate.back(), icon="chevron_left")
+                ui.label(r["id"]).classes("wb-h2")
+                chip(wd.label_of(r, s), "green" if s == "done" else d["tone"])
+                if r.get("push_pending"):
+                    chip("未推送", "amber")
+                ui.space()
+                with ui.row().classes("gap-3"):
                     buttons = []
                     if s == "paused":
                         buttons += [btn("修改信息", lambda: open_edit()), btn("继续", lambda: ask_continue(r), "primary")]
@@ -870,6 +875,31 @@ def register_pages(backend: Any) -> None:
                     if ctl:
                         for x in buttons:
                             x.disable()
+            with ui.column().classes("gap-3 w-full"):
+                ui.label(f"{r['id']} {r['title']}").classes("wb-title")
+                sub = subtitle(d)
+                if sub:
+                    ui.label(sub).classes("wb-muted text-base")
+                with ui.row().classes("items-center gap-x-12 gap-y-1 wb-muted text-base"):
+                    ui.label(f"工程 {r['project']} · 类型 {KIND_LABEL[kind_of(r)]}")
+                    if skip_text(r):
+                        ui.label(f"跳过 {skip_text(r)}")
+                m = d["merge"]
+                with ui.element("div").classes("wb-branches"):
+                    ui.label("临时分支").classes("k")
+                    with ui.row().classes("items-center gap-3"):
+                        if m["temp"]:
+                            ui.label(m["temp"]).classes("wb-branch")
+                        if m["temp_note"]:
+                            ui.label(m["temp_note"])
+                    ui.label("合并进开发分支").classes("k")
+                    with ui.row().classes("items-center gap-3"):
+                        if m["merge"]:
+                            ui.label(m["target"]).classes("wb-branch")
+                            ui.label(m["source"])
+                        else:
+                            ui.label("不合并").classes("font-bold")
+                            ui.label(f"完成后保留临时分支；从 {m['target']} 拉出（{m['source']}）")
             if ctl:
                 with banner(f"正在{control.LABEL[ctl['action']]}，等待后台确认…",
                             f"当前步骤（{wd.label(s)}）结束后完成；完成前不能进行其他任务操作。", "blue"):
@@ -1081,8 +1111,9 @@ def register_pages(backend: Any) -> None:
             if s not in ("A", "B"):
                 ui.notify("请先选定方案 A 或 B", type="warning")
                 return
+            last = "合并与推送" if merges(backend.store().load(rid)) else "整理临时分支并保留（不合并）"
             lines = [f"通过 {rid}，选定方案 {s}。",
-                     "之后自动执行：建分支 → 按需更新 SRS/SAD → 编码 → 编译门禁 → SWDD 与单元验证 → 合并与推送（约 10～25 分钟）。"]
+                     f"之后自动执行：建分支 → 按需更新 SRS/SAD → 编码 → 编译门禁 → SWDD 与单元验证 → {last}（约 10～25 分钟）。"]
             if drafts["comment"].strip():
                 lines.append("审核意见：" + drafts["comment"].strip())
             confirm_dialog("确认通过", lines, "通过并开始开发", lambda: do_decide("approve", drafts["comment"], selected=s))
@@ -1153,7 +1184,11 @@ def register_pages(backend: Any) -> None:
             r = d["req"]
             with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
                 with ui.column().classes("gap-6").style("flex:1.4;min-width:0"):
-                    banner("已合并到本地开发分支", "推送到远程失败。任务已结束，本地临时分支仍保留。", "amber")
+                    if merges(r):
+                        banner("已合并到本地开发分支", "推送到远程失败。任务已结束，本地临时分支仍保留。", "amber")
+                    else:
+                        banner(f"临时分支 {r.get('feature_branch') or ''} 还没有推送到远程",
+                               "任务已结束，没有合并，本地临时分支保留。", "amber")
                     with card():
                         ui.label("推送失败详情").classes("wb-h2 text-2xl")
                         merged = next((h for h in reversed(r["history"]) if h.get("from") == "merging"), {})
@@ -1165,17 +1200,15 @@ def register_pages(backend: Any) -> None:
                     timeline_card(d)
 
         def acceptance_panel(d: dict[str, Any]) -> None:
-            """待验收: what was merged, and 验收通过 / 退回重新分析 (the comment describes the problem)."""
+            """待验收: what was merged (or stays on the temporary branch), and 验收通过 / 退回重新分析 (the comment describes the problem)."""
             r = d["req"]
             out = r.get("outputs") or {}
-            merge = (r.get("artifacts") or {}).get("merge_commit", "")
             files = (r.get("artifacts") or {}).get("changed_files") or []
             with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
                 with ui.column().classes("gap-6").style("flex:1.4;min-width:0"):
                     with card("gap-2"):
-                        ui.label("待验收：已合入开发分支").classes("wb-h2 text-2xl")
-                        ui.label(f"已合入 {r.get('target_branch') or ''}（合并提交 {merge[:8]}）"
-                                 + ("，已推送到远程" if not r.get("push_pending") else "，推送到远程失败（未推送）")
+                        ui.label("待验收：已合入开发分支" if merges(r) else "待验收：已完成开发，没有合并").classes("wb-h2 text-2xl")
+                        ui.label(delivered(r) + ("，推送到远程失败（未推送）" if r.get("push_pending") else pushed_text(r))
                                  ).classes("text-base")
                         if r.get("push_pending"):
                             banner("还没有推送到远程", (r.get("push_problem") or "（未记录原因）")
@@ -1197,8 +1230,19 @@ def register_pages(backend: Any) -> None:
                 with ui.column().style("flex:1;min-width:0"):
                     timeline_card(d)
 
+        def delivered(r: dict[str, Any]) -> str:
+            art = r.get("artifacts") or {}
+            if merges(r):
+                return f"已合入 {r.get('target_branch') or ''}（合并提交 {art.get('merge_commit', '')[:8]}）"
+            return f"没有合并，改动在临时分支 {r.get('feature_branch') or ''}（提交 {art.get('delivered_commit', '')[:8]}）"
+
+        def pushed_text(r: dict[str, Any]) -> str:
+            how = ((r.get("outputs") or {}).get("merging") or {}).get("pushed")
+            return "" if r.get("push_pending") or how is False else "，已推送到远程"
+
         def ask_accept(r: dict[str, Any]) -> None:
-            lines = [f"关闭 {rid}：确认合入的改动符合要求，任务结束。"]
+            lines = [f"关闭 {rid}：确认合入的改动符合要求，任务结束，并删除临时分支。" if merges(r) else
+                     f"关闭 {rid}：确认改动符合要求，任务结束。不合并进开发分支，临时分支 {r.get('feature_branch') or ''} 保留。"]
             if r.get("push_pending"):
                 lines.append("推送还没成功，关闭后仍可在详情页「重新推送」。")
             if drafts["accept_comment"].strip():
@@ -1213,7 +1257,8 @@ def register_pages(backend: Any) -> None:
                 ui.notify("退回必须在验收意见里补充描述发现的问题", type="warning")
                 return
             confirm_dialog("确认退回重新分析", [
-                f"退回 {rid}：已合入的改动保留在开发分支上，任务重新排队；轮到时两个 agent 在现有代码基础上分析问题、"
+                f"退回 {rid}：" + ("已合入的改动保留在开发分支上" if merges(r) else "这次的改动保留在临时分支上，下一轮从它接着改")
+                + "，任务重新排队；轮到时两个 agent 在现有代码基础上分析问题、"
                 "重新设计和评审，之后再次人工审核。",
                 "补充的问题描述：" + drafts["accept_comment"].strip()], "确认退回",
                 lambda: do_decide("reopen", drafts["accept_comment"]), tone="danger")
@@ -1224,10 +1269,8 @@ def register_pages(backend: Any) -> None:
             with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
                 with card("gap-3", style="flex:1.4;min-width:0"):
                     ui.label("结果").classes("wb-h2 text-2xl")
-                    merge = (r.get("artifacts") or {}).get("merge_commit", "")
                     if s == "done":
-                        ui.label(f"已合入 {r.get('target_branch') or ''}（{merge[:8]}）"
-                                 + ("，已推送到远程" if not r.get("push_pending") else "")).classes("text-base")
+                        ui.label(delivered(r) + pushed_text(r)).classes("text-base")
                     elif s == "rejected":
                         ui.label(r.get("review_comment") or "已拒绝").classes("wb-pre")
                     elif s == "unrelated":
@@ -1265,10 +1308,10 @@ def register_pages(backend: Any) -> None:
             dialogs.clear()
             with dialogs, ui.dialog().props("persistent") as dlg, ui.card().classes("wb-card gap-4").style(
                     "max-width:1100px;width:94vw;max-height:92vh;overflow:auto"):
-                ui.label(f"修改任务信息 · {rid}").classes("wb-h2 text-2xl")
+                dialog_head(f"修改任务信息 · {rid}", dlg, "返回")
                 with ui.row().classes("w-full items-center"):
                     if req["status"] == "paused":
-                        ui.label("暂停期间保存任务信息后，任务在继续时从设计阶段重新开始。").style("color:var(--purple)")
+                        ui.label("暂停期间保存任务信息后，任务在继续时从设计阶段重新开始（只改「完成后合并进开发分支」时不会）。").style("color:var(--purple)")
                     ui.space()
                     ui.label(f"工程 {req['project']} · 类型 {KIND_LABEL[kind]}").classes("wb-muted")
                 id_field = next((f for f in fields if f["key"] == "source_req_id"), None)
@@ -1293,6 +1336,7 @@ def register_pages(backend: Any) -> None:
                 if att:
                     files = attachment_box(att, req.get("attachments") or [])
                 ui.separator()
+                merge = merge_box(wd.merge_info(req, backend.cfg()["projects"].get(req["project"]) or {})["target"], merges(req))
                 skip = skip_box(req.get("skip"))
 
                 def save() -> None:
@@ -1300,7 +1344,8 @@ def register_pages(backend: Any) -> None:
                     if id_w is not None:
                         vals["source_req_id"] = id_w.value or ""
                     ok, msgs = backend.update_item(rid, vals, title.value or "", list(files),
-                                                   dev_branch=holder["branch"].value or "", skip=skip_values(skip))
+                                                   dev_branch=holder["branch"].value or "", skip=skip_values(skip),
+                                                   merge=merge.value == "yes")
                     if not ok:
                         ui.notify("不能保存：" + "；".join(msgs), type="negative", multi_line=True)
                         return
@@ -1500,6 +1545,18 @@ def register_pages(backend: Any) -> None:
                         if i:
                             ui.separator()
                         doc_block(kind, d)
+                    ui.separator()
+                    with ui.element("div").classes("wb-grid-2"):
+                        with labeled("SWDD 目录（可选）"):
+                            st["w"]["swdd"] = ui.input(value=v["swdd_dir"], placeholder=projects.DEFAULT_SWDD_DIR
+                                                       ).props("outlined dense").classes("w-full")
+                        with labeled("单元验证目录（可选）"):
+                            st["w"]["ut"] = ui.input(value=(v.get("unit_test") or {}).get("root", ""),
+                                                     placeholder=projects.DEFAULT_UNIT_TEST["root"]
+                                                     ).props("outlined dense").classes("w-full")
+                    ui.label("仓库里的相对路径，每个模块一个子目录，没有会自动新建；留空时用 "
+                             f"{projects.DEFAULT_SWDD_DIR} 和 {projects.DEFAULT_UNIT_TEST['root']}。"
+                             "只改这两个目录不会让任务从头开始。").classes("wb-small")
 
         def doc_block(kind: str, d: dict[str, Any]) -> None:
             v = st["view"]
@@ -1565,7 +1622,9 @@ def register_pages(backend: Any) -> None:
             build_card.clear()
             with build_card:
                 with card("gap-4"):
-                    ui.label("编译与模块").classes("wb-h2 text-2xl")
+                    with ui.row().classes("w-full items-center"):
+                        ui.label("编译与模块").classes("wb-h2 text-2xl grow")
+                        ui.label("全部可选").classes("wb-muted")
                     with labeled("编译命令（可选）"):
                         w["build"] = ui.input(value=v["build"]["command"]).props("outlined dense").classes("w-full")
                         ui.label("编译门禁执行此命令。留空时由流程按需进入编译适配。").classes("wb-small")
@@ -1598,23 +1657,27 @@ def register_pages(backend: Any) -> None:
                     with ui.element("div").classes("wb-grid-2"):
                         with labeled("清理命令（可选）"):
                             w["clean"] = ui.input(value=v["build"].get("clean_command", "")).props("outlined dense").classes("w-full")
-                        with labeled("模块根目录 *"):
-                            w["roots"] = ui.input(value=", ".join(v["module_roots"])).props("outlined dense").classes("w-full")
+                        with labeled("模块根目录（可选）"):
+                            w["roots"] = ui.input(value=", ".join(v["module_roots"]), placeholder="留空时自动识别").props("outlined dense").classes("w-full")
                     mods = ui.label().classes("wb-small")
 
                     def show_mods(*_: Any) -> None:
-                        found = projects.modules_under(v["repo"], w["branch"].value, roots_list())
-                        mods.text = ("开发分支里识别到的模块：" + "、".join(m.split("/")[-1] for m in found)) if found \
-                            else "开发分支里，模块根目录下没有子文件夹（多个根目录用逗号分隔）"
+                        typed = roots_list()
+                        roots = projects.module_roots({"module_roots": typed}, v["repo"], w["branch"].value)
+                        found = projects.modules_under(v["repo"], w["branch"].value, roots)
+                        none = " SWDD 更新和单元验证会被跳过。"
+                        mods.text = (("" if typed else f"自动识别的模块根目录：{'、'.join(roots)}。")
+                                     + "开发分支里识别到的模块：" + "、".join(m.split("/")[-1] for m in found)) if found \
+                            else ("开发分支里，模块根目录下没有子文件夹（多个根目录用逗号分隔）。" if typed
+                                  else "没有自动识别到模块根目录，请填写。") + none
+                        mods.classes(**({"remove": "text-orange-700"} if found else {"add": "text-orange-700"}))
                     w["roots"].on_value_change(show_mods)
                     st["show_mods"] = show_mods
                     show_mods()
                     with labeled("编译说明（可选）"):
                         w["build_notes"] = ui.textarea(value=v["build"].get("notes", "")).props("outlined autogrow").classes("w-full")
-                    with ui.expansion("高级设置　SWDD 目录、worktree 根目录").classes("w-full").props("dense header-class=text-primary"):
-                        with labeled("SWDD 目录（单元验证时写入，没有会自动新建）"):
-                            w["swdd"] = ui.input(value=v["swdd_dir"]).props("outlined dense").classes("w-full")
-                        with labeled("worktree 根目录（每个任务一个工作目录）"):
+                    with ui.expansion("高级设置　worktree 根目录").classes("w-full").props("dense header-class=text-primary"):
+                        with labeled("worktree 根目录（可选；每个任务一个工作目录，留空时用默认目录）"):
                             w["wt"] = ui.input(value=v["worktree_root"]).props("outlined dense").classes("w-full")
                     ui.label("只改这一栏不会让进行中或已暂停的任务从头开始，后续步骤直接用新设置。").classes("wb-small")
 
@@ -1624,6 +1687,8 @@ def register_pages(backend: Any) -> None:
             v["target_branch"] = branch
             v["docs"] = projects.doc_info(v["repo"], branch, current)
             st["w"]["last"].text = f"最新提交：{projects.last_commit(v['repo'], branch)}"
+            v["swdd_dir"], ut = st["w"]["swdd"].value or "", st["w"]["ut"].value or ""      # keep what was typed
+            v["unit_test"] = {**projects.DEFAULT_UNIT_TEST, **(v.get("unit_test") or {}), "root": ut}
             render_docs()
             st["show_mods"]()
 
@@ -1638,9 +1703,10 @@ def register_pages(backend: Any) -> None:
                               **({"adapted": v["build"]["adapted"]} if v["build"].get("adapted") and
                                  (w["build"].value or "").strip() == v["build"].get("command") else {})},
                     "docs": {"srs": w["doc_srs"].value or "", "sad": w["doc_sad"].value or "",
-                             "swdd_dir": (w["swdd"].value or "").strip()},
+                             "swdd_dir": (w["swdd"].value or "").strip() or projects.DEFAULT_SWDD_DIR},
                     "module_roots": roots_list(),
-                    "unit_test": v.get("unit_test") or {"root": "unit_test", "deliverables": False}}
+                    "unit_test": {**projects.DEFAULT_UNIT_TEST, **(v.get("unit_test") or {}),
+                                  "root": (w["ut"].value or "").strip() or projects.DEFAULT_UNIT_TEST["root"]}}
 
         def show_problems(problems: list[str]) -> None:
             problems_box.clear()

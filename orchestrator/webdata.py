@@ -13,7 +13,7 @@ from typing import Any
 
 from orchestrator.machine import blocked_step
 from orchestrator.report import STATUS_TEXT
-from orchestrator.store import skips
+from orchestrator.store import merges, skips
 
 # Labels on the pages: "阻塞" for blocked (the CLI says 需要人工处理), and the review steps by what they review.
 WEB_STATUS = {**STATUS_TEXT, "blocked": "阻塞", "doc_update": "文档更新",
@@ -42,6 +42,13 @@ FAILED_OUTCOMES = ("fail", "conflict", "timeout", "agent_error", "env", "blocked
 
 def label(state: str | None) -> str:
     return WEB_STATUS.get(state or "", state or "-")
+
+
+NOT_MERGED = {"merging": "整理与推送"}            # states of an item that is not merged into the development branch
+
+
+def label_of(req: dict[str, Any], state: str | None) -> str:
+    return NOT_MERGED.get(state or "") if not merges(req) and state in NOT_MERGED else label(state)
 
 
 def is_history(req: dict[str, Any]) -> bool:
@@ -80,13 +87,13 @@ def where(req: dict[str, Any]) -> str:
 def status_text(req: dict[str, Any]) -> str:
     """'编码', '已暂停 · 设计方案 B', '阻塞 · 编译适配' … (the 未推送 mark is a separate chip)."""
     s = req["status"]
-    text = label(s)
+    text = label_of(req, s)
     if s in ("paused", "blocked"):
         at = where(req)
         if at and at != "new":
-            text += " · " + label(at)
+            text += " · " + label_of(req, at)
     elif s == "new" and req.get("resume_to"):
-        text += " · 等待继续：" + label(req["resume_to"])
+        text += " · 等待继续：" + label_of(req, req["resume_to"])
     return text
 
 
@@ -128,6 +135,9 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
                 notes.append("只更新 SWDD（跳过 SWE.4）")
             elif i == 4 and verify.get("skipped"):
                 notes.append("单元验证已跳过")
+        if name == "合并" and not merges(req):
+            name = "整理分支"
+            notes.append("不合并")
         out.append({"name": name, "state": state, "notes": notes,
                     "tone": tone(req) if state == "current" else ""})
     return out
@@ -141,6 +151,21 @@ def branch_info(req: dict[str, Any], entry: dict[str, Any]) -> dict[str, str]:
         return {"label": "本次使用的开发分支", "branch": req["target_branch"], "source": source}
     return {"label": "将使用", "branch": req.get("dev_branch") or entry.get("target_branch") or "（未设置）",
             "source": source}
+
+
+def merge_info(req: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    """The item's temporary branch and what it is merged into, for the top of the task page: {"temp": branch name or "",
+    "temp_note": why there is none / what became of it, "merge": bool, "target": development branch, "source"}."""
+    b, s, temp = branch_info(req, entry), req["status"], req.get("feature_branch") or ""
+    if not temp:
+        note = "没有创建" if s in HISTORY else "审核通过后创建"
+    elif s in ("cancelled", "rejected") or (s == "done" and merges(req) and req.get("branches_cleaned")):
+        note = "已删除"
+    elif not merges(req) and s in ("pending_acceptance", "done"):
+        note = "已保留"
+    else:
+        note = ""
+    return {"temp": temp, "temp_note": note, "merge": merges(req), "target": b["branch"], "source": b["source"]}
 
 
 def last_failure(req: dict[str, Any]) -> dict[str, Any] | None:
@@ -209,5 +234,5 @@ def short_time(iso: str, now: datetime | None = None) -> str:
 def timeline(req: dict[str, Any], now: datetime | None = None) -> list[dict[str, str]]:
     """Every status change, newest first."""
     return [{"time": short_time(h.get("time", ""), now), "full_time": h.get("time", "")[:19].replace("T", " "),
-             "actor": h.get("actor", ""), "from": label(h.get("from")), "to": label(h.get("to")),
+             "actor": h.get("actor", ""), "from": label_of(req, h.get("from")), "to": label_of(req, h.get("to")),
              "note": h.get("note", "")} for h in reversed(req.get("history") or [])]

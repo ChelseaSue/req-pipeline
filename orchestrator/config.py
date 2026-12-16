@@ -79,5 +79,9 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
         with open(extra, encoding="utf-8") as f:
             entry = yaml.safe_load(f) or {}
         projects.setdefault(extra.stem, entry)
+    from orchestrator.projects import default_worktree_root
+    for entry in projects.values():                  # optional setting: the default folder when left empty
+        if isinstance(entry, dict) and entry.get("repo") and not entry.get("worktree_root"):
+            entry["worktree_root"] = default_worktree_root(Path(entry["repo"]).name).as_posix()
     cfg["projects"] = projects
     return cfg

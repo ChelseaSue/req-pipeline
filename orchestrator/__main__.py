@@ -121,7 +121,7 @@ def cmd_package(a) -> None:
 
 
 def cmd_control(a) -> None:
-    """pause / continue / cancel: the same rules as the buttons of the 研发工作台 detail page."""
+    """pause / continue / cancel: the same rules as the buttons of the 软件开发工作台 detail page."""
     from orchestrator.web import Backend
     try:
         print(Backend(home()).control(a.id, a.cmd, a.note))
@@ -146,7 +146,7 @@ def cmd_new(a) -> None:
         skip = normalize_skip(a.skip or "")
     except ValueError as e:
         sys.exit(str(e))
-    req = make_store().create(project=a.project, skip=skip, **kw)
+    req = make_store().create(project=a.project, skip=skip, merge=a.merge, **kw)
     print(req["id"])
 
 
@@ -166,7 +166,7 @@ def cmd_show(a) -> None:
         print_review(r)
         return
     print(f"{r['id']} [{r['status']}] {r['title']}  （工程 {r['project']}，设计轮次 {r['design']['round']}）")
-    from orchestrator.store import skip_text
+    from orchestrator.store import merges, skip_text
     if skip_text(r):
         print(f"  跳过的流程：{skip_text(r)}")
     if r["block_reason"]:
@@ -179,7 +179,10 @@ def cmd_show(a) -> None:
     if r["feedback"]:
         print(f"  待处理反馈：{r['feedback']['from']} / {r['feedback']['kind']}：{r['feedback']['detail']}")
     if r["worktree"]:
-        print(f"  分支：{r['feature_branch']} -> {r['target_branch']}  worktree：{r['worktree']}")
+        into = r["target_branch"] if merges(r) else f"不合并（从 {r['target_branch']} 拉出，保留临时分支）"
+        print(f"  分支：{r['feature_branch']} -> {into}  worktree：{r['worktree']}")
+    else:
+        print("  完成后：" + ("合并进开发分支" if merges(r) else "不合并，保留临时分支"))
     if r["changed_modules"]:
         print(f"  改动模块：{', '.join(r['changed_modules'])}")
     print(f"  计数：{r['counters']}  一致推荐：{r['consensus']}  选定：{r['selected_proposal']}")
@@ -194,6 +197,16 @@ def print_review(r: dict) -> None:
     auto = auto_approve_info(r, auto_approve_minutes(load_config()))
     if auto:
         print(f"\n超时自动通过：{auto['reason']}")
+
+
+def cmd_cleanup(a) -> None:
+    """Apply the cleanup rules to what finished items left behind (housekeeping.cleanup)."""
+    from orchestrator import housekeeping
+    from orchestrator.executor import RealExecutor
+    cfg = load_config()
+    lines = housekeeping.cleanup(home(), cfg, make_store(), RealExecutor(cfg, home().runs), dry_run=a.dry_run)
+    head = "会清理：" if a.dry_run else "已清理："
+    print(head + ("\n  - " + "\n  - ".join(lines) if lines else "没有需要清理的"))
 
 
 def cmd_kick(a) -> None:
@@ -239,7 +252,7 @@ def _show_error(text: str) -> None:
     """Make a failure visible when there is no console to print to (lesson: the shortcut used to fail silently)."""
     if os.name == "nt":
         import ctypes
-        ctypes.windll.user32.MessageBoxW(0, text, "研发工作台", 0x10)
+        ctypes.windll.user32.MessageBoxW(0, text, "软件开发工作台", 0x10)
 
 
 def main() -> None:
@@ -290,6 +303,7 @@ def _main() -> None:
     s.add_argument("-c", "--criteria", action="append", help="验证准则，可重复")
     s.add_argument("--skip", default="", help="跳过的流程，逗号分隔：swe1（不更新 SRS）、swe2（不更新 SAD）、"
                                              "swe3（不更新 SWDD，同时跳过 swe4）、swe4（不做单元验证）；默认都不跳过")
+    s.add_argument("--merge", action="store_true", help="完成后合并进开发分支，并删除临时分支；默认不合并，保留临时分支")
     s.set_defaults(fn=cmd_new)
 
     sub.add_parser("list", help="列出需求和问题").set_defaults(fn=cmd_list)
@@ -300,6 +314,9 @@ def _main() -> None:
     s.set_defaults(fn=cmd_show)
 
     sub.add_parser("kick", help="在后台启动一次主循环（run --once）；已在运行时不重复启动").set_defaults(fn=cmd_kick)
+    s = sub.add_parser("cleanup", help="清理已结束任务留下的临时分支、设计快照、工作目录外的编译输出和过期日志")
+    s.add_argument("--dry-run", action="store_true", help="只列出会清理什么，不删除")
+    s.set_defaults(fn=cmd_cleanup)
     for name, text in (("pause", "暂停（正在运行的 agent 会被结束，这一步继续时重做）"),
                        ("continue", "继续已暂停的条目（暂停期间改过信息则从头开始）"),
                        ("cancel", "取消（结束运行、清理 worktree 和分支；不能再继续）")):
@@ -307,14 +324,14 @@ def _main() -> None:
         s.add_argument("id"); s.add_argument("--note", default="")
         s.set_defaults(fn=cmd_control)
 
-    s = sub.add_parser("serve", help="启动研发工作台网页（录入需求和问题、上传需求表、研发列表、项目信息）")
+    s = sub.add_parser("serve", help="启动软件开发工作台网页（录入需求和问题、上传需求表、研发列表、项目信息）")
     s.add_argument("--port", type=int, default=8765); s.add_argument("--open", action="store_true", help="启动后用应用窗口打开")
     s.add_argument("--wait-free", type=float, default=0, help="先等端口空出来（秒）：重启服务时接替正在退出的旧服务")
     s.set_defaults(fn=cmd_serve)
-    s = sub.add_parser("open", help="打开研发工作台：服务没在运行就先在后台启动，再弹出应用窗口")
+    s = sub.add_parser("open", help="打开软件开发工作台：服务没在运行就先在后台启动，再弹出应用窗口")
     s.add_argument("--port", type=int, default=8765)
     s.set_defaults(fn=cmd_open)
-    sub.add_parser("shortcut", help="在桌面创建“研发工作台”快捷方式").set_defaults(fn=cmd_shortcut)
+    sub.add_parser("shortcut", help="在桌面创建“软件开发工作台”快捷方式").set_defaults(fn=cmd_shortcut)
 
     s = sub.add_parser("approve", help="审核通过并选定方案")
     s.add_argument("id"); s.add_argument("--select", required=True, choices=["A", "B"]); s.add_argument("--comment", default="")

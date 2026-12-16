@@ -1,4 +1,4 @@
-"""研发工作台 look (UI v4 样式规范): colours, type, spacing and the few custom components (status chips, stage bar,
+"""软件开发工作台 look (UI v4 样式规范): colours, type, spacing and the few custom components (status chips, stage bar,
 bar charts), as one stylesheet added to every page. Quasar widgets are restyled here rather than one by one."""
 
 PRIMARY = "#2457D6"
@@ -40,6 +40,17 @@ a{color:var(--primary)}
 .wb-pre{white-space:pre-wrap;word-break:break-word}
 .wb-mono{font-family:Consolas,"Courier New",monospace;font-size:13px;background:var(--head);border-radius:8px;
   padding:10px 14px;white-space:pre-wrap;word-break:break-all}
+
+/* task page: 返回 and the task's buttons stay under the page header while the page scrolls; a long dialog keeps its
+   title and 关闭 */
+.wb-taskbar{position:sticky;top:72px;z-index:50;background:var(--bg);padding:12px 0;border-bottom:1px solid var(--line)}
+.wb-dlg-head{position:sticky;top:0;z-index:50;background:#fff;box-shadow:0 -24px 0 #fff;   /* covers the card padding above */
+  padding:12px 0;border-bottom:1px solid var(--line)}
+.wb-branches{display:grid;grid-template-columns:max-content 1fr;gap:8px 20px;align-items:center;font-size:15px;
+  color:var(--muted)}
+.wb-branches .k{font-weight:700;color:var(--text)}
+.wb-branch{font-family:Consolas,"Courier New",monospace;font-size:14px;color:var(--text);background:var(--head);
+  border-radius:6px;padding:3px 10px;word-break:break-all}
 
 /* buttons */
 .q-btn{border-radius:8px;text-transform:none;min-height:42px;font-weight:700;font-size:15px;padding:0 20px}

@@ -169,7 +169,7 @@ def test_app_window_is_placed_while_still_hidden(monkeypatch):
     assert launcher._target((2200, 1500), (3200, 2000)) == (500, 250, 2200, 1500)
     assert launcher._target((2200, 1500), (1920, 1080)) == (77, 43, 1766, 993)
     assert launcher._is_workbench("") and launcher._is_workbench("127.0.0.1_/")
-    assert launcher._is_workbench("任务列表 · 研发工作台") and not launcher._is_workbench("新标签页 - Microsoft Edge")
+    assert launcher._is_workbench("任务列表 · 软件开发工作台") and not launcher._is_workbench("新标签页 - Microsoft Edge")
 
     frames = [  # what _app_windows returns on each call: 7 = another Edge window, 9 = ours
         {7: (True, "新标签页")},                                                  # before the launch

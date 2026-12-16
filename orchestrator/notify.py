@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator.store import now_iso
+from orchestrator.store import merges, now_iso
 
 AUTO = "auto_approved"     # pending_approval -> doc_update by the orchestrator (no decision in time); sent with pending_approval
 DEFAULT_EVENTS = ("pending_approval", "blocked", "pending_acceptance", "done")
@@ -24,9 +24,17 @@ TITLE = {"pending_approval": "待审核", "blocked": "需要人工处理", "done
          "unrelated": "与软件无关，已结束", "pending_acceptance": "已合入，待验收", AUTO: "已自动通过审核"}
 
 
+def _delivered(req: dict[str, Any]) -> str:
+    art = req.get("artifacts") or {}
+    what = (f"已合并到 {req.get('target_branch')}（{art.get('merge_commit', '')[:8]}）" if merges(req)
+            else f"没有合并，改动在临时分支 {req.get('feature_branch')}（{art.get('delivered_commit', '')[:8]}）")
+    return f"{what}，改动模块：{', '.join(req.get('changed_modules') or []) or '无'}"
+
+
 def message(req: dict[str, Any], to: str, note: str, auto_minutes: int = 0) -> str:
     """Plain-text message, readable on a phone. Starts with [req-pipeline] (DingTalk keyword security)."""
-    lines = [f"[req-pipeline] {req['id']} {'问题 ' if req.get('kind') == 'bug' else ''}{req['title']}：{TITLE.get(to, to)}"]
+    title = "已完成开发（未合并），待验收" if to == "pending_acceptance" and not merges(req) else TITLE.get(to, to)
+    lines = [f"[req-pipeline] {req['id']} {'问题 ' if req.get('kind') == 'bug' else ''}{req['title']}：{title}"]
     if note.startswith("重新推送"):                   # same state again (待验收 / 已完成): only the push result
         lines.append(note[:300])
     elif to == "pending_approval":
@@ -62,25 +70,23 @@ def message(req: dict[str, Any], to: str, note: str, auto_minutes: int = 0) -> s
             lines.append(auto["reason"])
     elif to == AUTO:
         lines.append(note[:300])
-        lines.append(f"已开始开发；不同意可以在研发工作台详情页暂停后处理，或在 Claude Code 里说「暂停 {req['id']}」")
+        lines.append(f"已开始开发；不同意可以在软件开发工作台详情页暂停后处理，或在 Claude Code 里说「暂停 {req['id']}」")
     elif to == "blocked":
         lines.append(f"原因：{(req.get('block_reason') or note)[:300]}")
         lines.append(f"处理：在 Claude Code 里问「{req['id']} 为什么卡住」，再决定恢复或放弃")
     elif to == "pending_acceptance":
-        merge = (req.get("artifacts") or {}).get("merge_commit", "")
-        lines.append(f"已合并到 {req.get('target_branch')}（{merge[:8]}），改动模块：{', '.join(req.get('changed_modules') or []) or '无'}")
+        lines.append(_delivered(req))
         if req.get("push_pending"):
             lines.append(f"未推送到远程：{(req.get('push_problem') or '')[:200]}")
-        lines.append(f"验收：在研发工作台详情页「验收通过」或「退回重新分析」，或在 Claude Code 里说「{req['id']} 验收通过」"
+        lines.append(f"验收：在软件开发工作台详情页「验收通过」或「退回重新分析」，或在 Claude Code 里说「{req['id']} 验收通过」"
                      f"「{req['id']} 验收不通过，问题：……」")
     elif to == "done" and note.startswith("验收通过"):
         lines.append(note[:300])
     elif to == "done":
-        merge = (req.get("artifacts") or {}).get("merge_commit", "")
-        lines.append(f"已合并到 {req.get('target_branch')}（{merge[:8]}），改动模块：{', '.join(req.get('changed_modules') or []) or '无'}")
+        lines.append(_delivered(req))
         if req.get("push_pending"):
             lines.append(f"未推送到远程：{(req.get('push_problem') or '')[:200]}")
-            lines.append(f"处理：能连上远程后，在研发工作台详情页点「重新推送」，或在 Claude Code 里说「重新推送 {req['id']}」")
+            lines.append(f"处理：能连上远程后，在软件开发工作台详情页点「重新推送」，或在 Claude Code 里说「重新推送 {req['id']}」")
     else:
         lines.append(note[:300])
     return "\n".join(lines)

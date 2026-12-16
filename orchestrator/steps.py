@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from orchestrator import control, gitops, projects, scope
-from orchestrator.agents import STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
+from orchestrator.agents import MODEL, STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.machine import AGENT_STEPS, Outcome
 from orchestrator.store import KIND_LABEL, SKIP_SHORT, kind_of, now_iso, skips
@@ -108,9 +108,17 @@ class AgentSteps:
         repo = Path(p["repo"])
         base = req["design"].get("base_commit")
         if not base:
-            base = gitops.rev(repo, projects.item_branch(req, p))
+            base = gitops.rev(repo, projects.start_point(req, p)[0])
             req["design"]["base_commit"] = base            # saved with the step result
         return gitops.ensure_snapshot(repo, base, Path(p["worktree_root"]))
+
+    @staticmethod
+    def _origin(req: dict[str, Any]) -> str:
+        """Where the item's worktree was branched from, for the prompts."""
+        if req.get("start_branch"):
+            return (f"上一轮的临时分支 `{req['start_branch']}`（含上一轮的改动，还没有合并到开发分支 "
+                    f"`{req['target_branch']}`）")
+        return f"开发分支 `{req['target_branch']}` "
 
     def _docs(self, req: dict[str, Any]) -> dict[str, str]:
         """The SRS / SAD this project has ({"srs": path, "sad": path}, only those configured). Both are optional:
@@ -147,7 +155,9 @@ class AgentSteps:
     def _context(self, req: dict[str, Any], workspace: str | None = None) -> str:
         p = self._project(req)
         if workspace is None:
-            workspace = (f"当前目录是目标工程 `{req['project']}` 在开发分支 `{projects.item_branch(req, p)}` 上的只读快照"
+            start, own = projects.start_point(req, p)
+            where = f"上一轮的临时分支 `{own}`（还没有合并到开发分支）" if own else f"开发分支 `{projects.item_branch(req, p)}` "
+            workspace = (f"当前目录是目标工程 `{req['project']}` 在{where}上的只读快照"
                          f"（提交 `{req['design']['base_commit'][:12]}`）。")
         kind = kind_of(req)
         docs = self._docs(req)
@@ -176,7 +186,11 @@ class AgentSteps:
                       kind_label=KIND_LABEL[kind], id=req["id"], title=req["title"], source=self._source(req),
                       description=description, sections=sections, attachments=self._attachment_lines(req),
                       criteria=criteria, workspace=workspace, docs_line=docs_line, build_line=build_line,
-                      module_roots="、".join(f"`{r}`" for r in p.get("module_roots", [])) or "（未配置）")
+                      module_roots="、".join(f"`{r}`" for r in self._roots(req)) or "（未配置）")
+
+    def _roots(self, req: dict[str, Any]) -> list[str]:
+        p = self._project(req)
+        return projects.module_roots(p, p.get("repo") or "", projects.item_branch(req, p))
 
     def _fields(self, req: dict[str, Any]) -> dict[str, dict[str, Any]]:
         from orchestrator.reqsheet import load_fields
@@ -254,7 +268,12 @@ class AgentSteps:
         if res.error_kind == STOPPED:
             return Outcome("stopped", message="已按人工请求停止", run=run)
         kind = "timeout" if res.error_kind == TIMEOUT else "agent_error"
-        return Outcome(kind, message=f"{res.error_kind}: {res.error}", run=run)
+        hint = ""
+        if res.error_kind == MODEL:            # BUG-002: a configuration problem, say how to fix it
+            hint = ("。agent 配置的模型用不了：多半是命令行版 codex / claude 太旧，不认识这个模型（VS Code 扩展自带的版本可能更新），"
+                    "先运行 `codex --version` 查看，升级用 `npm install -g @openai/codex@latest`（Claude Code 用 "
+                    "`npm install -g @anthropic-ai/claude-code@latest`）；或在 projects.yaml 的 agents 下把 model 换成可用的模型。处理后恢复")
+        return Outcome(kind, message=f"{res.error_kind}: {res.error}{hint}", run=run)
 
     # ---------------------------------------------------------- 4a: design
     def _design(self, step: str, req: dict[str, Any]) -> Outcome:
@@ -271,9 +290,14 @@ class AgentSteps:
             previous = Path(prev_file).read_text(encoding="utf-8") if prev_file and Path(prev_file).exists() else "（上一轮方案缺失）"
             if merged:
                 files = "、".join(f"`{f}`" for f in merged.get("changed_files") or []) or "（未记录）"
+                target = merged.get("target_branch") or ""
+                if merged.get("merged") is False:
+                    done, where = "已经完成（没有合并）", (f"提交在临时分支 `{merged.get('feature_branch')}`（提交 "
+                                  f"`{(merged.get('commit') or '')[:12]}`），没有合并进开发分支 `{target}`")
+                else:
+                    done, where = "已经合入", f"合入开发分支 `{target}`（合并提交 `{(merged.get('merge_commit') or '')[:12]}`）"
                 rework = render(prompt_file("design_reopen.md"), round=rnd, comment=prev.get("comment", ""),
-                                previous=previous, selected=own or "?", target_branch=merged.get("target_branch") or "",
-                                merge_commit=(merged.get("merge_commit") or "")[:12], changed_files=files)
+                                previous=previous, selected=own or "?", done=done, where=where, changed_files=files)
             else:
                 rework = render(prompt_file("design_rework.md"), round=rnd, comment=prev.get("comment", ""), previous=previous)
         bug = kind_of(req) == "bug"
@@ -350,7 +374,7 @@ class AgentSteps:
             return Outcome("agent_error", message=f"找不到选定方案 {sel} 的文件：{f}")
         must_fix = self._review_guidance(req, sel)
 
-        workspace = (f"当前目录是本需求的 worktree（分支 `{req['feature_branch']}`，从开发分支 `{req['target_branch']}` 拉出），"
+        workspace = (f"当前目录是本需求的 worktree（分支 `{req['feature_branch']}`，从{self._origin(req)}拉出），"
                      f"直接在这里修改文件。")
         steps = []
         if srs:
@@ -527,7 +551,7 @@ class AgentSteps:
         else:
             self_build = ("工程还没有编译命令（开发完成后由编译适配步骤确定）：不要运行任何命令，`self_build.ran` 填 false。")
             build_rule = "工程还没有编译命令：不要运行任何命令。"
-        workspace = (f"当前目录是本需求的 worktree（分支 `{req['feature_branch']}`，从开发分支 `{req['target_branch']}` 拉出），"
+        workspace = (f"当前目录是本需求的 worktree（分支 `{req['feature_branch']}`，从{self._origin(req)}拉出），"
                      + (f"{updated_names} 已更新并提交，" if updated else "") + "直接在这里修改代码。")
         prompt = render(prompt_file("develop.md"), context=self._context(req, workspace), selected=sel,
                         review_comment=req["review_comment"] or "（无）", must_fix=must_fix, proposal=proposal,
@@ -536,7 +560,7 @@ class AgentSteps:
                         kind_note=BUG_NOTES["develop"] if bug else "")
         doc_dirs = sorted({Path(v).parent.as_posix() for v in have.values()}
                           | ({Path(docs["swdd_dir"]).as_posix()} if docs.get("swdd_dir") else set()))
-        doc_dirs.append(Path(p.get("unit_test", {}).get("root", "unit_test")).as_posix())
+        doc_dirs.append(Path((p.get("unit_test") or {}).get("root") or "unit_test").as_posix())
         rules = render(prompt_file("rules_code.md"), docs="`、`".join(doc_dirs) or "docs", build_rule=build_rule)
         tools = ["Read", "Glob", "Grep", "Edit", "Write"]
         if configured:                    # only a command the user configured may be run by the agent
@@ -684,7 +708,7 @@ class AgentSteps:
 
     # ---------------------------------------------------------- 4d: unit_verify
     def _module_path(self, req: dict[str, Any], module: str, wt: Path) -> str | None:
-        for root in self._project(req).get("module_roots", []):
+        for root in projects.module_roots(self._project(req), wt, "HEAD"):
             if (wt / root / module).is_dir():
                 return f"{Path(root).as_posix()}/{module}"
         return None
@@ -785,8 +809,8 @@ class AgentSteps:
         p = self._project(req)
         docs = p.get("docs", {})
         ut = p.get("unit_test", {})
-        ut_root = Path(ut.get("root", "unit_test")).as_posix()
-        swdd_dir = Path(docs.get("swdd_dir", "docs/swdd")).as_posix()
+        ut_root = Path(ut.get("root") or "unit_test").as_posix()
+        swdd_dir = Path(docs.get("swdd_dir") or projects.DEFAULT_SWDD_DIR).as_posix()
         wt = Path(req["worktree"])
         skip = skips(req)
         if "swe3" in skip:                          # skipping SWE.3 also skips SWE.4 (store.normalize_skip)
@@ -796,8 +820,12 @@ class AgentSteps:
         work = "详细设计更新" if swdd_only else "单元验证"
         modules = req.get("changed_modules") or []
         if not modules:
-            return Outcome("ok", {"modules": [], "design_deviation": "", "skipped": True},
-                           f"本次没有改动任何模块（只改了模块根目录下的单独文件或文档），跳过{work}")
+            msg = f"本次没有改动任何模块（只改了模块根目录下的单独文件或文档），跳过{work}"
+            roots = projects.module_roots(p, wt, "HEAD")
+            if wt.is_dir() and not projects.modules_under(wt, req["feature_branch"], roots):     # say it: nothing is ever verified
+                msg = (f"没有识别到模块（模块根目录{'（' + '、'.join(roots) + '）下没有模块文件夹' if roots else '没有设置，也没有识别到'}），"
+                       f"跳过{work}；请在「项目信息 → 编译与模块」检查模块根目录")
+            return Outcome("ok", {"modules": [], "design_deviation": "", "skipped": True}, msg)
         if not swdd_only:
             gitops.ensure_excludes(Path(p["repo"]), [f"{ut_root}/*/build/", "cscope.out", "cscope.in.out",
                                                      "cscope.po.out", "cscope.files", "cppcheck-addon-ctu-file-list",

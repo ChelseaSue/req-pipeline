@@ -58,6 +58,12 @@ def skips(req: dict[str, Any]) -> set[str]:
     return s | {"swe4"} if "swe3" in s else s
 
 
+def merges(req: dict[str, Any]) -> bool:
+    """Whether the finished work is merged into the development branch (chosen when the item is created, default no;
+    user request 2026-12-16). Items created before the choice existed were submitted to be merged."""
+    return req.get("merge", True) is not False
+
+
 def skip_text(req: dict[str, Any]) -> str:
     """'SWE.1、SWE.4' or ''."""
     return "、".join(SKIP_SHORT[k] for k in SKIP_KEYS if k in skips(req))
@@ -83,7 +89,7 @@ RETRY_S, RETRY_STEP_S = 5.0, 0.05
 def _retry(fn: Callable[[], Any]) -> Any:
     """Run a file operation, retrying briefly on PermissionError.
 
-    On Windows, replacing or opening a file fails with "access denied" while another process (the 研发工作台 page
+    On Windows, replacing or opening a file fails with "access denied" while another process (the 软件开发工作台 page
     refreshes every 5 s, an editor, the virus scanner) has it open at that moment. Once this killed the background
     loop when it moved BUG-001 out of the queue (lesson 29); such a clash lasts milliseconds.
     """
@@ -202,7 +208,7 @@ class Store:
     # ------------------------------------------------------------ creation and transitions
     def create(self, *, title: str, description: str, acceptance_criteria: list[str], project: str,
                source_req_id: str = "", attributes: dict[str, str] | None = None, kind: str = "requirement",
-               attachments: list[tuple[str, bytes]] | None = None, skip: Any = None,
+               attachments: list[tuple[str, bytes]] | None = None, skip: Any = None, merge: bool = False,
                actor: str = "frontend") -> dict[str, Any]:
         problems = self.check_attachments(attachments or [])
         if problems:
@@ -219,6 +225,7 @@ class Store:
                 "source_req_id": source_req_id,        # the company requirement ID (traceability), may be empty
                 "attributes": dict(attributes or {}),  # other fields of the company template (type, ASIL, ...)
                 "skip": skip,                          # SKIP_KEYS this item leaves out (SRS / SAD / SWDD / unit verify)
+                "merge": bool(merge),                  # merge into the development branch when done; else keep the branch
                 "status": "new", "created_at": t, "updated_at": t,
                 "design": {"round": 1}, "reviews": {}, "consensus": None,
                 "selected_proposal": None, "review_comment": "", "previous_rounds": [],
@@ -231,7 +238,8 @@ class Store:
             }
             self._history(req, actor, None, "new",
                           f"{KIND_LABEL[kind]}录入" + (f"（{source_req_id}）" if source_req_id else "")
-                          + (f"；跳过 {skip_text(req)}" if skip else ""))
+                          + (f"；跳过 {skip_text(req)}" if skip else "")
+                          + ("；完成后合并进开发分支" if merge else "；完成后不合并，保留临时分支"))
             self.save(req)
             return req
 

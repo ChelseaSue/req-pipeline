@@ -20,7 +20,7 @@ def store(tmp_path):
 
 
 def new_req(store, title="长按熄灭"):
-    return store.create(title=title, description="d", acceptance_criteria=["c"], project="demo-fw")["id"]
+    return store.create(title=title, description="d", acceptance_criteria=["c"], project="demo-fw", merge=True)["id"]
 
 
 def settle(wf, limit=100):
@@ -48,7 +48,7 @@ def test_accept_closes_and_keeps_the_unpushed_mark(store):
     wf.accept(rid, "台架上验过")
     r = store.load(rid)
     assert r["status"] == "done" and r["push_pending"] and r["acceptance_comment"] == "台架上验过"
-    assert r["history"][-1]["note"] == "验收通过，关闭任务：台架上验过" and r["history"][-1]["actor"] == "human"
+    assert r["history"][-1]["note"] == "验收通过，关闭任务：台架上验过；未推送：临时分支保留，重新推送成功后删除" and r["history"][-1]["actor"] == "human"
     with pytest.raises(ActionError):
         wf.accept(rid)                                                      # only from pending_acceptance
 

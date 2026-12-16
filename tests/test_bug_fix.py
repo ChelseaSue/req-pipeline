@@ -31,7 +31,7 @@ def test_bug_ids_attachments_and_queue_order(tmp_path):
                   attachments=[("image.png", PNG), ("image.png", PNG), ("../log.txt", b"log")])
     r2 = s.create(title="需求2", description="", acceptance_criteria=[], project="p")
     assert (r1["id"], b1["id"], r2["id"]) == ("REQ-001", "BUG-001", "REQ-002")
-    assert b1["kind"] == "bug" and b1["history"][0]["note"] == "问题录入"
+    assert b1["kind"] == "bug" and b1["history"][0]["note"].startswith("问题录入；")
     assert [a["name"] for a in b1["attachments"]] == ["image.png", "image-2.png", "log.txt"]
     assert (tmp_path / "attachments" / "BUG-001" / "image-2.png").read_bytes() == PNG
     assert [r["id"] for r in s.all()] == ["REQ-001", "BUG-001", "REQ-002"]      # submission order, both kinds
@@ -58,7 +58,7 @@ def only_bug(store, rid):
     """The env fixture queues REQ-001; take it out of the way and queue a bug instead."""
     req = store.load(rid)
     store.transition(req, "rejected", "test", "not part of this test")
-    return store.create(title="长按 3 秒不熄灭", project="demo", kind="bug", attachments=[("波形.png", PNG), ("log.txt", b"E 42")],
+    return store.create(title="长按 3 秒不熄灭", project="demo", merge=True, kind="bug", attachments=[("波形.png", PNG), ("log.txt", b"E 42")],
                         **{k: v for k, v in reqsheet.to_requirement(bug_values(), reqsheet.load_fields(None, "bug"),
                                                                      kind="bug").items() if k not in ("title", "kind")})["id"]
 
