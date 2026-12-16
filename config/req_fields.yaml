@@ -6,7 +6,7 @@
 #            requirement's own fields; everything else is kept under `attributes`)
 # label      Chinese label shown on the page
 # headers    keywords used to recognise the column of an uploaded sheet (matched ignoring case, spaces, line breaks)
-# type       text | textarea | select
+# type       text | textarea | select | attachments (files: uploaded or pasted on the page, not a sheet column)
 # options    select values; `options_draft: true` = not yet checked against the template, unknown values only warn
 # required   empty value blocks submission
 # show_if    shown / required only when another field has one of the given values
@@ -93,3 +93,7 @@ fields:
     type: select
     options: [reuse, new, modify]
     options_draft: true
+  - key: attachments
+    label: 附件
+    type: attachments
+    hint: 作为需求的补充信息；可上传或在页面上粘贴（Ctrl+V）多个图片、文件：截图、客户文档、时序图、信号表等

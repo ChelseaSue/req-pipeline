@@ -646,8 +646,8 @@ def register_pages(backend: Any) -> None:
             ui.space()
             btn("下载表格模板", lambda: ui.download.content(backend.template(kind), f"{label}表模板.xlsx"))
         ui.separator()
-        if kind == "bug":
-            ui.label("表格导入不含附件：需要截图、日志等附件的问题，请用「单条录入」提交。").classes("wb-muted")
+        if any(f["type"] == "attachments" for f in backend.fields(kind)):
+            ui.label(f"表格导入不含附件：需要带截图、文件等附件的{label}，请用「单条录入」提交。").classes("wb-muted")
         merge = merge_box((backend.cfg()["projects"].get(project or "") or {}).get("target_branch", ""))
         skip = skip_box()
         ui.label("这里的合并和跳过设置对本次导入的全部条目生效。").classes("wb-small")

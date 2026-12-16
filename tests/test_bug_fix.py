@@ -155,6 +155,31 @@ def test_submit_bug_with_attachments_and_remember_the_folder(repo, home):
     assert Backend(home).ui_state()["last_folder"] == "D:/work"
 
 
+def test_requirement_takes_attachments_too(repo, home):
+    from tests.test_web_backend import FORM
+    b = Backend(home, kick=lambda h: "x")
+    b.register_project(detected(repo, home))
+    field = next(f for f in b.fields("requirement") if f["type"] == "attachments")      # puts the box on the page
+    assert field["label"] == "附件"
+    rid, check = b.submit(FORM, "demo", attachments=[("时序.png", PNG), ("信号表.txt", b"KEY 1")])
+    r = b.store().load(rid)
+    assert check.errors == [] and [a["name"] for a in r["attachments"]] == ["时序.png", "信号表.txt"]
+    assert "attachments" not in r["attributes"] and (home.attachments / rid / "时序.png").read_bytes() == PNG
+    assert b.parse_upload(b.template("requirement"), "t.xlsx", "requirement")[1] == []   # not a column of the sheet
+
+
+def test_requirement_attachments_reach_the_design(env):
+    h, cfg, store, wf, runner, rid = env
+    req = store.load(rid)
+    req["attachments"] = store.add_attachments(req, [("波形.png", PNG)])
+    store.save(req)
+    runner.results.update({"design_a": analysis(), "design_b": analysis()})              # the file is in the workspace
+    to_approval(wf)
+    assert store.load(rid)["status"] == "pending_approval", store.load(rid)["block_reason"]
+    p = runner.calls[0]["prompt"]
+    assert "`.req-attachments/波形.png`（图片" in p and "附件是需求的补充信息" in p
+
+
 def test_cli_new_bug(tmp_path, repo):
     import subprocess
     import sys
