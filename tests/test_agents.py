@@ -150,6 +150,17 @@ def test_doctor_warns_when_the_codex_cli_is_older_than_the_client(tmp_path):
     assert codex_behind("codex-cli 0.172.0", tmp_path / "none.json") == ""
 
 
+def test_codex_gets_the_image_attachments_with_the_prompt(tmp_path):
+    """Lesson 61. Tried with codex-cli 0.177.4: a name with a comma is split into two files."""
+    from orchestrator.agents import StepPolicy, _claude_args, _codex_args
+    s, policy = AgentSpec(cli="codex"), StepPolicy(images=[".req-attachments/波形 1.png", ".req-attachments/a,b.png"])
+    args = _codex_args(s, policy, tmp_path, tmp_path / "s.json", tmp_path / "o.json")
+    assert [a for a in args if a.startswith("--image")] == ["--image=.req-attachments/波形 1.png"] and args[-1] == "-"
+    schema = tmp_path / "s.json"
+    schema.write_text("{}", encoding="utf-8")
+    assert not any(a.startswith("--image") for a in _claude_args(AgentSpec(cli="claude"), policy, schema, None))
+
+
 def test_codex_model_and_effort_come_from_the_config(tmp_path):
     from orchestrator.agents import StepPolicy, _codex_args, spec_from_config
     cfg = {"agents": {"agent2": {"cli": "codex", "model": "gpt-6.2-sol", "effort": "high"}}}

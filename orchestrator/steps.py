@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -266,11 +267,19 @@ class AgentSteps:
             if src.is_file() and not (dest / a["name"]).exists():
                 shutil.copyfile(src, dest / a["name"])
 
+    @staticmethod
+    def _images(req: dict[str, Any], workdir: Path) -> list[str]:
+        """The image attachments in the workspace, handed to Codex with the prompt (lesson 61). Claude opens them itself."""
+        paths = [f"{ATTACH_DIR}/{a['name']}" for a in req.get("attachments") or []
+                 if Path(a["name"]).suffix.lower() in IMAGE_EXTS]
+        return [p for p in paths if (Path(workdir) / p).is_file()]
+
     def _call(self, step: str, req: dict[str, Any], prompt: str, rules: str, schema: dict[str, Any],
               workdir: Path, policy: StepPolicy, log_name: str | None = None) -> tuple[AgentResult, dict[str, Any]]:
         """log_name defaults to <step>.r<round> (design/review); later steps pass <step>.<n>."""
         agent = AGENT_STEPS[step]
         self._place_attachments(req, workdir)
+        policy = replace(policy, images=self._images(req, workdir))
         log_base = self.home.runs / req["id"] / (log_name or f"{step}.r{req['design']['round']}")
         res = self.runner(agent, spec_from_config(self.cfg, agent), prompt, workdir=workdir,
                           timeout_s=self.cfg.get("timeouts", {}).get(step, 2400 if step == "build_setup" else 1200),

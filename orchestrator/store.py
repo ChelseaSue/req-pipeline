@@ -75,7 +75,7 @@ def kind_of(req: dict[str, Any]) -> str:
 
 
 def safe_filename(name: str) -> str:
-    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", Path(str(name)).name).strip(" .")
+    name = re.sub(r'[\\/:*?"<>|,\x00-\x1f]+', "_", Path(str(name)).name).strip(" .")
     return name or "file"
 
 

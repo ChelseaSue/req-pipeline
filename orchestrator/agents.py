@@ -56,6 +56,7 @@ class StepPolicy:
     disallowed_tools: list[str] = field(default_factory=list)
     codex_sandbox: str = "read-only"                          # read-only | workspace-write
     add_dirs: list[str] = field(default_factory=list)          # claude --add-dir: readable outside the workdir
+    images: list[str] = field(default_factory=list)            # codex -i: shown with the prompt; relative to the workdir
 
 
 @dataclass
@@ -130,6 +131,9 @@ def _codex_args(spec: AgentSpec, policy: StepPolicy, workdir: Path, schema_path:
         args += ["-m", spec.model]
     if spec.effort:                            # explicit, so it does not depend on each machine's ~/.codex/config.toml
         args += ["-c", f'model_reasoning_effort="{spec.effort}"']
+    for image in policy.images:                # one option each, joined with "=": a bare -i also takes the arguments after it
+        if "," not in image:                   # codex splits the value at commas; such a file is only named in the prompt
+            args.append(f"--image={image}")
     return args + ["-"]                        # "-": read the prompt from stdin
 
 

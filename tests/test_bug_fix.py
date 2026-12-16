@@ -28,14 +28,14 @@ def test_bug_ids_attachments_and_queue_order(tmp_path):
     s = Store(tmp_path / "requirements", tmp_path / "e.jsonl")
     r1 = s.create(title="需求", description="", acceptance_criteria=[], project="p")
     b1 = s.create(title="问题", description="", acceptance_criteria=[], project="p", kind="bug",
-                  attachments=[("image.png", PNG), ("image.png", PNG), ("../log.txt", b"log")])
+                  attachments=[("image.png", PNG), ("image.png", PNG), ("../lo,g.txt", b"log")])
     r2 = s.create(title="需求2", description="", acceptance_criteria=[], project="p")
     assert (r1["id"], b1["id"], r2["id"]) == ("REQ-001", "BUG-001", "REQ-002")
     assert b1["kind"] == "bug" and b1["history"][0]["note"].startswith("问题录入；")
-    assert [a["name"] for a in b1["attachments"]] == ["image.png", "image-2.png", "log.txt"]
+    assert [a["name"] for a in b1["attachments"]] == ["image.png", "image-2.png", "lo_g.txt"]
     assert (tmp_path / "attachments" / "BUG-001" / "image-2.png").read_bytes() == PNG
     assert [r["id"] for r in s.all()] == ["REQ-001", "BUG-001", "REQ-002"]      # submission order, both kinds
-    assert s.attachment_path("BUG-001/log.txt") and s.attachment_path("../requirements/REQ-001.json") is None
+    assert s.attachment_path("BUG-001/lo_g.txt") and s.attachment_path("../requirements/REQ-001.json") is None
     with pytest.raises(ValueError, match="附件最多"):
         s.create(title="x", description="", acceptance_criteria=[], project="p", kind="bug",
                  attachments=[(f"{i}.txt", b"x") for i in range(MAX_ATTACHMENTS + 1)])
@@ -177,6 +177,7 @@ def test_requirement_attachments_reach_the_design(env):
     to_approval(wf)
     assert store.load(rid)["status"] == "pending_approval", store.load(rid)["block_reason"]
     p = runner.calls[0]["prompt"]
+    assert all(c["policy"].images == [".req-attachments/波形.png"] for c in runner.calls)  # agents.py: codex --image
     assert "`.req-attachments/波形.png`（图片" in p and "附件是需求的补充信息" in p
 
 
