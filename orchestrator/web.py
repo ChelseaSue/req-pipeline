@@ -12,6 +12,7 @@ from typing import Any
 import time
 import json
 import re
+from functools import partial
 
 import yaml
 
@@ -273,6 +274,12 @@ class Backend:
                 "suggested": recs.pop() if len(recs) == 1 else None, "unrelated": unrelated_sides(r),
                 "previous": [{"round": p["round"], "comment": p.get("comment", "")} for p in r.get("previous_rounds") or []]}
 
+    def approval_plan(self, rid: str, side: str) -> list[str]:
+        """The steps that run after approving proposal `side`, with this item's settings."""
+        from orchestrator.steps import plan_after_approval
+        r = self.store().load(rid)
+        return plan_after_approval((self.cfg().get("projects") or {}).get(r["project"]) or {}, r, side)
+
     def proposal_text(self, rid: str, side: str) -> str:
         """Full text of proposal A / B of the current design round ("" when the file is gone)."""
         f = (self.store().load(rid)["design"].get(side) or {}).get("file") or ""
@@ -476,9 +483,20 @@ class Backend:
     def scan_folder(self, path: str) -> dict[str, Any]:
         return projects.scan(path)
 
-    def project_view(self, repo: str, target: str | None = None) -> dict[str, Any]:
+    def project_view(self, repo: str, target: str | None = None, results: dict | None = None) -> dict[str, Any]:
         """What the page shows for one repository: recognised contents, overlaid with the registered settings
-        when the repository is already registered ("registered": its name; "readonly": written in projects.yaml)."""
+        when the repository is already registered ("registered": its name; "readonly": written in projects.yaml).
+        `results`: filled with the git results read here, for drawing the page with gitops.reuse(results)."""
+        with gitops.reuse({} if results is None else results):
+            info = self._project_view(repo, target)
+            if not info["fatal"]:                    # what the page asks while it is drawn
+                r, b = info["repo"], info["target_branch"]
+                gitops.ahead(*(partial(projects.doc_state, r, b, d["value"]) for d in info["docs"].values()),
+                             partial(projects.dir_state, r, b, info["swdd_dir"]),
+                             partial(projects.dir_state, r, b, info["unit_test"].get("root") or ""))
+            return info
+
+    def _project_view(self, repo: str, target: str | None) -> dict[str, Any]:
         name = self.project_by_repo(repo)
         entry = self.cfg()["projects"].get(name) if name else None
         info = projects.inspect_repo(repo, self.home, target or (entry or {}).get("target_branch"))
@@ -491,7 +509,14 @@ class Backend:
             if "module_roots" in entry:               # may be left empty on purpose: recognised automatically
                 info["module_roots"] = entry["module_roots"] or []
             docs = entry.get("docs") or {}
-            info["swdd_dir"] = docs.get("swdd_dir") or info["swdd_dir"]
+            info["swdd_dir"] = docs.get("swdd_dir") or ""
+            # Earlier versions stored the default folder when nothing was typed: show it as empty until it exists.
+            branch = info["target_branch"]
+            if info["swdd_dir"] == info["swdd_default"] and projects.dir_state(repo, branch, info["swdd_dir"]) == "new":
+                info["swdd_dir"] = ""
+            root = info["unit_test"].get("root") or ""
+            if root == projects.DEFAULT_UNIT_TEST["root"] and projects.dir_state(repo, branch, root) == "new":
+                info["unit_test"] = {**info["unit_test"], "root": ""}
             info["docs"] = projects.doc_info(repo, info["target_branch"], {k: docs.get(k, "") for k in projects.DOC_KINDS})
         return info
 
@@ -503,6 +528,10 @@ class Backend:
         Markdown and remembers the Word file in docs.<kind>_source. Raises docconv.ConversionError.
         """
         entry = {**entry, "docs": dict(entry.get("docs") or {})}
+        if entry["docs"].get("swdd_dir"):             # a full path inside the repository is stored as a relative one
+            entry["docs"]["swdd_dir"] = projects.repo_dir(entry["repo"], entry["docs"]["swdd_dir"])
+        if (entry.get("unit_test") or {}).get("root"):
+            entry["unit_test"] = {**entry["unit_test"], "root": projects.repo_dir(entry["repo"], entry["unit_test"]["root"])}
         repo, branch, files = entry["repo"], entry.get("target_branch", ""), {}
         for kind in projects.DOC_KINDS:
             p = entry["docs"].get(kind) or ""
@@ -518,7 +547,9 @@ class Backend:
 
     def save_project_info(self, entry: dict[str, Any], uploads: dict[str, bytes] | None = None
                           ) -> tuple[str | None, list[str], str]:
-        """Validate, commit the new documents to the development branch, register. Returns (name, problems, commit)."""
+        """Validate, create the missing SWDD / SWUV folders, commit the new documents to the development branch,
+        register. Returns (name, problems, commit)."""
+        self.created_dirs = []
         name = projects.safe_name(entry.get("name") or Path(entry["repo"]).name)
         if name in self.handwritten():
             return None, [f"工程 {name} 写在 projects.yaml 里，页面不修改它；请直接编辑该文件"], ""
@@ -533,6 +564,9 @@ class Backend:
         except docconv.ConversionError as e:
             return None, [str(e)], ""
         problems = projects.validate_project(entry, pending=set(files))
+        if problems:
+            return None, problems, ""
+        self.created_dirs, problems = projects.create_output_dirs(entry)
         if problems:
             return None, problems, ""
         sha = ""
@@ -555,6 +589,8 @@ class Backend:
         return name, [], sha
 
     # ---------------------------------------------------------- project settings changed under items in progress
+    saved_note = ""                   # "已保存…", shown once by the next 项目信息 page
+    created_dirs: list[str] = []      # folders the last save_project_info created (for the page)
     restart_notes: list[str] = []     # what the last save_project_info did to items in progress (for the page)
 
     @staticmethod

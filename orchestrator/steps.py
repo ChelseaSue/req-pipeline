@@ -20,7 +20,7 @@ from orchestrator import control, gitops, projects, scope
 from orchestrator.agents import MODEL, STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.machine import AGENT_STEPS, Outcome
-from orchestrator.store import KIND_LABEL, SKIP_SHORT, kind_of, now_iso, skips
+from orchestrator.store import KIND_LABEL, SKIP_SHORT, kind_of, merges, now_iso, skips
 
 PROMPTS = CODE_ROOT / "prompts"
 SCHEMAS = CODE_ROOT / "schemas"
@@ -49,6 +49,39 @@ BUG_NOTES = {
     "unit_verify": ("**这是问题修复**：确保至少有一个用例覆盖本问题的触发条件（复现场景，见上文的复现步骤），"
                     "并在 `notes` 里写明是哪个用例。\n\n"),
 }
+
+
+def configured_docs(project: dict[str, Any]) -> dict[str, str]:
+    docs = project.get("docs") or {}
+    return {k: Path(docs[k]).as_posix() for k in DOC_NAMES if docs.get(k)}
+
+
+def docs_to_update(project: dict[str, Any], req: dict[str, Any], side: str = "") -> dict[str, str]:
+    """The documents doc_update changes for this item when proposal `side` (default: the selected one) is carried
+    out: the project's, minus the skipped ones, and for a bug fix only those the analysis says it changes."""
+    s = skips(req)
+    docs = {k: v for k, v in configured_docs(project).items() if DOC_SKIP[k] not in s}
+    if kind_of(req) == "bug":
+        impact = ((req.get("design") or {}).get(side or req.get("selected_proposal") or "") or {}).get("doc_impact") or {}
+        docs = {k: v for k, v in docs.items() if impact.get(k)}
+    return docs
+
+
+def plan_after_approval(project: dict[str, Any], req: dict[str, Any], side: str) -> list[str]:
+    """What runs once proposal `side` is approved, for the confirmation dialog: only the steps that will do something
+    with this item's settings (lesson 59: a fixed text listed steps the item skips)."""
+    docs, s = docs_to_update(project, req, side), skips(req)
+    out = ["建临时分支"]
+    if docs:
+        out.append("更新 " + " / ".join(k.upper() for k in docs))
+    out.append("编码")
+    if not projects.effective_build(project, req)[0]:
+        out.append("编译适配")
+    out.append("编译门禁")
+    if "swe3" not in s:
+        out.append("更新 SWDD" if "swe4" in s else "SWDD 与单元验证")
+    out.append("合并与推送" if merges(req) else "整理临时分支并保留（不合并）")
+    return out
 
 
 def doc_impact_text(impact: dict[str, Any] | None) -> str:
@@ -124,8 +157,7 @@ class AgentSteps:
         """The SRS / SAD this project has ({"srs": path, "sad": path}, only those configured). Both are optional:
         without them the requirement is designed and developed from the requirement itself and the code, and no
         document is created or updated."""
-        docs = self._project(req).get("docs") or {}
-        return {k: Path(docs[k]).as_posix() for k in DOC_NAMES if docs.get(k)}
+        return configured_docs(self._project(req))
 
     def _skipped_docs(self, req: dict[str, Any]) -> dict[str, str]:
         """The project's documents this item leaves alone because it skips SWE.1 / SWE.2."""
@@ -133,13 +165,7 @@ class AgentSteps:
         return {k: v for k, v in self._docs(req).items() if DOC_SKIP[k] in s}
 
     def _updated_docs(self, req: dict[str, Any]) -> dict[str, str]:
-        """The documents doc_update changes for this item: the project's, minus the skipped ones, and for a bug fix
-        only those the approved analysis says it changes."""
-        docs = {k: v for k, v in self._docs(req).items() if k not in self._skipped_docs(req)}
-        if kind_of(req) == "bug":
-            impact = (req["design"].get(req.get("selected_proposal") or "") or {}).get("doc_impact") or {}
-            docs = {k: v for k, v in docs.items() if impact.get(k)}
-        return docs
+        return docs_to_update(self._project(req), req)
 
     @staticmethod
     def _skip_line(req: dict[str, Any]) -> str:
@@ -151,6 +177,14 @@ class AgentSteps:
         """(build command, source) — see projects.effective_build."""
         cmd, _, source = projects.effective_build(self._project(req), req)
         return cmd, source
+
+    def _swdd_dir(self, req: dict[str, Any]) -> str:
+        """SWDD folder of this item; recognised in its worktree (before there is one: in its development branch)."""
+        p = self._project(req)
+        wt = req.get("worktree")
+        if wt and Path(wt).is_dir():
+            return projects.swdd_dir(p, wt, "HEAD")
+        return projects.swdd_dir(p, p.get("repo", ""), projects.item_branch(req, p) if p.get("repo") else "")
 
     def _context(self, req: dict[str, Any], workspace: str | None = None) -> str:
         p = self._project(req)
@@ -166,7 +200,7 @@ class AgentSteps:
         if missing:
             parts.append(f"本工程没有{'、'.join(missing)}：以{KIND_LABEL[kind]}本身和现有代码为依据，流程中不新建、不更新"
                          + ("这份文档" if len(missing) == 1 else "这些文档"))
-        swdd = Path((p.get("docs") or {}).get("swdd_dir") or "docs/swdd").as_posix()
+        swdd = self._swdd_dir(req)
         docs_line = "；".join(parts) + f"；软件详细设计目录：`{swdd}`" + self._skip_line(req) + "。"
         cmd, source = self._build_cmd(req)
         build_line = (f"`{cmd}`" + ("（由编译适配生成）" if source == "build_setup" else "")) if cmd \
@@ -559,8 +593,8 @@ class AgentSteps:
                         self_build=self_build,
                         kind_note=BUG_NOTES["develop"] if bug else "")
         doc_dirs = sorted({Path(v).parent.as_posix() for v in have.values()}
-                          | ({Path(docs["swdd_dir"]).as_posix()} if docs.get("swdd_dir") else set()))
-        doc_dirs.append(Path((p.get("unit_test") or {}).get("root") or "unit_test").as_posix())
+                          | {self._swdd_dir(req)})
+        doc_dirs.append(projects.unit_test_root(p))
         rules = render(prompt_file("rules_code.md"), docs="`、`".join(doc_dirs) or "docs", build_rule=build_rule)
         tools = ["Read", "Glob", "Grep", "Edit", "Write"]
         if configured:                    # only a command the user configured may be run by the agent
@@ -574,10 +608,10 @@ class AgentSteps:
 
         # Documents belong to doc_update / unit_verify: undo any change the agent made to them.
         changed = gitops.dirty_files(wt)
-        ut_root = Path(p.get("unit_test", {}).get("root", "unit_test")).as_posix()
+        swdd_dir, ut_root = self._swdd_dir(req), projects.unit_test_root(p)
         protected = [c for c in changed
                      if c in {Path(docs.get("srs", "")).as_posix(), Path(docs.get("sad", "")).as_posix()}
-                     or (docs.get("swdd_dir") and c.startswith(Path(docs["swdd_dir"]).as_posix() + "/"))
+                     or c.startswith(swdd_dir + "/")
                      or c.startswith(ut_root + "/")]
         if protected:
             gitops.discard(wt, protected)
@@ -809,8 +843,7 @@ class AgentSteps:
         p = self._project(req)
         docs = p.get("docs", {})
         ut = p.get("unit_test", {})
-        ut_root = Path(ut.get("root") or "unit_test").as_posix()
-        swdd_dir = Path(docs.get("swdd_dir") or projects.DEFAULT_SWDD_DIR).as_posix()
+        ut_root, swdd_dir = projects.unit_test_root(p), self._swdd_dir(req)
         wt = Path(req["worktree"])
         skip = skips(req)
         if "swe3" in skip:                          # skipping SWE.3 also skips SWE.4 (store.normalize_skip)

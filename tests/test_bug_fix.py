@@ -85,7 +85,7 @@ def test_bug_without_document_impact_skips_doc_update_and_reaches_done(env, repo
     to_approval(wf)
     req = store.load(bid)
     assert req["status"] == "pending_acceptance", req["block_reason"]
-    assert re.fullmatch(r"bugfix-\d{8}-long-press-a", req["feature_branch"])     # lesson 38: bugfix-<date>-<slug>
+    assert re.fullmatch(r"develop/bugfix-\d{8}-long-press-a", req["feature_branch"])     # lesson 38: bugfix-<date>-<slug>
     steps = [c["step"] for c in runner.calls]
     assert "doc_update" not in steps and "跳过文档更新" in req["outputs"]["doc_update"]["summary"]
     design = runner.calls[0]
@@ -134,7 +134,7 @@ def test_requirement_still_updates_documents_whatever_doc_impact_says(env, repo)
     wf.approve(rid, "A", "同意")
     wf.tick()
     assert any(c["step"] == "doc_update" for c in runner.calls)
-    assert re.fullmatch(r"req-\d{8}-long-press-a", store.load(rid)["feature_branch"])
+    assert re.fullmatch(r"develop/req-\d{8}-long-press-a", store.load(rid)["feature_branch"])
 
 
 # ------------------------------------------------------------------ web backend
@@ -219,3 +219,12 @@ def test_wrong_sheet_kind_is_pointed_out(repo, home):
     rows, problems = b.parse_upload(req_sheet, "b.xlsx", "requirement")
     assert problems == [] and [r.example for r in rows] == [True, False] and rows[1].check.errors == []
     assert "这张表看起来是需求表" in b.parse_upload(req_sheet, "b.xlsx", "bug")[1][0]
+
+
+def test_severity_is_optional_and_not_filled_in_for_the_user():
+    from orchestrator import reqsheet
+    from orchestrator.web_pages import PRIMARY_FIELDS
+    field = next(f for f in reqsheet.load_fields(kind="bug") if f["key"] == "severity")
+    assert not field.get("required") and "default" not in field
+    assert "severity" not in PRIMARY_FIELDS["bug"]                                   # under 其他问题属性
+    assert not {"asil", "priority"} & set(PRIMARY_FIELDS["requirement"])             # under 其他需求属性

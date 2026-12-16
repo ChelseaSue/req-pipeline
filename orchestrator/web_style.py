@@ -30,12 +30,27 @@ a{color:var(--primary)}
 .wb-title{font-size:32px;font-weight:700;line-height:1.2;color:var(--text)}
 .wb-h2{font-size:19px;font-weight:700;color:var(--text)}
 .wb-muted{color:var(--muted)}
-.wb-small{font-size:13px;color:var(--muted)}
+.wb-small{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.wb-warn,.wb-small.wb-warn{color:#C2410C;font-weight:600;overflow-wrap:anywhere}            /* after .wb-small, whose grey would win otherwise */
 .wb-update{background:#FEF3C7!important;color:#92400E!important;border:1px solid #F59E0B;border-radius:10px;font-weight:600;margin-right:12px}
 .wb-card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px;width:100%;
   box-shadow:none!important}
 .wb-card.q-card{box-shadow:none}
+.wb-fold>.q-expansion-item__container>.q-item{margin:-8px -12px;padding:8px 12px;border-radius:10px}   /* a card whose title folds its contents */
+.wb-fold>.q-expansion-item__container>.q-item>.q-item__section--side{padding-left:8px}
+.wb-fold>.q-expansion-item__container>.q-expansion-item__content>.nicegui-expansion-content{padding:24px 0 0;gap:16px}
 .wb-label{font-weight:700;font-size:14px;color:var(--text);margin-bottom:6px}
+/* settings form: label | control | status chip */
+.wb-frow{display:grid;grid-template-columns:180px minmax(0,1fr);column-gap:20px;align-items:start;width:100%;border-radius:10px}
+.wb-frow.has-tag{grid-template-columns:180px minmax(0,1fr) 120px}
+.wb-frow-label{min-height:42px;align-items:center;font-weight:700;font-size:14px;color:var(--text)}
+.wb-frow-tag{min-height:42px;display:flex;align-items:center;justify-content:flex-end}
+.wb-frow.wb-drop{background:var(--primary-soft);outline:2px dashed var(--primary);outline-offset:6px}
+.wb-help{font-size:17px;color:var(--muted);cursor:help} .wb-tip{font-size:13px;line-height:1.6;max-width:420px}
+.wb-box:empty{display:none}                                            /* no gap for an empty message area */
+.wb-unset .q-field__native,.wb-unset .q-field__native span{color:var(--muted)}
+.wb-inline-label{font-weight:700;font-size:14px;white-space:nowrap}
+.wb-small.wb-error{color:var(--red)}
 .wb-back{color:var(--primary);font-weight:700;cursor:pointer;font-size:15px}
 .wb-pre{white-space:pre-wrap;word-break:break-word}
 .wb-mono{font-family:Consolas,"Courier New",monospace;font-size:13px;background:var(--head);border-radius:8px;
@@ -58,7 +73,8 @@ a{color:var(--primary)}
 .q-btn.wb-outline{background:#fff!important;color:var(--text)!important;border:1px solid var(--line)}
 .q-btn.wb-danger{background:#fff!important;color:var(--red)!important;border:1px solid var(--line)}
 .q-btn.wb-soft{background:var(--primary-soft)!important;color:var(--primary)!important}
-.q-btn.wb-link{background:transparent!important;color:var(--primary)!important;min-height:0;padding:0 4px}
+.q-btn.wb-link{background:transparent!important;color:var(--primary)!important;min-height:0;padding:0 4px;max-width:100%}
+.q-btn.wb-link .q-btn__content{white-space:normal;overflow-wrap:anywhere;text-align:left;justify-content:flex-start}
 .q-btn.disabled,.q-btn[disabled]{opacity:.55!important}
 .q-btn:before{box-shadow:none!important}
 
@@ -155,6 +171,9 @@ a{color:var(--primary)}
   .wb-cols{flex-direction:column!important} .wb-cols > *{width:100%!important;max-width:100%!important}
   .wb-grid-2,.wb-grid-4{grid-template-columns:1fr!important}
   .wb-title{font-size:24px}
+  .wb-frow{grid-template-columns:minmax(0,1fr)!important} .wb-frow.has-tag{grid-template-columns:minmax(0,1fr) auto!important}
+  .wb-frow.has-tag>.wb-frow-label{grid-column:1} .wb-frow.has-tag>.wb-frow-tag{grid-column:2;grid-row:1}
+  .wb-frow.has-tag>:nth-child(2){grid-column:1 / -1;grid-row:2} .wb-frow-label{min-height:32px}
   .wb-stage .name{font-size:12px}
   .wb-hide-narrow{display:none!important}
 }

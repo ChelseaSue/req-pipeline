@@ -69,13 +69,13 @@ def test_documents_are_looked_up_in_the_development_branch(tmp_path, home):
     info = projects.inspect_repo(r, home)
     assert info["target_branch"] == "develop/v1" and info["fatal"] == ""
     srs, sad = info["docs"]["srs"], info["docs"]["sad"]
-    assert srs["value"] == "docs/SRS.md" and srs["candidates"][0] == {"path": "docs/SRS.md", "in_branch": True}
+    assert srs["value"] == "" and srs["suggested"] == "docs/SRS.md" and srs["candidates"][0] == {"path": "docs/SRS.md", "in_branch": True}
     assert all("unit_test" not in c["path"] and "swdd" not in c["path"] for c in srs["candidates"])
     assert {"path": "docs/系统需求.docx", "in_branch": True} in srs["candidates"]          # Word: after Markdown
     assert srs["candidates"][-1]["path"].endswith(".docx")
     assert sad["value"] == "" and sad["candidates"] == [{"path": "docs/SAD.md", "in_branch": False}]
     assert not any("SAD" in p for p in info["problems"])                          # documents are optional
-    assert info["swdd_dir"] == "docs/swdd" and info["module_roots"] == ["src"]
+    assert info["swdd_dir"] == "" and info["swdd_default"] == "docs/swdd" and info["module_roots"] == ["src"]
     assert info["builds"][0]["label"] == "Makefile" and info["build"]["command"]
     assert projects.doc_state(r, "develop/v1", "docs/SRS.md") == "branch"
     assert projects.doc_state(r, "develop/v1", "docs/SAD.md") == "commit"
@@ -191,3 +191,112 @@ def test_entry_pages_preselect_the_last_project_and_flag_an_unsaved_one(repo, ho
     assert b.default_project() == "fresh" and b.unsaved_repo() == ""
     b.submit({"description": "x", "type": "功能需求", "verification_criteria": "y"}, "demo")
     assert b.default_project() == "demo"
+
+
+# ------------------------------------------------------------------ SWDD 软件详设 / SWUV 软件单元验证 folders
+def test_typed_or_picked_folder_becomes_relative_to_the_repository(repo, tmp_path):
+    full = Path(repo) / "文档" / "swdd"
+    assert projects.repo_dir(repo, str(full)) == "文档/swdd"                      # need not exist yet
+    assert projects.repo_dir(repo, f'"{full}"') == "文档/swdd"
+    assert projects.repo_dir(repo, ".\\docs\\swdd\\") == "docs/swdd"
+    for outside in (str(tmp_path / "elsewhere"), str(repo), str(Path(repo) / ".git"), "../x", "/abs", ".git/x"):
+        assert projects.dir_state(repo, TARGET, projects.repo_dir(repo, outside)) == "bad", outside
+
+
+def test_missing_output_folders_are_created_when_the_project_is_saved(repo, home):
+    b = Backend(home)
+    before = sh(repo, "status", "--porcelain")
+    d = {**detected(repo, home), "name": "demo"}
+    d["docs"] = {**d["docs"], "swdd_dir": str(Path(repo) / "设计" / "swdd")}
+    d["unit_test"] = {"root": "verify/swuv", "deliverables": False}
+    assert projects.dir_state(repo, TARGET, "verify/swuv") == "new"
+    name, problems, _ = b.save_project_info(d)
+    assert (name, problems) == ("demo", []) and b.created_dirs == ["设计/swdd", "verify/swuv"]
+    assert (Path(repo) / "设计" / "swdd").is_dir() and (Path(repo) / "verify" / "swuv").is_dir()
+    saved = yaml.safe_load((home.projects_dir / "demo.yaml").read_text(encoding="utf-8"))
+    assert saved["docs"]["swdd_dir"] == "设计/swdd" and saved["unit_test"]["root"] == "verify/swuv"
+    assert sh(repo, "status", "--porcelain") == before                           # git does not see empty folders
+    assert b.save_project_info(d)[1] == [] and b.created_dirs == []              # nothing left to create
+
+
+def test_output_folder_blocked_by_a_file_is_refused_before_anything_is_saved(repo, home):
+    write(Path(repo) / "taken", "x")
+    d = {**detected(repo, home), "name": "demo", "unit_test": {"root": "taken/swuv", "deliverables": False}}
+    name, problems, _ = Backend(home).save_project_info(d)
+    assert name is None and "SWUV 软件单元验证" in problems[0] and "已经是一个文件" in problems[0]
+    assert not (home.projects_dir / "demo.yaml").exists()
+
+
+def test_folder_that_is_only_in_the_development_branch_is_not_created_again(repo):
+    sh(repo, "checkout", "-q", "-b", "other")
+    sh(repo, "rm", "-rq", "src"); sh(repo, "commit", "-q", "-m", "no src")
+    entry = {"repo": str(repo), "target_branch": TARGET, "docs": {"swdd_dir": "src/button"}}
+    assert projects.dir_state(repo, TARGET, "src/button") == "exists"
+    assert projects.create_output_dirs(entry) == ([], []) and not (Path(repo) / "src" / "button").exists()
+
+
+# ------------------------------------------------------------------ document paths are empty until the user fills them
+def test_empty_folders_are_saved_empty_and_not_created(repo, home):
+    b = Backend(home)
+    v = b.project_view(str(repo))
+    assert v["swdd_dir"] == "" and v["unit_test"]["root"] == "" and all(d["value"] == "" for d in v["docs"].values())
+    d = {**detected(repo, home), "docs": {"srs": "", "sad": "", "swdd_dir": ""}, "unit_test": v["unit_test"]}
+    assert b.save_project_info(d)[1] == [] and b.created_dirs == []
+    assert not (Path(repo) / "docs" / "swdd").exists() and not (Path(repo) / "unit_test").exists()
+    saved = b.cfg()["projects"]["demo"]
+    assert projects.swdd_dir(saved, repo, TARGET) == "docs/swdd" and projects.unit_test_root(saved) == "unit_test"
+
+
+def test_defaults_stored_by_earlier_versions_are_shown_empty_until_the_folder_exists(repo, home):
+    b = Backend(home)
+    projects.save_project(home, "demo", {**detected(repo, home), "docs": {"srs": "docs/SRS.md", "swdd_dir": "docs/swdd"},
+                                         "unit_test": {"root": "unit_test", "deliverables": False}})
+    v = b.project_view(str(repo))
+    assert v["swdd_dir"] == "" and v["unit_test"]["root"] == "" and v["docs"]["srs"]["value"] == "docs/SRS.md"
+    (Path(repo) / "unit_test").mkdir()
+    assert b.project_view(str(repo))["unit_test"]["root"] == "unit_test"
+
+
+def test_empty_swdd_setting_uses_the_folder_that_is_already_there(tmp_path, home):
+    r = new_repo(tmp_path / "fw", {"app/doc/SWDD/button/x.md": "", "src/button/b.c": ""})
+    assert projects.swdd_dir({"docs": {"swdd_dir": ""}}, r, "main") == "app/doc/SWDD"
+    assert projects.swdd_dir({"docs": {"swdd_dir": "mine"}}, r, "main") == "mine"
+    assert projects.inspect_repo(r, home)["swdd_default"] == "app/doc/SWDD"
+
+
+# ------------------------------------------------------------------ the page asks git each thing once
+def test_project_view_runs_each_git_command_once_and_the_page_needs_none(repo, home, monkeypatch):
+    import threading
+    b = Backend(home)
+    projects.save_project(home, "demo", {**detected(repo, home), "docs": {"srs": "docs/SRS.md", "swdd_dir": "docs/swdd"}})
+    plain = b.project_view(str(repo))
+    ran, lock, real = [], threading.Lock(), gitops._run
+
+    def counted(cwd, args):
+        with lock:
+            ran.append(args)
+        return real(cwd, args)
+    monkeypatch.setattr(gitops, "_run", counted)
+    results = {}
+    assert b.project_view(str(repo), None, results) == plain
+    assert len(ran) == len(set(ran))                                   # nothing asked twice
+    ran.clear()
+    with gitops.reuse(results):                                        # what drawing the page asks
+        v = plain
+        projects.doc_state(v["repo"], v["target_branch"], "docs/SRS.md", {})
+        projects.modules_under(v["repo"], v["target_branch"], projects.module_roots({"module_roots": []}, v["repo"], v["target_branch"]))
+    assert ran == []
+    sh(repo, "branch", "develop/new")                                  # outside the block: read afresh
+    assert "develop/new" in projects.local_branches(repo) and ran
+
+
+def test_reuse_never_covers_commands_that_change_something(repo, monkeypatch):
+    ran, real = [], gitops._run
+    monkeypatch.setattr(gitops, "_run", lambda cwd, args: ran.append(args) or real(cwd, args))
+    with gitops.reuse({}):
+        for name in ("a", "b"):
+            gitops.git(repo, "branch", name)
+            gitops.git(repo, "branch", "-D", name)
+        gitops.git(repo, "branch", "-D", "a", check=False)
+        gitops.git(repo, "branch", "-D", "a", check=False)
+    assert len(ran) == 6

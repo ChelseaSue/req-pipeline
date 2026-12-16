@@ -199,6 +199,32 @@ def test_stage_notes_for_partly_skipped_documents():
     assert wd.stages({**base, "outputs": {"unit_verify": {"skipped": True}}})[4]["notes"] == ["单元验证已跳过"]
 
 
+def test_stage_notes_before_the_stage_is_reached():
+    item = {"id": "BUG-003", "status": "pending_approval", "runs": [], "counters": {}, "skip": ["swe1", "swe2", "swe3"],
+            "history": [{"from": "build_check", "to": "develop"}], "outputs": {"doc_update": {"skipped": True}}}
+    s = wd.stages(item)                                  # the rework of an earlier round is not shown for this one
+    assert s[2]["notes"] == ["跳过 SWE.1 / SWE.2"] and s[4]["notes"] == ["跳过 SWE.3 / SWE.4"]
+    assert wd.stages({**item, "skip": []})[2]["notes"] == []
+
+
+def test_plan_after_approval_lists_only_what_will_run():
+    """Lesson 59: the confirmation dialog named SRS / SAD / SWDD for an item that skips all of them."""
+    from orchestrator.steps import plan_after_approval
+    p = {"docs": {"srs": "docs/SRS.md", "sad": "docs/SAD.md"}, "build": {"command": "make"}}
+    design = {"A": {"doc_impact": {"srs": False, "sad": True}}, "B": {"doc_impact": {"srs": False, "sad": False}}}
+    req = {"id": "REQ-1", "kind": "requirement", "design": design, "merge": False}
+    keep = "整理临时分支并保留（不合并）"
+    assert plan_after_approval(p, req, "A") == ["建临时分支", "更新 SRS / SAD", "编码", "编译门禁", "SWDD 与单元验证", keep]
+    every = {**req, "skip": ["swe1", "swe2", "swe3", "swe4"]}
+    assert plan_after_approval(p, every, "A") == ["建临时分支", "编码", "编译门禁", keep]
+    assert plan_after_approval(p, {**req, "skip": ["swe1", "swe4"]}, "A")[1:5] == ["更新 SAD", "编码", "编译门禁", "更新 SWDD"]
+    bug = {**req, "kind": "bug", "merge": True}          # a bug fix: what the chosen analysis says it changes
+    assert plan_after_approval(p, bug, "A")[1] == "更新 SAD" and plan_after_approval(p, bug, "B")[1] == "编码"
+    assert plan_after_approval(p, bug, "B")[-1] == "合并与推送"
+    bare = plan_after_approval({}, req, "A")             # no documents, no build command yet
+    assert bare == ["建临时分支", "编码", "编译适配", "编译门禁", "SWDD 与单元验证", keep]
+
+
 def test_skipped_steps_are_left_out_of_the_step_sample():
     from tests.test_stats import h, item, run
     hist = [h("10:00", None, "new"), h("10:01", "new", "unit_verify"), h("10:20", "unit_verify", "done")]

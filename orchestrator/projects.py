@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -134,8 +135,8 @@ DOC_EXTS = (".md", ".docx")
 
 def doc_info(repo: str | Path, branch: str, current: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
     """Per document kind: candidates (Markdown first, then Word) found in the development branch and in the
-    working copy, and the suggested value: the configured one in `current` ("" = deliberately none), else the best
-    Markdown candidate in the branch, else the best Word candidate (converted on save). Documents are optional."""
+    working copy; "value": the configured one in `current`, else "" (documents are optional and only used when the user
+    picks them); "suggested": the best Markdown candidate in the branch, else the best Word candidate."""
     repo = Path(repo)
     tracked = gitops.tracked_files(repo, branch) if branch and gitops.branch_exists(repo, branch) else []
     in_branch = set(tracked)
@@ -147,13 +148,11 @@ def doc_info(repo: str | Path, branch: str, current: dict[str, str] | None = Non
         for ext in DOC_EXTS:
             cands += [{"path": p, "in_branch": True} for p in _matches(tracked, kw, ext)]
             cands += [{"path": p, "in_branch": False} for p in _matches(working, kw, ext)]
-        if current is not None and kind in current:
-            value = current[kind] or ""
-        else:
-            value = next((c["path"] for c in cands if c["in_branch"]), "")
+        value = (current or {}).get(kind) or ""
+        suggested = next((c["path"] for c in cands if c["in_branch"]), "")
         if value and not any(c["path"] == value for c in cands):
             cands.insert(0, {"path": value, "in_branch": value in in_branch})
-        out[kind] = {"label": spec["label"], "candidates": cands, "value": value}
+        out[kind] = {"label": spec["label"], "candidates": cands, "value": value, "suggested": suggested}
     return out
 
 
@@ -224,6 +223,22 @@ def module_roots(project: dict[str, Any], repo: str | Path = "", ref: str = "") 
         return []
 
 
+def swdd_dir(project: dict[str, Any], repo: str | Path = "", ref: str = "") -> str:
+    """Folder of the SWDD documents: the setting; when it is left empty, a folder named swdd that already exists in
+    `ref` (a branch or commit of `repo`), else docs/swdd."""
+    value = str((project.get("docs") or {}).get("swdd_dir") or "").strip()
+    if value or not repo or not ref:
+        return Path(value or DEFAULT_SWDD_DIR).as_posix()
+    try:
+        return _swdd_dir(gitops.tracked_files(repo, ref))
+    except (gitops.GitError, OSError):
+        return DEFAULT_SWDD_DIR
+
+
+def unit_test_root(project: dict[str, Any]) -> str:
+    return Path(str((project.get("unit_test") or {}).get("root") or "").strip() or DEFAULT_UNIT_TEST["root"]).as_posix()
+
+
 def _quote(path: str) -> str:
     return f'"{path}"' if " " in path else path
 
@@ -245,6 +260,7 @@ def detect_builds(repo: str | Path, branch: str, tracked: list[str] | None = Non
     ewps = sorted(p for p in tracked if p.lower().endswith(".ewp"))
     if ewps:
         exe = _find_exe("IarBuild", [rf"{b}\IAR Systems\*\common\bin\IarBuild.exe" for b in pf])
+        gitops.ahead(*(partial(gitops.git, repo, "show", f"{branch}:{ewp}", check=False) for ewp in ewps))
         for ewp in ewps:
             text = gitops.git(repo, "show", f"{branch}:{ewp}", check=False).stdout
             configs = re.findall(r"<configuration>\s*<name>([^<]+)</name>", text) or ["Debug"]
@@ -318,6 +334,57 @@ def relative_in(repo: str | Path, path: str | Path) -> str | None:
     return None if rel.startswith(".git/") else rel
 
 
+def repo_dir(repo: str | Path, path: str) -> str:
+    """A folder typed or picked on the 项目信息 page, as a repository-relative posix path when it lies inside the
+    repository; a full path outside it is returned as it is (dir_state calls it "bad")."""
+    p = str(path or "").strip().strip('"').strip()
+    if p and Path(p).is_absolute():
+        return relative_in(repo, p) or p
+    p = p.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p if p.startswith("/") else p.rstrip("/")
+
+
+def output_dirs(entry: dict[str, Any]) -> list[tuple[str, str]]:
+    """(label, folder) of the two folders the workflow writes to besides the sources."""
+    return [(SWDD_LABEL, (entry.get("docs") or {}).get("swdd_dir") or ""),
+            (SWUV_LABEL, (entry.get("unit_test") or {}).get("root") or "")]
+
+
+def dir_state(repo: str | Path, branch: str, path: str) -> str:
+    """"" (nothing set) / "bad" (not a folder inside the repository) / "file" (a file is in the way) /
+    "exists" (in the working copy or the development branch) / "new" (created when the project is saved)."""
+    p = str(path or "").replace("\\", "/")
+    if not p:
+        return ""
+    parts = p.split("/")
+    if p.startswith("/") or ":" in p or ".." in parts or p.strip("/.") == "" or parts[0].lower() == ".git":
+        return "bad"
+    full = Path(repo) / p
+    if full.is_dir():
+        return "exists"
+    if any(x.is_file() for x in (full, *full.parents)):
+        return "file"
+    kind = gitops.git(repo, "cat-file", "-t", f"{branch}:{p}", check=False).stdout.strip() if branch else ""
+    return {"tree": "exists", "blob": "file"}.get(kind, "new")
+
+
+def create_output_dirs(entry: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Create the SWDD / SWUV folders that do not exist yet, in the working copy of the repository (git does not track
+    empty folders, so this changes nothing for git). Returns (created, problems)."""
+    created, problems = [], []
+    for label, path in output_dirs(entry):
+        if dir_state(entry["repo"], entry.get("target_branch") or "", path) != "new":
+            continue
+        try:
+            (Path(entry["repo"]) / path).mkdir(parents=True, exist_ok=True)
+            created.append(path)
+        except OSError as e:
+            problems.append(f"{label}的目录新建失败：{path}（{e.strerror or e}）")
+    return created, problems
+
+
 def last_commit(repo: str | Path, branch: str) -> str:
     return gitops.git(repo, "log", "-1", "--format=%h  %ad  %s", "--date=format:%Y-%m-%d %H:%M", branch,
                       check=False).stdout.strip()
@@ -341,6 +408,10 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
     if not repo.is_dir():
         info["fatal"] = f"工程目录 {repo} 不存在（被移动或删除了？）。请重新选择工程目录后保存。"
         return info
+    gitops.ahead(lambda: gitops.git(repo, "rev-parse", "--git-dir", check=False), lambda: local_branches(repo),
+                 lambda: gitops.out(repo, "branch", "--show-current"),
+                 lambda: gitops.git(repo, "remote", "get-url", "origin", check=False),
+                 lambda: gitops.dirty_files(repo), lambda: _working_files(repo))
     if gitops.git(repo, "rev-parse", "--git-dir", check=False).returncode != 0:
         info["fatal"] = f"工程目录 {repo} 不是 git 仓库。请重新选择工程目录，或先在这里建好 git 仓库（至少提交一次）后再保存。"
         return info
@@ -352,6 +423,8 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
     dev = [b for b in branches if b.lower().startswith(("develop", "dev/", "dev-"))]
     target = target if target in branches else (dev[0] if dev else (current or branches[0]))
     remote = gitops.git(repo, "remote", "get-url", "origin", check=False).stdout.strip()
+    gitops.ahead(lambda: last_commit(repo, target), lambda: gitops.tracked_files(repo, target),
+                 lambda: gitops.branch_exists(repo, target))
     last = last_commit(repo, target)
     tracked = gitops.tracked_files(repo, target)          # the development branch, not the working copy
     builds = detect_builds(repo, target, tracked)
@@ -365,8 +438,8 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
         "build": {"command": first["command"], "clean_command": first["clean_command"], "timeout_s": 300},
         "module_roots": roots, "module_root_found": bool(roots),
         "docs": doc_info(repo, target),
-        "swdd_dir": _swdd_dir(tracked),
-        "unit_test": {"root": "unit_test", "deliverables": False},
+        "swdd_dir": "", "swdd_default": _swdd_dir(tracked),         # left empty: the default is used
+        "unit_test": {"root": "", "deliverables": False},
         "worktree_root": default_worktree_root(repo.name).as_posix(),
     })
     if not roots:
@@ -406,6 +479,7 @@ def local_branches(repo: str | Path) -> list[str]:
 # The 编译与模块 card and the two output folders (SWDD / 单元验证) of the 项目信息 page: read fresh by the build gate / unit verification each time
 SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "unit_test.root", "worktree_root")
 DEFAULT_SWDD_DIR = "docs/swdd"
+SWDD_LABEL, SWUV_LABEL = "SWDD 软件详设", "SWUV 软件单元验证"      # names on the page and in messages
 DEFAULT_UNIT_TEST = {"root": "unit_test", "deliverables": False}
 
 
@@ -492,7 +566,7 @@ def detect_project(path: str | Path, home: Home) -> dict[str, Any]:
         return {**info, "problems": [info["fatal"]], "note": s["note"]}
     entry = {k: info[k] for k in ("name", "repo", "branches", "target_branch", "worktree_root", "build",
                                   "module_roots", "unit_test")}
-    entry["docs"] = {"srs": info["docs"]["srs"]["value"], "sad": info["docs"]["sad"]["value"], "swdd_dir": info["swdd_dir"]}
+    entry["docs"] = {"srs": info["docs"]["srs"]["suggested"], "sad": info["docs"]["sad"]["suggested"], "swdd_dir": ""}
     return {**entry, "fatal": "", "note": s["note"], "problems": info["problems"]}
 
 
@@ -524,10 +598,12 @@ def validate_project(entry: dict[str, Any], pending: set[str] | frozenset[str] =
             problems.append(f"{label} 在工作流里必须是 Markdown（.md）文件（Word 版在项目信息页保存时会转换）：{path}")
         elif branch_ok and path not in pending and not gitops.exists_in(repo, branch, path):
             problems.append(f"{label} 文件不存在（开发分支 {branch} 里没有）：{path}")
-    for label, path in (("SWDD 目录", docs.get("swdd_dir")), ("单元验证目录", (entry.get("unit_test") or {}).get("root"))):
-        p = str(path or "").replace("\\", "/")
-        if p and (p.startswith("/") or ":" in p or ".." in p.split("/") or p.strip("/.") == ""):
-            problems.append(f"{label}要写成仓库里的相对路径（例如 docs/swdd）：{path}")
+    for label, path in output_dirs(entry):
+        state = dir_state(repo, branch if branch_ok else "", path)
+        if state == "bad":
+            problems.append(f"{label}的目录要在仓库里面，写相对路径（例如 docs/swdd），不能是仓库根目录：{path}")
+        elif state == "file":
+            problems.append(f"{label}的目录不能用，这个路径（或它的上一级）已经是一个文件：{path}")
     # module roots and worktree root are optional: recognised in the branch / the default folder
     wt = entry.get("worktree_root")
     if wt:

@@ -22,12 +22,14 @@ def slug(text: str, limit: int = 40) -> str:
     return s
 
 
-def branch_name(req: dict[str, Any], day: str | None = None) -> str:
+def branch_name(req: dict[str, Any], day: str | None = None, target: str = "") -> str:
     """bugfix-YYYYMMDD-<slug> for a bug fix, req-YYYYMMDD-<slug> for a requirement (lesson 38). The slug is the
-    short English phrase the chosen design gave (`branch_slug`), else the item's ID; the date is the approval day."""
+    short English phrase the chosen design gave (`branch_slug`), else the item's ID; the date is the approval day.
+    It goes next to the development branch `target`: p100/main -> p100/bugfix-…, main -> bugfix-… (lesson 59)."""
     chosen = (req.get("design") or {}).get(req.get("selected_proposal") or "") or {}
     words = slug(chosen.get("branch_slug") or "") or slug(req["id"])
-    return f"{'bugfix' if kind_of(req) == 'bug' else 'req'}-{day or datetime.now().strftime('%Y%m%d')}-{words}"
+    folder = target.rpartition("/")[0]
+    return (f"{folder}/" if folder else "") + f"{'bugfix' if kind_of(req) == 'bug' else 'req'}-{day or datetime.now().strftime('%Y%m%d')}-{words}"
 
 
 def removable_branches(req: dict[str, Any]) -> list[str]:
@@ -64,7 +66,7 @@ class RealExecutor:
         p = self._project(req)
         repo = Path(p["repo"])
         target = projects.item_branch(req, p)          # the item's own branch, else the project's
-        feature = req.get("feature_branch") or branch_name(req)
+        feature = req.get("feature_branch") or branch_name(req, target=target)
         wt = Path(req["worktree"]) if req.get("worktree") else Path(p["worktree_root"]) / req["id"]
         return repo, target, feature, wt
 
@@ -82,8 +84,8 @@ class RealExecutor:
         remote = p.get("remote") or "origin"
         return remote if p.get("push", True) and gitops.has_remote(p["repo"], remote) else None
 
-    def _new_branch(self, repo: Path, req: dict[str, Any], wt: Path) -> str:
-        base = branch_name(req)
+    def _new_branch(self, repo: Path, req: dict[str, Any], wt: Path, target: str) -> str:
+        base = branch_name(req, target=target)
         name, n = base, 1
         while gitops.branch_exists(repo, name):
             at = gitops.checked_out_at(repo, name)
@@ -95,7 +97,7 @@ class RealExecutor:
 
     def on_approved(self, req: dict[str, Any]) -> None:
         repo, target, feature, wt = self._paths(req)
-        feature = req.get("feature_branch") or self._new_branch(repo, req, wt)
+        feature = req.get("feature_branch") or self._new_branch(repo, req, wt, target)
         # what is under worktree_root before this task works there (prune_root removes only what was added)
         req["root_before"] = gitops.root_entries(Path(self._project(req)["worktree_root"]))
         start, req["start_branch"] = projects.start_point(req, self._project(req))

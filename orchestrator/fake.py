@@ -57,7 +57,7 @@ class FakeExecutor:
         self.approved.append(req["id"])
         req["target_branch"] = req.get("target_branch") or "develop/v0.1"
         from orchestrator.executor import branch_name
-        req["feature_branch"] = branch_name(req)
+        req["feature_branch"] = branch_name(req, target=req["target_branch"])
         req["worktree"] = f"fake-wt/{req['id']}"
 
     def repush(self, req: dict[str, Any]) -> tuple[bool, str]:

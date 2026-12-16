@@ -15,8 +15,6 @@ fields:
     headers: [Severity, 严重程度]
     type: select
     options: [致命 Blocker, 严重 Critical, 一般 Major, 轻微 Minor, 建议 Suggestion]
-    required: true
-    default: 一般 Major
   - key: priority
     label: 优先级
     headers: [Priority, 优先级]

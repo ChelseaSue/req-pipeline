@@ -2,7 +2,7 @@
 
 Branch layout per item:
     target branch  (e.g. autotest)            <- one --no-ff merge commit per item, then pushed
-    bugfix-YYYYMMDD-<slug> / req-YYYYMMDD-<slug>
+    bugfix-YYYYMMDD-<slug> / req-YYYYMMDD-<slug>, under the development branch's path (p100/main -> p100/bugfix-…)
                                               <- checked out in worktree_root/<ID>; one commit per step while
                                                  it is worked on, squashed into one and pushed before the merge.
                                                  An item that is not to be merged ends here: the branch is kept
@@ -13,14 +13,18 @@ merged there so that working copy stays consistent (its unrelated uncommitted fi
 """
 from __future__ import annotations
 
+import contextvars
 import os
 import shutil
 import stat
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from orchestrator.agents import _kill_tree
 
@@ -29,9 +33,52 @@ class GitError(RuntimeError):
     pass
 
 
+# Results of read-only git commands, kept only inside a `reuse` block (one look at a repository); None = no reuse.
+_results: contextvars.ContextVar[dict | None] = contextvars.ContextVar("git_results", default=None)
+_READ_ONLY = {"rev-parse", "for-each-ref", "show-ref", "ls-tree", "ls-files", "cat-file", "show", "log", "status"}
+
+
+@contextmanager
+def reuse(results: dict):
+    """Within this block the same read-only git command runs once and its result is kept in `results`. For building
+    one page: starting git is slow on Windows (20 to 130 ms each), and the page asks the same things repeatedly."""
+    token = _results.set(results)
+    try:
+        yield
+    finally:
+        _results.reset(token)
+
+
+def ahead(*calls: Callable[[], object]) -> None:
+    """Inside a `reuse` block: run these independent reads at the same time, so the code that follows finds their git
+    results ready. Outside one it does nothing. An error is left to the code that follows, which meets it again."""
+    if _results.get() is None:
+        return
+
+    def quiet(call: Callable[[], object]) -> None:
+        try:
+            call()
+        except Exception:
+            pass
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for f in [pool.submit(contextvars.copy_context().run, quiet, c) for c in calls]:
+            f.result()
+
+
+def _run(cwd: Path | str, args: tuple[str, ...]) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
 def git(cwd: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
+    results = _results.get()
+    command = args[2:] if args[:1] == ("-c",) else args
+    if results is None or not (command[0] in _READ_ONLY or command in (("branch", "--show-current"),
+                                                                      ("remote", "get-url", "origin"))):
+        p = _run(cwd, args)
+    else:
+        key = (str(Path(cwd)), args)
+        p = results.get(key) or results.setdefault(key, _run(cwd, args))
     if check and p.returncode != 0:
         raise GitError(f"git {' '.join(args)} 失败（{p.returncode}）：{(p.stderr or p.stdout).strip()}")
     return p

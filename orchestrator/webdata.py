@@ -13,7 +13,7 @@ from typing import Any
 
 from orchestrator.machine import blocked_step
 from orchestrator.report import STATUS_TEXT
-from orchestrator.store import merges, skips
+from orchestrator.store import SKIP_SHORT, merges, skips
 
 # Labels on the pages: "阻塞" for blocked (the CLI says 需要人工处理), and the review steps by what they review.
 WEB_STATUS = {**STATUS_TEXT, "blocked": "阻塞", "doc_update": "文档更新",
@@ -120,7 +120,11 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
         if s in ("rejected", "unrelated") and i > cur:
             state = "skipped"
         notes = []
-        if state in ("done", "current"):                    # nothing to say about a stage not reached yet
+        if state == "todo":                                 # not reached yet: only what the settings leave out
+            left_out = [k for k in {2: ("swe1", "swe2"), 4: ("swe3", "swe4")}.get(i, ()) if k in skip]
+            if left_out:
+                notes.append("跳过 " + " / ".join(SKIP_SHORT[k] for k in left_out))
+        if state in ("done", "current"):
             if i == 2 and skipped_docs:
                 notes.append("文档更新已跳过")
             elif i == 2 and skip & {"swe1", "swe2"}:

@@ -251,6 +251,6 @@ def test_output_folders_must_be_inside_the_repository_and_do_not_restart_items(r
     entry = {"repo": str(repo), "target_branch": TARGET}
     assert not projects.validate_project({**entry, "docs": {"swdd_dir": "文档/swdd"}, "unit_test": {"root": "ut"}})
     for bad in ("D:/out", "../out", "/abs", "."):
-        assert any("SWDD 目录" in p for p in projects.validate_project({**entry, "docs": {"swdd_dir": bad}})), bad
-        assert any("单元验证目录" in p for p in projects.validate_project({**entry, "unit_test": {"root": bad}})), bad
+        assert any("SWDD 软件详设" in p for p in projects.validate_project({**entry, "docs": {"swdd_dir": bad}})), bad
+        assert any("SWUV 软件单元验证" in p for p in projects.validate_project({**entry, "unit_test": {"root": bad}})), bad
     assert projects.fingerprint(entry) == projects.fingerprint({**entry, "unit_test": {"root": "ut", "deliverables": False}})

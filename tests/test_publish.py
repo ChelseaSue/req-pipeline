@@ -38,6 +38,9 @@ def test_branch_name_from_the_chosen_design():
            "design": {"A": {"branch_slug": "x"}, "B": {"branch_slug": "0x606F PWM output!"}}}
     assert branch_name(req, "20261205") == "bugfix-20261205-0x606f-pwm-output"
     assert branch_name({"id": "REQ-007", "design": {}}, "20261205") == "req-20261205-req-007"
+    assert branch_name(req, "20261205", "p100/main") == "p100/bugfix-20261205-0x606f-pwm-output"      # lesson 59
+    assert branch_name(req, "20261205", "cust/p100/main") == "cust/p100/bugfix-20261205-0x606f-pwm-output"
+    assert branch_name(req, "20261205", "main") == "bugfix-20261205-0x606f-pwm-output"
     assert slug("a-" * 30) == "a-a-a-a-a-a-a-a-a-a-a-a-a-a-a-a-a-a-a-a"
 
 
@@ -50,6 +53,7 @@ def test_pushes_one_commit_on_the_temporary_branch_and_the_merged_target(tmp_pat
     assert req["status"] == "pending_acceptance", req["block_reason"]
     assert not req["push_pending"]
     feature, merge = req["feature_branch"], req["artifacts"]["merge_commit"]
+    assert feature.startswith("develop/req-")                             # next to develop/v0.1, on the remote too
     assert gitops.rev(bare, TARGET) == merge == gitops.rev(repo, TARGET)
     pushed = gitops.rev(bare, feature)                                    # the temporary branch stays on the remote
     assert sh(bare, "rev-list", "--count", f"{base}..{pushed}") == "1"   # develop x2 + unit_verify -> one commit
@@ -164,7 +168,7 @@ def test_no_connection_finishes_locally_and_repush_later(tmp_path, repo, cfg):
 def test_refused_push_also_finishes_locally(tmp_path, repo, cfg):
     bare = with_remote(tmp_path, repo)
     hook = bare / "hooks" / "pre-receive"
-    hook.write_text('#!/bin/sh\nwhile read o n r; do case "$r" in refs/heads/develop/*) echo locked; exit 1;; esac; done\n',
+    hook.write_text('#!/bin/sh\nwhile read o n r; do case "$r" in refs/heads/develop/v0.1) echo locked; exit 1;; esac; done\n',
                     encoding="utf-8", newline="\n")
     hook.chmod(0o755)
     old = gitops.rev(repo, TARGET)

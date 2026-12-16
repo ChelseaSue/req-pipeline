@@ -222,7 +222,7 @@ def test_happy_path_merges_and_cleans_up(tmp_path, repo, cfg):
     assert req["status"] == "pending_acceptance", req["block_reason"]
     assert req["changed_modules"] == ["button"]
     assert [c["step"] for c in req["artifacts"]["commits"] if c["sha"]] == ["develop"]   # fake doc/unit steps change nothing
-    assert re.fullmatch(rf"req-\d{{8}}-{rid.lower()}", req["feature_branch"])      # the fake design gives no slug
+    assert re.fullmatch(rf"develop/req-\d{{8}}-{rid.lower()}", req["feature_branch"])      # the fake design gives no slug
     assert not wt.exists() and not gitops.branch_exists(repo, req["feature_branch"])
     merge = req["artifacts"]["merge_commit"]
     assert gitops.rev(repo, TARGET) == merge

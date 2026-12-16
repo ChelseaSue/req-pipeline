@@ -408,8 +408,12 @@ def test_unit_verify_pass_commits_swdd_and_tests_only(env, repo):
     assert req["outputs"]["unit_verify"]["warnings"][0].startswith("已撤销")
 
 
-def test_unit_verify_failing_tests_go_back_to_develop_with_report(env, repo):
+@pytest.mark.parametrize("folders_filled", [True, False])
+def test_unit_verify_failing_tests_go_back_to_develop_with_report(env, repo, folders_filled):
     h, cfg, store, wf, runner, rid = env
+    if not folders_filled:                # left empty on the 项目信息 page: the defaults are protected just the same
+        cfg["projects"]["demo"]["docs"]["swdd_dir"] = ""
+        cfg["projects"]["demo"]["unit_test"] = {"root": "", "deliverables": False}
     to_unit_verify(wf, store, rid, runner)
     runner.results["unit_verify"] = lambda wd: uv_edit(wd, failed=2)
     wf.tick()
@@ -423,6 +427,7 @@ def test_unit_verify_failing_tests_go_back_to_develop_with_report(env, repo):
 
     def dev_touching_tests(wd):
         (wd / "unit_test" / "button" / "test" / "test_button.c").write_text("/* weakened */\n", encoding="utf-8")
+        (wd / "docs" / "swdd" / "button" / "extra.md").write_text("x", encoding="utf-8")
         return code_edit(wd, "int button(void) { return 7; }\n")
     runner.results["develop"] = dev_touching_tests
     wf.tick()
