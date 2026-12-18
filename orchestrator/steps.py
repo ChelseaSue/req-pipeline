@@ -281,7 +281,7 @@ class AgentSteps:
         self._place_attachments(req, workdir)
         policy = replace(policy, images=self._images(req, workdir))
         log_base = self.home.runs / req["id"] / (log_name or f"{step}.r{req['design']['round']}")
-        res = self.runner(agent, spec_from_config(self.cfg, agent), prompt, workdir=workdir,
+        res = self.runner(agent, spec_from_config(self.cfg, agent, step), prompt, workdir=workdir,
                           timeout_s=self.cfg.get("timeouts", {}).get(step, 2400 if step == "build_setup" else 1200),
                           schema=schema, log_base=log_base, policy=policy, rules=rules,
                           retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,

@@ -37,7 +37,7 @@ class FakeRunner:
                  stop_requested=None):
         step = Path(log_base).name.split(".")[0]
         self.calls.append({"step": step, "agent": agent, "prompt": prompt, "rules": rules, "workdir": Path(workdir),
-                           "policy": policy, "cli": spec.cli, "log_base": Path(log_base)})
+                           "policy": policy, "cli": spec.cli, "effort": spec.effort, "log_base": Path(log_base)})
         r = self.results.get(step)
         if isinstance(r, AgentResult):
             return r
@@ -94,6 +94,7 @@ def test_design_and_review_flow(env, repo):
     assert req["status"] == "pending_approval", req["block_reason"]
     assert [c["step"] for c in runner.calls] == ["design_a", "design_b", "review_a", "review_b"]
     assert [c["agent"] for c in runner.calls] == ["agent1", "agent2", "agent1", "agent2"]
+    assert [c["effort"] for c in runner.calls] == [None, "high", None, "high"]    # Codex designs and reviews at High
 
     # all four ran in the same read-only snapshot of the target branch, not the main working copy
     base = gitops.rev(repo, TARGET)

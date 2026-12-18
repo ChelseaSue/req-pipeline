@@ -175,3 +175,20 @@ def test_codex_model_and_effort_come_from_the_config(tmp_path):
     assert plain[plain.index("-c") + 1] == 'model_reasoning_effort="high"'
     claude = spec_from_config({"agents": {"a": {"cli": "claude"}}}, "a")
     assert (claude.model, claude.effort) == (None, None)                  # Claude keeps its own default
+
+
+def test_codex_runs_unit_verification_at_medium_and_the_rest_at_the_configured_effort():
+    """User setting 2026-12-18: design and review at High, SWDD + unit verification at Medium, even when the
+    config says `effort: high`; `step_effort` in projects.yaml changes it per step."""
+    from orchestrator.agents import spec_from_config
+    cfg = {"agents": {"agent2": {"cli": "codex", "effort": "high"}, "plain": {"cli": "codex"}}}
+    for agent in ("agent2", "plain"):
+        assert {s: spec_from_config(cfg, agent, s).effort for s in ("design_b", "review_b", "unit_verify")} == \
+            {"design_b": "high", "review_b": "high", "unit_verify": "medium"}
+        assert spec_from_config(cfg, agent).effort == "high"               # no step (smoke test): the agent's effort
+    own = {"agents": {"agent2": {"cli": "codex", "effort": "xhigh", "step_effort": {"unit_verify": "low",
+                                                                                     "review_b": "high"}}}}
+    assert [spec_from_config(own, "agent2", s).effort for s in ("design_b", "review_b", "unit_verify")] == \
+        ["xhigh", "high", "low"]
+    claude = {"agents": {"agent2": {"cli": "claude", "step_effort": {"unit_verify": "low"}}}}
+    assert spec_from_config(claude, "agent2", "unit_verify").effort is None   # Claude takes no effort option

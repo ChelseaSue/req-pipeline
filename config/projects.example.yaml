@@ -42,6 +42,7 @@ agents:
     cli: codex
     model: gpt-6.3-astra                  # GPT-6.3 Astra (the default when left out; needs codex CLI 0.177+); -m
     effort: high                          # reasoning effort low / medium / high / xhigh (default high); -c model_reasoning_effort=...
+    # step_effort: { unit_verify: medium }  # per step, over `effort`; unit_verify (SWDD + unit verification) defaults to medium
     # env:                                # Codex ignores the Windows system proxy; set it here when you need one
     #   HTTPS_PROXY: http://127.0.0.1:7890
     #   HTTP_PROXY: http://127.0.0.1:7890
