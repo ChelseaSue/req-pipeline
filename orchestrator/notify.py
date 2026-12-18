@@ -27,13 +27,13 @@ TITLE = {"pending_approval": "待审核", "blocked": "需要人工处理", "done
 def _delivered(req: dict[str, Any]) -> str:
     art = req.get("artifacts") or {}
     what = (f"已合并到 {req.get('target_branch')}（{art.get('merge_commit', '')[:8]}）" if merges(req)
-            else f"没有合并，改动在临时分支 {req.get('feature_branch')}（{art.get('delivered_commit', '')[:8]}）")
+            else f"改动在临时分支 {req.get('feature_branch')}（{art.get('delivered_commit', '')[:8]}）")
     return f"{what}，改动模块：{', '.join(req.get('changed_modules') or []) or '无'}"
 
 
 def message(req: dict[str, Any], to: str, note: str, auto_minutes: int = 0) -> str:
     """Plain-text message, readable on a phone. Starts with [req-pipeline] (DingTalk keyword security)."""
-    title = "已完成开发（未合并），待验收" if to == "pending_acceptance" and not merges(req) else TITLE.get(to, to)
+    title = "已完成开发，待验收（验收时决定是否合并）" if to == "pending_acceptance" and not merges(req) else TITLE.get(to, to)
     lines = [f"[req-pipeline] {req['id']} {'问题 ' if req.get('kind') == 'bug' else ''}{req['title']}：{title}"]
     if note.startswith("重新推送"):                   # same state again (待验收 / 已完成): only the push result
         lines.append(note[:300])

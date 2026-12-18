@@ -213,7 +213,7 @@ def test_plan_after_approval_lists_only_what_will_run():
     p = {"docs": {"srs": "docs/SRS.md", "sad": "docs/SAD.md"}, "build": {"command": "make"}}
     design = {"A": {"doc_impact": {"srs": False, "sad": True}}, "B": {"doc_impact": {"srs": False, "sad": False}}}
     req = {"id": "REQ-1", "kind": "requirement", "design": design, "merge": False}
-    keep = "整理临时分支并保留（不合并）"
+    keep = "整理并推送临时分支 → 待验收（验收时决定是否合并）"
     assert plan_after_approval(p, req, "A") == ["建临时分支", "更新 SRS / SAD", "编码", "编译门禁", "SWDD 与单元验证", keep]
     every = {**req, "skip": ["swe1", "swe2", "swe3", "swe4"]}
     assert plan_after_approval(p, every, "A") == ["建临时分支", "编码", "编译门禁", keep]

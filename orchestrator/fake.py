@@ -77,6 +77,9 @@ class FakeExecutor:
             return ["未推送：临时分支保留，重新推送成功后删除"]
         return [f"（假）已删除临时分支 {req.get('feature_branch')}"]
 
+    def prepare_merge(self, req: dict[str, Any]) -> None:
+        self.events.append(("prepare_merge", req["id"]))
+
     def discard_uncommitted(self, req: dict[str, Any]) -> None:
         self.events.append(("discard_uncommitted", req["id"]))
 

@@ -59,8 +59,9 @@ def skips(req: dict[str, Any]) -> set[str]:
 
 
 def merges(req: dict[str, Any]) -> bool:
-    """Whether the finished work is merged into the development branch (chosen when the item is created, default no;
-    user request 2026-12-16). Items created before the choice existed were submitted to be merged."""
+    """Whether the work goes into the development branch. Since 2026-12-17 decided at 验收通过 (user rule; set by
+    Workflow.accept); from 2026-12-16 to 2026-12-17 chosen when the item was created; items created before that were
+    all merged."""
     return req.get("merge", True) is not False
 
 
@@ -225,7 +226,8 @@ class Store:
                 "source_req_id": source_req_id,        # the company requirement ID (traceability), may be empty
                 "attributes": dict(attributes or {}),  # other fields of the company template (type, ASIL, ...)
                 "skip": skip,                          # SKIP_KEYS this item leaves out (SRS / SAD / SWDD / unit verify)
-                "merge": bool(merge),                  # merge into the development branch when done; else keep the branch
+                "merge": bool(merge),                  # merged into the development branch: set when accepted with 合并
+                                                       # (lesson 62); True at creation only for older items
                 "status": "new", "created_at": t, "updated_at": t,
                 "design": {"round": 1}, "reviews": {}, "consensus": None,
                 "selected_proposal": None, "review_comment": "", "previous_rounds": [],
@@ -239,7 +241,7 @@ class Store:
             self._history(req, actor, None, "new",
                           f"{KIND_LABEL[kind]}录入" + (f"（{source_req_id}）" if source_req_id else "")
                           + (f"；跳过 {skip_text(req)}" if skip else "")
-                          + ("；完成后合并进开发分支" if merge else "；完成后不合并，保留临时分支"))
+                          + ("；完成后合并进开发分支" if merge else ""))
             self.save(req)
             return req
 

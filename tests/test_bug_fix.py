@@ -31,7 +31,7 @@ def test_bug_ids_attachments_and_queue_order(tmp_path):
                   attachments=[("image.png", PNG), ("image.png", PNG), ("../lo,g.txt", b"log")])
     r2 = s.create(title="需求2", description="", acceptance_criteria=[], project="p")
     assert (r1["id"], b1["id"], r2["id"]) == ("REQ-001", "BUG-001", "REQ-002")
-    assert b1["kind"] == "bug" and b1["history"][0]["note"].startswith("问题录入；")
+    assert b1["kind"] == "bug" and b1["history"][0]["note"] == "问题录入"
     assert [a["name"] for a in b1["attachments"]] == ["image.png", "image-2.png", "lo_g.txt"]
     assert (tmp_path / "attachments" / "BUG-001" / "image-2.png").read_bytes() == PNG
     assert [r["id"] for r in s.all()] == ["REQ-001", "BUG-001", "REQ-002"]      # submission order, both kinds

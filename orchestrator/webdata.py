@@ -139,9 +139,9 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
                 notes.append("只更新 SWDD（跳过 SWE.4）")
             elif i == 4 and verify.get("skipped"):
                 notes.append("单元验证已跳过")
-        if name == "合并" and not merges(req):
-            name = "整理分支"
-            notes.append("不合并")
+        if name == "合并" and not merges(req):           # lesson 62: merged only if chosen at acceptance
+            name = "整理推送"
+            notes.append("没有合并" if req["status"] == "done" else "验收时决定是否合并")
         out.append({"name": name, "state": state, "notes": notes,
                     "tone": tone(req) if state == "current" else ""})
     return out
@@ -166,10 +166,12 @@ def merge_info(req: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
     elif s in ("cancelled", "rejected") or (s == "done" and merges(req) and req.get("branches_cleaned")):
         note = "已删除"
     elif not merges(req) and s in ("pending_acceptance", "done"):
-        note = "已保留"
+        note = "已保留" if s == "done" else "已推送，验收时决定是否合并" if not req.get("push_pending") else "还没有推送"
     else:
         note = ""
-    return {"temp": temp, "temp_note": note, "merge": merges(req), "target": b["branch"], "source": b["source"]}
+    decision = "不合并" if s == "done" or s in ("cancelled", "rejected", "unrelated") else "验收时决定"
+    return {"temp": temp, "temp_note": note, "merge": merges(req), "decision": decision, "target": b["branch"],
+            "source": b["source"]}
 
 
 def last_failure(req: dict[str, Any]) -> dict[str, Any] | None:

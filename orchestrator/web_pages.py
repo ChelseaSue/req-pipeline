@@ -343,13 +343,6 @@ def register_pages(backend: Any) -> None:
         sync()
         return boxes
 
-    def merge_box(target: str, current: bool = False) -> Any:
-        """完成后合并进开发分支: 否 by default (user request 2026-12-16). .value is "yes" / "no"."""
-        with labeled("完成后合并进开发分支"):
-            return ui.radio({"no": "否：不合并，保留临时分支",
-                             "yes": f"是：合并进开发分支 {target or '（未设置）'}，完成后删除临时分支"},
-                            value="yes" if current else "no").props("inline").classes("wb-merge")
-
     def dialog_head(title: str, dlg: Any, close: str = "关闭") -> None:
         """Title and 关闭 of a long dialog: stays at the top while its content scrolls."""
         with ui.row().classes("wb-dlg-head w-full items-center no-wrap gap-4"):
@@ -610,7 +603,6 @@ def register_pages(backend: Any) -> None:
         if att:
             files = attachment_box(att)
         ui.separator()
-        merge = merge_box((backend.cfg()["projects"].get(project or "") or {}).get("target_branch", ""))
         skip = skip_box()
 
         def submit() -> None:
@@ -618,7 +610,7 @@ def register_pages(backend: Any) -> None:
             if id_w is not None:
                 values["source_req_id"] = id_w.value or ""
             rid, check = backend.submit(values, project or "", title.value or "", kind, list(files),
-                                        skip=skip_values(skip), merge=merge.value == "yes")
+                                        skip=skip_values(skip))
             if not rid:
                 ui.notify("不能提交：" + "；".join(check.errors), type="negative", multi_line=True)
                 return
@@ -648,9 +640,8 @@ def register_pages(backend: Any) -> None:
         ui.separator()
         if any(f["type"] == "attachments" for f in backend.fields(kind)):
             ui.label(f"表格导入不含附件：需要带截图、文件等附件的{label}，请用「单条录入」提交。").classes("wb-muted")
-        merge = merge_box((backend.cfg()["projects"].get(project or "") or {}).get("target_branch", ""))
         skip = skip_box()
-        ui.label("这里的合并和跳过设置对本次导入的全部条目生效。").classes("wb-small")
+        ui.label("这里的跳过设置对本次导入的全部条目生效。").classes("wb-small")
 
         async def on_upload(e: Any) -> None:
             data = await e.file.read()
@@ -728,8 +719,7 @@ def register_pages(backend: Any) -> None:
 
         def do_import() -> None:
             rows = [r.values for r in state["rows"] if r.row in state["chosen"]]
-            created, messages = backend.import_rows(rows, project or "", kind, skip=skip_values(skip),
-                                                   merge=merge.value == "yes")
+            created, messages = backend.import_rows(rows, project or "", kind, skip=skip_values(skip))
             if not created:
                 ui.notify(f"没有导入任何{label}：" + "；".join(messages), type="negative", multi_line=True)
                 return
@@ -867,7 +857,7 @@ def register_pages(backend: Any) -> None:
             note = {"text": ""}
             if not merges(r):
                 confirm_dialog(f"重新推送 {rid}", [f"把临时分支 {r.get('feature_branch') or ''} 推送到远程。",
-                                               "任务设置为不合并：不动开发分支，临时分支保留。"],
+                                               "没有合并：不动开发分支，临时分支保留。"],
                                "确认推送", lambda: do_decide("push", note["text"]), note=note)
                 return
             confirm_dialog(f"重新推送 {rid}", [f"把临时分支 {r.get('feature_branch') or ''} 和开发分支推送到远程。",
@@ -922,8 +912,8 @@ def register_pages(backend: Any) -> None:
                             ui.label(m["target"]).classes("wb-branch")
                             ui.label(m["source"])
                         else:
-                            ui.label("不合并").classes("font-bold")
-                            ui.label(f"完成后保留临时分支；从 {m['target']} 拉出（{m['source']}）")
+                            ui.label(m["decision"]).classes("font-bold")
+                            ui.label(f"从 {m['target']} 拉出（{m['source']}）")
             if ctl:
                 with banner(f"正在{control.LABEL[ctl['action']]}，等待后台确认…",
                             f"当前步骤（{wd.label(s)}）结束后完成；完成前不能进行其他任务操作。", "blue"):
@@ -1229,7 +1219,7 @@ def register_pages(backend: Any) -> None:
             with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
                 with ui.column().classes("gap-6").style("flex:1.4;min-width:0"):
                     with card("gap-2"):
-                        ui.label("待验收：已合入开发分支" if merges(r) else "待验收：已完成开发，没有合并").classes("wb-h2 text-2xl")
+                        ui.label("待验收：已合入开发分支" if merges(r) else "待验收：已完成开发，改动在临时分支上").classes("wb-h2 text-2xl")
                         ui.label(delivered(r) + ("，推送到远程失败（未推送）" if r.get("push_pending") else pushed_text(r))
                                  ).classes("text-base")
                         if r.get("push_pending"):
@@ -1248,7 +1238,12 @@ def register_pages(backend: Any) -> None:
                                 "outlined autogrow").classes("w-full").bind_value(drafts, "accept_comment")
                         with ui.row().classes("w-full justify-end gap-3"):
                             btn("退回重新分析", lambda: ask_reopen(r))
-                            btn("验收通过，关闭任务", lambda: ask_accept(r), "primary")
+                            if merges(r):                      # merged before acceptance (items created before 12-17)
+                                btn("验收通过，关闭任务", lambda: ask_accept(r), "primary")
+                            else:                              # lesson 62: whether to merge is decided here
+                                btn("验收通过，不合并", lambda: ask_accept(r))
+                                btn(f"验收通过并合并进 {r.get('target_branch') or '开发分支'}",
+                                    lambda: ask_accept(r, merge=True), "primary")
                 with ui.column().style("flex:1;min-width:0"):
                     timeline_card(d)
 
@@ -1256,20 +1251,30 @@ def register_pages(backend: Any) -> None:
             art = r.get("artifacts") or {}
             if merges(r):
                 return f"已合入 {r.get('target_branch') or ''}（合并提交 {art.get('merge_commit', '')[:8]}）"
-            return f"没有合并，改动在临时分支 {r.get('feature_branch') or ''}（提交 {art.get('delivered_commit', '')[:8]}）"
+            return (("没有合并，" if r["status"] == "done" else "")
+                    + f"改动在临时分支 {r.get('feature_branch') or ''}（提交 {art.get('delivered_commit', '')[:8]}）")
 
         def pushed_text(r: dict[str, Any]) -> str:
             how = ((r.get("outputs") or {}).get("merging") or {}).get("pushed")
             return "" if r.get("push_pending") or how is False else "，已推送到远程"
 
-        def ask_accept(r: dict[str, Any]) -> None:
-            lines = [f"关闭 {rid}：确认合入的改动符合要求，任务结束，并删除临时分支。" if merges(r) else
-                     f"关闭 {rid}：确认改动符合要求，任务结束。不合并进开发分支，临时分支 {r.get('feature_branch') or ''} 保留。"]
-            if r.get("push_pending"):
+        def ask_accept(r: dict[str, Any], merge: bool = False) -> None:
+            feature, target = r.get("feature_branch") or "", r.get("target_branch") or "开发分支"
+            if merges(r):
+                lines = [f"关闭 {rid}：确认合入的改动符合要求，任务结束，并删除临时分支。"]
+            elif merge:
+                lines = [f"合并 {rid}：先把 {target} 和远程同步，临时分支 rebase 到它上面（{target} 有新提交时重新编译），"
+                         f"以一个 --no-ff 合并提交合入 {target}，再推送两个分支。",
+                         "合并成功后任务关闭，本地和远程的临时分支都删除。",
+                         "rebase 有冲突或重新编译失败时，退回编码解决，合并后回到待验收，请你再确认一次。"]
+            else:
+                lines = [f"关闭 {rid}：确认改动符合要求，任务结束。不合并进开发分支，临时分支 {feature} 保留。"]
+            if r.get("push_pending") and not merge:
                 lines.append("推送还没成功，关闭后仍可在详情页「重新推送」。")
             if drafts["accept_comment"].strip():
                 lines.append("验收意见：" + drafts["accept_comment"].strip())
-            confirm_dialog("确认验收通过", lines, "验收通过", lambda: do_decide("accept", drafts["accept_comment"]))
+            confirm_dialog("确认验收通过", lines, "验收通过并合并" if merge else "验收通过",
+                           lambda: do_decide("accept", drafts["accept_comment"], merge=merge))
 
         def ask_reopen(r: dict[str, Any]) -> None:
             if r.get("push_pending"):
@@ -1358,7 +1363,6 @@ def register_pages(backend: Any) -> None:
                 if att:
                     files = attachment_box(att, req.get("attachments") or [])
                 ui.separator()
-                merge = merge_box(wd.merge_info(req, backend.cfg()["projects"].get(req["project"]) or {})["target"], merges(req))
                 skip = skip_box(req.get("skip"))
 
                 def save() -> None:
@@ -1366,8 +1370,7 @@ def register_pages(backend: Any) -> None:
                     if id_w is not None:
                         vals["source_req_id"] = id_w.value or ""
                     ok, msgs = backend.update_item(rid, vals, title.value or "", list(files),
-                                                   dev_branch=holder["branch"].value or "", skip=skip_values(skip),
-                                                   merge=merge.value == "yes")
+                                                   dev_branch=holder["branch"].value or "", skip=skip_values(skip))
                     if not ok:
                         ui.notify("不能保存：" + "；".join(msgs), type="negative", multi_line=True)
                         return

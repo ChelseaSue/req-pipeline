@@ -81,7 +81,7 @@ def plan_after_approval(project: dict[str, Any], req: dict[str, Any], side: str)
     out.append("编译门禁")
     if "swe3" not in s:
         out.append("更新 SWDD" if "swe4" in s else "SWDD 与单元验证")
-    out.append("合并与推送" if merges(req) else "整理临时分支并保留（不合并）")
+    out.append("合并与推送" if merges(req) else "整理并推送临时分支 → 待验收（验收时决定是否合并）")
     return out
 
 

@@ -193,10 +193,9 @@ class Backend:
 
     def update_item(self, rid: str, values: dict[str, str], title: str = "",
                     attachments: list[tuple[str, bytes]] | None = None, project: str | None = None,
-                    dev_branch: str | None = None, skip: list[str] | None = None,
-                    merge: bool | None = None) -> tuple[bool, list[str]]:
-        """Change a paused / queued item's information, incl. its project, its own development branch, the
-        processes it skips and whether it is merged (only that changed: nothing has to be redone). Returns (done, errors or warnings)."""
+                    dev_branch: str | None = None, skip: list[str] | None = None) -> tuple[bool, list[str]]:
+        """Change a paused / queued item's information, incl. its project, its own development branch and the
+        processes it skips. Returns (done, errors or warnings)."""
         from orchestrator.machine import ActionError
         ctl = self.pending_control(rid)
         if ctl:
@@ -225,10 +224,6 @@ class Backend:
                 kw["dev_branch"] = dev_branch
         if skip is not None and normalize_skip(skip) != normalize_skip(req.get("skip")):
             kw["skip"] = skip
-        if merge is not None and merge != merges(req):
-            if not attachments and all(req.get(k) == v for k, v in kw.items()):
-                kw = {}
-            kw["merge"] = merge
         try:
             self.workflow().edit(rid, kw, attachments or [])
         except ActionError as e:
@@ -311,7 +306,7 @@ class Backend:
         return f"当前在处理 {who}，它走到等待点（待审核、卡住、待验收或完成）后接着{what}；"
 
     def decide(self, rid: str, action: str, comment: str = "", selected: str = "", to: str = "",
-               reset_counters: bool = False) -> str:
+               reset_counters: bool = False, merge: bool = False) -> str:
         """A human decision from the detail page: approve / return / reject (待审核), resume / abandon (blocked).
         Same rules as the CLI (machine.Workflow); the pipeline is started again where work follows.
         Raises ActionError / GitError / KeyError with a message for the page."""
@@ -327,9 +322,12 @@ class Backend:
         if action == "reject":
             wf.reject(rid, comment)
             return "已拒绝"
-        if action == "accept":                      # 验收通过 after the merge
-            wf.accept(rid, comment)
-            return "已验收通过，任务关闭"
+        if action == "accept":                      # 验收通过, merging or keeping the temporary branch (lesson 62)
+            wf.accept(rid, comment, merge)
+            if self.store().load(rid)["status"] != "done":
+                return ("已验收通过，开始合并进开发分支；合并成功后任务关闭，并删除临时分支；"
+                        + self._queued_note(rid, "合并") + self._kick(self.home))
+            return "已验收通过，任务关闭" + ("" if merge else "，临时分支保留")
         if action == "reopen":                      # 验收退回: back into the queue, analysed again on top of the merge
             wf.reopen(rid, comment)
             return "已退回，任务重新排队，轮到时重新分析；" + self._kick(self.home)
@@ -664,16 +662,16 @@ class Backend:
 
     def submit(self, values: dict[str, str], project: str, title: str = "", kind: str = "requirement",
                attachments: list[tuple[str, bytes]] | None = None,
-               skip: list[str] | None = None, merge: bool = False) -> tuple[str | None, reqsheet.Check]:
+               skip: list[str] | None = None) -> tuple[str | None, reqsheet.Check]:
         """Create one requirement or bug and start the pipeline. Returns (REQ-/BUG- id or None, check).
-        `skip`: the ASPICE processes it leaves out (store.SKIP_KEYS), none by default.
-        `merge`: merge the finished work into the development branch; by default it stays on its temporary branch."""
+        `skip`: the ASPICE processes it leaves out (store.SKIP_KEYS), none by default. Whether the work is merged
+        into the development branch is decided at acceptance (lesson 62)."""
         fields = self.fields(kind)
         check = reqsheet.validate(values, fields, self.existing_ids(kind), kind)
         check.errors = self.project_problems(project) + check.errors + Store.check_attachments(attachments or [])
         if check.errors:
             return None, check
-        req = self.store().create(project=project, attachments=attachments or [], skip=skip, merge=merge,
+        req = self.store().create(project=project, attachments=attachments or [], skip=skip,
                                   **reqsheet.to_requirement(values, fields, title, kind))
         self.set_ui_state(last_project=project)
         check.warnings.append(self._kick(self.home))
@@ -693,9 +691,9 @@ class Backend:
         return reqsheet.template_xlsx(self.fields(kind), kind)
 
     def import_rows(self, rows: list[dict[str, str]], project: str, kind: str = "requirement",
-                    skip: list[str] | None = None, merge: bool = False) -> tuple[list[str], list[str]]:
-        """Create several requirements or bugs in sheet order, then start the pipeline once. `skip` and `merge`
-        apply to every row (the page has one set of these choices for the import)."""
+                    skip: list[str] | None = None) -> tuple[list[str], list[str]]:
+        """Create several requirements or bugs in sheet order, then start the pipeline once. `skip` applies to
+        every row (the page has one set of these choices for the import)."""
         problems = self.project_problems(project)
         if problems:
             return [], problems
@@ -706,7 +704,7 @@ class Backend:
             if check.errors:
                 errors.append(f"{values.get('source_req_id') or values.get('description', '')[:20]}：{'；'.join(check.errors)}")
                 continue
-            req = store.create(project=project, skip=skip, merge=merge, **reqsheet.to_requirement(values, fields, kind=kind))
+            req = store.create(project=project, skip=skip, **reqsheet.to_requirement(values, fields, kind=kind))
             created.append(req["id"])
             if req["source_req_id"]:
                 existing.add(req["source_req_id"])

@@ -146,7 +146,7 @@ def cmd_new(a) -> None:
         skip = normalize_skip(a.skip or "")
     except ValueError as e:
         sys.exit(str(e))
-    req = make_store().create(project=a.project, skip=skip, merge=a.merge, **kw)
+    req = make_store().create(project=a.project, skip=skip, **kw)
     print(req["id"])
 
 
@@ -179,10 +179,11 @@ def cmd_show(a) -> None:
     if r["feedback"]:
         print(f"  待处理反馈：{r['feedback']['from']} / {r['feedback']['kind']}：{r['feedback']['detail']}")
     if r["worktree"]:
-        into = r["target_branch"] if merges(r) else f"不合并（从 {r['target_branch']} 拉出，保留临时分支）"
+        into = r["target_branch"] if merges(r) else f"验收时决定是否合并（从 {r['target_branch']} 拉出）"
         print(f"  分支：{r['feature_branch']} -> {into}  worktree：{r['worktree']}")
     else:
-        print("  完成后：" + ("合并进开发分支" if merges(r) else "不合并，保留临时分支"))
+        print("  合并：" + ("已合并进开发分支" if merges(r) and r["status"] == "done" else
+                           "合并进开发分支" if merges(r) else "验收时决定"))
     if r["changed_modules"]:
         print(f"  改动模块：{', '.join(r['changed_modules'])}")
     print(f"  计数：{r['counters']}  一致推荐：{r['consensus']}  选定：{r['selected_proposal']}")
@@ -303,7 +304,6 @@ def _main() -> None:
     s.add_argument("-c", "--criteria", action="append", help="验证准则，可重复")
     s.add_argument("--skip", default="", help="跳过的流程，逗号分隔：swe1（不更新 SRS）、swe2（不更新 SAD）、"
                                              "swe3（不更新 SWDD，同时跳过 swe4）、swe4（不做单元验证）；默认都不跳过")
-    s.add_argument("--merge", action="store_true", help="完成后合并进开发分支，并删除临时分支；默认不合并，保留临时分支")
     s.set_defaults(fn=cmd_new)
 
     sub.add_parser("list", help="列出需求和问题").set_defaults(fn=cmd_list)
@@ -346,9 +346,10 @@ def _main() -> None:
     s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
     s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).reject(a.id, a.comment)))
 
-    s = sub.add_parser("accept", help="验收通过：合入后人工确认，关闭任务")
+    s = sub.add_parser("accept", help="验收通过：不带 --merge 时关闭任务、保留临时分支；带 --merge 时先合并进开发分支，成功后关闭并删除临时分支")
+    s.add_argument("--merge", action="store_true", help="合并进开发分支（同步远程、rebase、必要时重新编译、--no-ff 合并并推送）")
     s.add_argument("id"); s.add_argument("--comment", default=""); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")
-    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).accept(a.id, a.comment)))
+    s.set_defaults(fn=lambda a: _human(lambda: make_workflow(a.fake, a.fake_agents).accept(a.id, a.comment, a.merge)))
 
     s = sub.add_parser("reopen", help="验收退回：补充问题描述，任务重新排队、在现有代码基础上重新分析")
     s.add_argument("id"); s.add_argument("--comment", required=True); s.add_argument("--fake", action="store_true"); s.add_argument("--fake-agents", action="store_true")

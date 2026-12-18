@@ -41,7 +41,7 @@ UNRELATED = "unrelated"        # ended at review: analysis and reviewer agree th
 TERMINAL = {"done", "rejected", "cancelled", UNRELATED}
 QUEUED = "new"
 PAUSED = "paused"              # held by a human (to change its information); does not hold the pipeline
-ACCEPTANCE = "pending_acceptance"   # merged (or finished on its kept branch); a person accepts (-> done) or reopens it. Does not hold the pipeline
+ACCEPTANCE = "pending_acceptance"   # finished on its temporary branch (pushed); a person accepts, merging or not, or reopens it. Does not hold the pipeline
 NOT_HOLDING = {QUEUED, PAUSED, ACCEPTANCE, "pending_approval", "blocked"}   # waiting: only AUTO_STEPS hold (Workflow.active)
 RESUMABLE = AUTO_STEPS | {"pending_approval"}
 
@@ -183,10 +183,11 @@ class Executor(Protocol):
     def needs_build_setup(self, req: dict[str, Any]) -> bool: ...      # no build command yet -> 编译适配 first
     def repush(self, req: dict[str, Any]) -> tuple[bool, str]: ...     # push what an earlier merge could not
     def after_accept(self, req: dict[str, Any]) -> list[str]: ...      # 验收通过: delete temporary branches; notes
+    def prepare_merge(self, req: dict[str, Any]) -> None: ...          # 验收通过并合并: worktree of the kept branch again
 
 
 def delivered_text(req: dict[str, Any]) -> str:
-    return "已合入开发分支" if merges(req) else "已完成开发（没有合并，改动在临时分支上）"
+    return "已合入开发分支" if merges(req) else "已完成开发（改动在临时分支上，验收时决定是否合并）"
 
 
 class ActionError(Exception):
@@ -355,6 +356,11 @@ class Workflow:
                 self._block(req, f"{step} 成功后，编排程序处理失败：{type(e).__name__}: {e}")
                 return
             nxt = ON_OK[step]
+            if step == "merging" and req.pop("merge_at_accept", None):
+                notes = self._after_accept(req)      # merged at 验收通过 (lesson 62): the item is closed now
+                self.store.transition(req, "done", "orchestrator", (out.message or "合并完成") + "；任务关闭"
+                                      + "".join("；" + n for n in notes))
+                return
             if step == "build_check":
                 req.pop("build_setup_tries", None)          # builds now: a later environment problem gets a new try
             if step == "develop":
@@ -395,7 +401,10 @@ class Workflow:
 
         if out.kind == "conflict" and step == "merging":
             req["feedback"] = {"from": "merging", "kind": "conflict", "detail": out.message, "data": out.data}
-            self.store.transition(req, "develop", "orchestrator", "rebase 冲突，退回解决")
+            again = ""
+            if req.pop("merge_at_accept", None):     # the code changes again: a person looks at it before it is closed
+                again = "；解决后照常编译、单元验证并合并，合并后回到待验收，请再确认一次"
+            self.store.transition(req, "develop", "orchestrator", "rebase 冲突，退回解决" + again)
             return
 
         if out.kind == "blocked":        # merging: a local git problem a person has to look at (lesson 38)
@@ -485,10 +494,23 @@ class Workflow:
                               f"确认与软件无关，结束（方案 {' / '.join(sides)} 的判断）" + (f"：{comment}" if comment else ""))
 
     # ---------------------------------------------------------- acceptance (after the merge)
-    def accept(self, rid: str, comment: str = "") -> None:
-        """验收通过: a person checked the merged work; the item is closed. A 未推送 mark stays (re-push later)."""
+    def accept(self, rid: str, comment: str = "", merge: bool = False) -> None:
+        """验收通过 (user rule 2026-12-17: whether to merge is decided here, not when the item is created).
+        merge: the kept temporary branch goes into the development branch through the merging step (sync, rebase,
+        rebuild when the development branch moved, --no-ff merge, push); the item is closed when that succeeds and
+        its temporary branches are deleted. A rebase conflict sends it to develop and back to 待验收 once merged.
+        Not merging: closed now, the temporary branch stays. An item merged before acceptance (created before
+        2026-12-17 with 合并 chosen) is only closed. A 未推送 mark stays (re-push later)."""
         req = self._load_in(rid, ACCEPTANCE)
         req["acceptance_comment"] = comment
+        if merge and not merges(req):
+            req["merge"], req["merge_at_accept"] = True, now_iso()
+            try:
+                self.ex.prepare_merge(req)
+            except Exception as e:                   # noqa: BLE001 - nothing changed: it stays 待验收
+                raise ActionError(f"没能开始合并：{e}") from e
+            self._go(req, "merging", "human", "验收通过，合并进开发分支" + (f"：{comment}" if comment else ""))
+            return
         notes = self._after_accept(req)
         self.store.transition(req, "done", "human", "验收通过，关闭任务" + (f"：{comment}" if comment else "")
                               + "".join("；" + n for n in notes))
@@ -653,17 +675,14 @@ class Workflow:
         for k in ("title", "description", "acceptance_criteria", "source_req_id", "attributes", "dev_branch"):
             if k in changes:
                 req[k] = changes[k]
-        if "merge" in changes:
-            req["merge"] = bool(changes["merge"])
         if "skip" in changes:
             req["skip"] = normalize_skip(changes["skip"])
         if attachments:
             req["attachments"] = list(req.get("attachments") or []) + self.store.add_attachments(req, attachments)
-        if req["status"] == PAUSED and (set(changes) - {"merge"} or attachments):
-            req["info_changed"] = True               # merging or not only matters at the end: nothing to redo
+        if req["status"] == PAUSED and (changes or attachments):
+            req["info_changed"] = True
         added = f"，追加附件 {len(attachments)} 个" if attachments else ""
-        how = ("，改为完成后合并进开发分支" if req["merge"] else "，改为完成后不合并、保留临时分支") if "merge" in changes else ""
-        self.store.transition(req, req["status"], actor, f"修改信息{added}{how}")
+        self.store.transition(req, req["status"], actor, f"修改信息{added}")
 
     def _cleanup(self, req: dict[str, Any]) -> list[str]:
         warnings = self.ex.on_abandoned(req) if req.get("worktree") else []

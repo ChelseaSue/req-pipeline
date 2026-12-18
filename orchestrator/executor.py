@@ -127,7 +127,8 @@ class RealExecutor:
         if not req.get("worktree"):
             return []
         repo, _, feature, wt = self._paths(req)
-        warnings = gitops.remove_worktree(repo, wt, feature, delete_branch=True)
+        # a merge requested at acceptance that could not be finished: the accepted work is still only on its branch
+        warnings = gitops.remove_worktree(repo, wt, feature, delete_branch=not req.get("merge_at_accept"))
         self._prune_root(req)
         return warnings
 
@@ -137,6 +138,21 @@ class RealExecutor:
         if not p.get("repo") or not p.get("worktree_root"):
             return []
         return gitops.prune_root(Path(p["repo"]), Path(p["worktree_root"]), req.get("root_before"))
+
+    def prepare_merge(self, req: dict[str, Any]) -> None:
+        """验收通过并合并 (lesson 62): check the kept temporary branch out again, so that the merging step can rebase
+        it (and develop can resolve a conflict there). The branch is taken from the remote when only that has it.
+        The record of how it was kept moves aside: the rebased branch is pushed again."""
+        repo, target, feature, wt = self._paths(req)
+        if not gitops.branch_exists(repo, feature):
+            remote = self._remote(req)
+            if remote and gitops.remote_branch(repo, remote, feature):
+                gitops.git(repo, "branch", feature, f"refs/remotes/{remote}/{feature}")
+            else:
+                raise gitops.GitError(f"本地和远程都找不到临时分支 {feature}")
+        gitops.create_worktree(repo, target, feature, wt)
+        art = req["artifacts"]
+        art["kept"] = {"commit": art.get("delivered_commit", ""), "publish": art.pop("publish", {})}
 
     def after_accept(self, req: dict[str, Any]) -> list[str]:
         """验收通过: the change is on the development branch, so the temporary branches have served their purpose.
@@ -319,7 +335,7 @@ class RealExecutor:
                               "cleanup_warnings": warnings}, msg, {"logs": pub.get("logs", [])})
 
     def _keep_branch(self, req: dict[str, Any]) -> Outcome:
-        """The item is not to be merged (user request 2026-12-16): squash its commits into one, remove the worktree (so
+        """Before acceptance (user rules 2026-12-16 / 2026-12-17; whether to merge is decided at acceptance): squash its commits into one, remove the worktree (so
         that the branch can be checked out elsewhere) and keep the temporary branch, pushed like any temporary branch
         when the project pushes. The development branch is neither read from the remote nor changed, and there is no
         rebase: a person decides when and how to merge."""
@@ -347,7 +363,7 @@ class RealExecutor:
         if removed:
             warnings.append(f"已清理工作目录外的编译输出：{'、'.join(removed)}")
         self._mark_pending(req, problems)
-        msg = f"按任务设置不合并进开发分支：改动已整理成一个提交（{sha[:8]}），保留在临时分支 {feature}"
+        msg = f"改动已整理成一个提交（{sha[:8]}），在临时分支 {feature}，开发分支没有改动；验收时决定是否合并"
         if not remote:
             msg += "（只在本地：工程设置了不推送，或仓库没有远程）"
         elif problems:

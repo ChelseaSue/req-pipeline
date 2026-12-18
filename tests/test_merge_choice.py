@@ -1,6 +1,9 @@
-"""Whether a finished item is merged into the development branch is chosen when it is created, default no (user request
-2026-12-16). Not merged: the development branch is never touched, the temporary branch is kept (squashed into one
-commit, pushed when the project pushes) through acceptance and cleanup, and a reopened item goes on from it.
+"""Whether a finished item is merged into the development branch is decided at 验收通过 (user rule 2026-12-17, lesson 62;
+from 2026-12-16 it was chosen when the item was created). Before acceptance the development branch is never touched:
+the temporary branch is squashed into one commit and pushed. Accepted without merging: the branch is kept through
+cleanup, and a reopened item goes on from it. Accepted with merging: the merging step runs then (sync, rebase, rebuild,
+--no-ff merge, push), the item is closed and its temporary branches deleted; a conflict goes to develop and back to
+待验收. Items created earlier with 合并 chosen are merged before acceptance, as they were.
 Also here: 编译与模块 is optional as a whole (module roots are recognised, the worktree root has a default)."""
 import subprocess
 from pathlib import Path
@@ -36,7 +39,7 @@ def start(tmp_path, cfg, edits, merge=False):
 def test_default_is_not_to_merge_and_older_items_are_merged(tmp_path):
     s = Store(tmp_path / "r", tmp_path / "e.jsonl")
     r = s.create(title="t", description="", acceptance_criteria=[], project="p")
-    assert r["merge"] is False and not merges(r) and "不合并" in r["history"][0]["note"]
+    assert r["merge"] is False and not merges(r) and r["history"][0]["note"] == "需求录入"
     assert merges(s.create(title="t", description="", acceptance_criteria=[], project="p", merge=True))
     del r["merge"]
     assert merges(r)                                        # submitted before the choice existed
@@ -59,8 +62,8 @@ def test_not_merged_keeps_the_branch_and_leaves_the_development_branch_alone(tmp
     assert sh(repo, "rev-parse", f"{sha}^") == old                                     # one commit on the branch point
     assert sh(repo, "diff", "--name-only", old, sha) == "src/button/button.c"
     assert not Path(req["worktree"]).exists() and gitops.checked_out_at(repo, feature) is None
-    assert "不合并进开发分支" in req["history"][-1]["note"] and "merge_commit" not in req["artifacts"]
-    with pytest.raises(ActionError, match="没有合并"):
+    assert "验收时决定是否合并" in req["history"][-1]["note"] and "merge_commit" not in req["artifacts"]
+    with pytest.raises(ActionError, match="验收时决定是否合并"):
         wf.cancel(rid)
     wf.accept(rid)
     req = store.load(rid)
@@ -131,19 +134,21 @@ def test_cancelling_the_next_round_keeps_what_was_delivered(tmp_path, repo, cfg)
     assert gitops.rev(repo, first["feature_branch"]) == first["artifacts"]["delivered_commit"]
 
 
-def test_next_round_may_be_merged_with_the_earlier_work(tmp_path, repo, cfg):
+def test_next_round_is_merged_with_the_earlier_work(tmp_path, repo, cfg):
     store, wf, rid, first = reopened(tmp_path, cfg, [edit_button(V2), lambda wt: write(wt / "src/button/b2.c", "int b2;\n")])
-    wf.edit(rid, {"merge": True})
     commit_on(repo, TARGET, "notes.txt", "x\n", "other dev")
     drive(wf)
     wf.approve(rid, "A")
     drive(wf)
+    assert store.load(rid)["status"] == "pending_acceptance"
+    wf.accept(rid, merge=True)
+    drive(wf)
     req = store.load(rid)
-    assert req["status"] == "pending_acceptance", req["block_reason"]
+    assert req["status"] == "done", req["block_reason"]
     assert "return 2" in sh(repo, "show", f"{TARGET}:src/button/button.c") and gitops.exists_in(repo, TARGET, "src/button/b2.c")
     assert gitops.exists_in(repo, TARGET, "notes.txt")
-    wf.accept(rid)
     assert not gitops.branch_exists(repo, first["feature_branch"])                         # its work is merged now
+    assert not gitops.branch_exists(repo, req["feature_branch"])
 
 
 def test_a_branch_merged_by_hand_is_not_the_start_any_more(tmp_path, repo, cfg):
@@ -180,12 +185,16 @@ def test_prompts_of_a_reopened_item_name_the_kept_branch(env, repo):
 def test_merge_info_and_labels():
     entry = {"target_branch": "develop"}
     r = {"id": "REQ-1", "status": "design_a", "merge": False, "history": []}
-    assert wd.merge_info(r, entry) == {"temp": "", "temp_note": "审核通过后创建", "merge": False, "target": "develop",
-                                       "source": "跟随工程设置"}
+    assert wd.merge_info(r, entry) == {"temp": "", "temp_note": "审核通过后创建", "merge": False, "decision": "验收时决定",
+                                       "target": "develop", "source": "跟随工程设置"}
     r.update(status="merging", feature_branch="req-x", target_branch="develop")
-    assert wd.status_text(r) == "整理与推送" and wd.stages(r)[5]["name"] == "整理分支"
-    assert "不合并" in wd.stages(r)[5]["notes"]
-    assert wd.merge_info({**r, "status": "done"}, entry)["temp_note"] == "已保留"
+    assert wd.status_text(r) == "整理与推送" and wd.stages(r)[5]["name"] == "整理推送"
+    assert wd.stages(r)[5]["notes"] == ["验收时决定是否合并"]
+    acc = wd.merge_info({**r, "status": "pending_acceptance"}, entry)
+    assert acc["temp_note"] == "已推送，验收时决定是否合并" and acc["decision"] == "验收时决定"
+    done = wd.merge_info({**r, "status": "done"}, entry)
+    assert done["temp_note"] == "已保留" and done["decision"] == "不合并"
+    assert wd.stages({**r, "status": "done"})[5]["notes"] == ["没有合并"]
     merged = {**r, "merge": True}
     assert wd.status_text(merged) == "合并与推送" and wd.merge_info(merged, entry)["merge"] is True
     assert wd.merge_info({**merged, "status": "done", "branches_cleaned": "t"}, entry)["temp_note"] == "已删除"
@@ -197,29 +206,132 @@ def test_notification_of_an_item_that_is_not_merged():
     req = {"id": "REQ-9", "title": "长按熄灭", "merge": False, "artifacts": {"delivered_commit": "abcdef123456"},
            "feature_branch": "req-x", "target_branch": "develop", "changed_modules": ["button"], "design": {}, "reviews": {}}
     m = message(req, "pending_acceptance", "")
-    assert "已完成开发（未合并），待验收" in m and "临时分支 req-x（abcdef12）" in m and "已合并到" not in m
+    assert "已完成开发，待验收（验收时决定是否合并）" in m and "临时分支 req-x（abcdef12）" in m and "已合并到" not in m
 
 
-def test_changing_only_the_choice_does_not_start_over(tmp_path, monkeypatch):
+# ------------------------------------------------------------------ merging at acceptance (lesson 62)
+def to_acceptance(tmp_path, cfg, edits):
+    store, wf, rid = start(tmp_path, cfg, edits)
+    drive(wf)
+    assert store.load(rid)["status"] == "pending_acceptance", store.load(rid)["block_reason"]
+    return store, wf, rid
+
+
+def test_accepted_with_merging_merges_then_closes_and_deletes_the_branches(tmp_path, repo, cfg):
+    bare = with_remote(tmp_path, repo)
+    store, wf, rid = to_acceptance(tmp_path, cfg, [edit_button(V2)])
+    feature = store.load(rid)["feature_branch"]
+    assert gitops.branch_exists(bare, feature)                                 # pushed before acceptance
+    commit_on(repo, TARGET, "notes.txt", "x\n", "other dev")                  # the development branch moved meanwhile
+    sh(repo, "push", "-q", "origin", TARGET)
+    wf.accept(rid, "可以", merge=True)
+    req = store.load(rid)
+    assert req["status"] == "merging" and req["merge"] and req["merge_at_accept"]
+    assert Path(req["worktree"]).is_dir() and req["artifacts"]["kept"]["commit"]
+    drive(wf)
+    req = store.load(rid)
+    assert req["status"] == "done", req["block_reason"]
+    assert "任务关闭" in req["history"][-1]["note"] and "已删除临时分支" in req["history"][-1]["note"]
+    merge = req["artifacts"]["merge_commit"]
+    assert gitops.rev(bare, TARGET) == gitops.rev(repo, TARGET) == merge
+    assert "return 2" in sh(repo, "show", f"{TARGET}:src/button/button.c") and gitops.exists_in(repo, TARGET, "notes.txt")
+    assert sh(repo, "rev-list", "--count", f"{merge}^1..{merge}^2") == "1"     # one commit, rebased on the new tip
+    assert not gitops.branch_exists(repo, feature) and not gitops.branch_exists(bare, feature)
+    assert not Path(req["worktree"]).exists() and "merge_at_accept" not in req
+    assert any(s["name"] == "合并" for s in wd.stages(req))
+
+
+def test_accepted_without_merging_leaves_the_development_branch(tmp_path, repo, cfg):
+    store, wf, rid = to_acceptance(tmp_path, cfg, [edit_button(V2)])
+    old = gitops.rev(repo, TARGET)
+    wf.accept(rid)
+    req = store.load(rid)
+    assert req["status"] == "done" and not merges(req) and gitops.rev(repo, TARGET) == old
+    assert gitops.branch_exists(repo, req["feature_branch"])
+
+
+def test_a_conflict_at_the_merge_goes_to_develop_and_back_to_acceptance(tmp_path, repo, cfg):
+    def resolve(wt):                     # what the develop agent does on a conflict: merge the target in, fix, commit
+        gitops.git(wt, "merge", TARGET, check=False)
+        write(wt / "src" / "button" / "button.c", "int button(void) { return 23; }\n")
+
+    store, wf, rid = to_acceptance(tmp_path, cfg, [edit_button(V2), resolve])
+    commit_on(repo, TARGET, "src/button/button.c", V3, "other dev")
+    wf.accept(rid, merge=True)
+    wf.tick()
+    req = store.load(rid)
+    assert req["status"] == "develop" and req["feedback"]["kind"] == "conflict" and "merge_at_accept" not in req
+    assert "合并后回到待验收" in req["history"][-1]["note"]
+    drive(wf)
+    req = store.load(rid)
+    assert req["status"] == "pending_acceptance", req["block_reason"]          # merged, a person confirms again
+    assert merges(req) and "return 23" in sh(repo, "show", f"{TARGET}:src/button/button.c")
+    wf.accept(rid)
+    assert store.load(rid)["status"] == "done"
+
+
+def test_merging_at_acceptance_waits_for_a_running_item(tmp_path):
+    s = Store(tmp_path / "r", tmp_path / "e.jsonl")
+    ex = FakeExecutor()
+    wf = Workflow(s, ex, 3)
+    a = s.create(title="a", description="", acceptance_criteria=[], project="p")["id"]
+    b = s.create(title="b", description="", acceptance_criteria=[], project="p")["id"]
+    while s.load(a)["status"] != "pending_approval":
+        wf.tick()
+    wf.approve(a, "A")
+    while s.load(a)["status"] != "pending_acceptance":
+        wf.tick()
+    while s.load(b)["status"] != "design_b":                                   # b is running now
+        wf.tick()
+    wf.accept(a, merge=True)
+    r = s.load(a)
+    assert r["status"] == "new" and r["resume_to"] == "merging" and ("prepare_merge", a) in ex.events
+    while s.load(b)["status"] != "pending_approval":
+        wf.tick()
+    wf.tick()
+    assert s.load(a)["status"] == "merging"
+    wf.tick()
+    assert s.load(a)["status"] == "done" and ("after_accept", a) in ex.events
+
+
+def test_the_kept_branch_is_fetched_when_only_the_remote_has_it(tmp_path, repo, cfg):
+    bare = with_remote(tmp_path, repo)
+    store, wf, rid = to_acceptance(tmp_path, cfg, [edit_button(V2)])
+    feature = store.load(rid)["feature_branch"]
+    sh(repo, "branch", "-D", feature)
+    wf.accept(rid, merge=True)
+    drive(wf)
+    assert store.load(rid)["status"] == "done" and "return 2" in sh(bare, "show", f"{TARGET}:src/button/button.c")
+
+
+def test_nothing_changes_when_the_merge_cannot_start(tmp_path, repo, cfg):
+    store, wf, rid = to_acceptance(tmp_path, cfg, [edit_button(V2)])
+    sh(repo, "branch", "-D", store.load(rid)["feature_branch"])                # no remote either
+    with pytest.raises(ActionError, match="找不到临时分支"):
+        wf.accept(rid, merge=True)
+    req = store.load(rid)
+    assert req["status"] == "pending_acceptance" and not merges(req) and "merge_at_accept" not in req
+
+
+def test_the_page_offers_both_choices_and_creation_has_none(tmp_path, monkeypatch):
     monkeypatch.setenv("REQ_PIPELINE_HOME", str(tmp_path))
     h = Home(tmp_path)
     h.config.write_text(yaml.safe_dump({"projects": {"p": {"repo": str(tmp_path), "target_branch": "main"}}}), encoding="utf-8")
-    b = Backend(h, kick=lambda home: "")
-    values = {"description": "长按没反应", "expected": "熄灭", "severity": "一般 Major"}
+    import inspect
+    assert "merge" not in inspect.signature(Backend.submit).parameters
+    assert "merge" not in inspect.signature(Backend.import_rows).parameters
+    assert "merge" not in inspect.signature(Backend.update_item).parameters
     s = Store(h.requirements, h.events)
-    from orchestrator.reqsheet import to_requirement
-    rid = s.create(project="p", **to_requirement(values, b.fields("bug"), "标题", "bug"))["id"]
+    rid = s.create(title="t", description="", acceptance_criteria=[], project="p")["id"]
     wf = Workflow(s, FakeExecutor(), 3)
-    wf.tick(); wf.tick()
-    wf.pause(rid)
-    title, shown = b.edit_values(rid)
-    ok, msgs = b.update_item(rid, shown, title, merge=True)
-    r = s.load(rid)
-    assert ok, msgs
-    assert merges(r) and not r["info_changed"] and "改为完成后合并进开发分支" in r["history"][-1]["note"]
-    ok, _ = b.update_item(rid, {**shown, "expected": "两秒后熄灭"}, title, merge=False)
-    r = s.load(rid)
-    assert ok and not merges(r) and r["info_changed"]
+    while s.load(rid)["status"] != "pending_approval":
+        wf.tick()
+    wf.approve(rid, "A")
+    while s.load(rid)["status"] != "pending_acceptance":
+        wf.tick()
+    b = Backend(h, kick=lambda home: "")
+    b.workflow = lambda: wf
+    assert "临时分支保留" in b.decide(rid, "accept")
 
 
 # ------------------------------------------------------------------ 编译与模块: all optional
