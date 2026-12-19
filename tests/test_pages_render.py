@@ -155,8 +155,8 @@ def server(tmp_path_factory):
 PAGES = ["/", "/?tab=history", "/?tab=current&status=blocked", "/new", "/new?kind=bug", "/new?tab=batch",
          "/new?tab=batch&kind=bug", "/project", "/stats", "/stats?tab=single",
          "/design", "/design?status=draft&days=", "/design/new", "/design/new/srs", "/design/new/sad",
-         "/design/new/joint", "/design/new/joint?from=DS-001", "/design/new/srs?from=DS-001&edit=1", "/design/docs",
-         "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design/docs?doc=swdd", "/design?kind=swdd"]
+         "/design/new/joint", "/design/new/joint?from=DS-001", "/design/new/srs?from=DS-001&edit=1",
+         "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design?kind=swdd"]
 
 
 def test_every_page_builds(server):
@@ -197,3 +197,45 @@ def test_one_task_list_for_every_board(server):
     assert design[2] in only and not any(f'"{i}"' in only for i in dev)
     code, landed = get(base + "/design?kind=swdd")                       # followed to /?board=design&kind=swdd
     assert code == 200 and "任务列表" in landed and "swdd-gen_swdd" in landed and "joint-queued" not in landed
+    code, landed = get(base + "/design/docs?doc=swdd")              # 设计文档 removed (2026-12-19): history tasks
+    assert code == 200 and "swdd-done" in landed and "swdd-gen_swdd" not in landed
+    assert "/design/docs" not in get(base + "/design/new")[1]           # no such tab on the design board any more
+
+
+def test_the_submit_button_is_in_the_bar_that_stays_on_screen(server):
+    """User decisions 2026-12-19: each 新建设计 tab is submitted and queued in one step (no 检查输入缺口 → 确认并生成);
+    提交并入队 is in the sticky bar and at the bottom and, while it cannot be used, says how many things are left. A
+    draft from before only leads back to its configuration."""
+    base, ids, _ = server
+    body = get(base + "/design/new/srs")[1]
+    assert body.count("提交并入队") >= 2 and "项待处理" in body                # the bar and the bottom
+    assert "检查输入缺口" not in body and "确认并生成" not in body
+    draft = next(i for i in ids if i.startswith("DS-"))                    # the first design task: a draft, no inputs
+    body = get(base + f"/design/{draft}")[1]
+    assert "继续配置" in body and "确认并生成" not in body and "输入缺口确认" not in body
+    assert "保存并入队" in get(base + f"/design/new/srs?from={draft}&edit=1")[1]
+
+
+def test_scope_decisions_and_missing_files_are_decided_on_the_tab(server):
+    """User decisions 2026-12-19: the scope decisions are on the same page, folded, the title saying how many are still
+    open; a missing optional file is handled per row of the input table (TBD or 本期不涉及)."""
+    base, _, _ = server
+    body = get(base + "/design/new/sad")[1]
+    assert "范围决定（" in body and "项待确认" in body                     # AUTOSAR has no default
+    assert "架构平台（是否采用 AUTOSAR）" in body
+    assert "未找到 · 标 TBD（相关内容待补充）" in body and "未找到 · 本期不涉及" in body
+    body = get(base + "/design/new/swdd")[1]
+    assert "范围决定" not in body                                          # SWDD has no scope decisions
+
+
+def test_new_design_offers_three_kinds(server):
+    """User decision 2026-12-19: 需求与架构联合设计 is gone from 新建设计; an old joint task can still be edited.
+    新建设计 is three tabs, opening on 软件需求设计."""
+    base, ids, _ = server
+    body = get(base + "/design/new")[1]
+    assert "软件需求设计" in body and "软件架构设计" in body and "软件详细设计" in body
+    assert "系统需求" in body                                              # the 软件需求设计 tab's inputs
+    assert "需求与架构联合设计" not in body
+    assert "最近使用的资料" not in body          # it only repeated 任务详情 → 重新生成 (user decision 2026-12-19)
+    joint = next(i for i in ids if i.startswith("DS-") and "joint-failed" in get(base + f"/design/{i}")[1])
+    assert "需求与架构联合设计" in get(base + f"/design/new/joint?from={joint}&edit=1")[1]

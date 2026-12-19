@@ -37,6 +37,9 @@ KIND_TITLE = {"srs": "软件需求设计", "sad": "软件架构设计", "joint":
 KIND_FLOW = {"srs": "系统需求 → SRS", "sad": "SRS → SAD", "joint": "系统需求 → SRS → SAD", "swdd": "模块源码 → SWDD"}
 KIND_SWE = {"srs": "SWE.1", "sad": "SWE.2", "joint": "SWE.1 + SWE.2", "swdd": "SWE.3"}
 DOCS_OF = {"srs": ("srs",), "sad": ("sad",), "joint": ("srs", "sad"), "swdd": ("swdd",)}
+# what 新建设计 offers; joint design is no longer offered (user decision 2026-12-19) but its old tasks still open,
+# retry and take configuration changes
+CREATABLE = ("srs", "sad", "swdd")
 DOC_NAME = {"srs": "软件需求规范（SRS）", "sad": "软件架构设计（SAD）", "swdd": "软件详细设计（SWDD）"}
 DOC_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-generator"}
 GEN = {"srs": "gen_srs", "sad": "gen_sad", "swdd": "gen_swdd"}
@@ -53,17 +56,22 @@ DEFAULT_TIMEOUT_S = 3600
 # key -> label, which documents use it, required for which documents, file kind, discover_inputs categories
 # (per skill), accepted extensions, several files allowed
 INPUTS: dict[str, dict[str, Any]] = {
-    "system_req": {"label": "系统需求", "docs": ("srs", "sad"), "required": ("srs",), "cats": {"srs": "system_req", "sad": "system_req"},
+    # software requirements only: the architecture is derived from the SRS (user decision 2026-12-19)
+    "system_req": {"label": "系统需求", "docs": ("srs",), "required": ("srs",), "cats": {"srs": "system_req"},
                    "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx")},
+    # missing_text: an optional row whose absence has one fixed consequence (no TBD / 本期不涉及 to choose)
     "srs_template": {"label": "027 软件需求模板", "docs": ("srs",), "required": (), "word_required": ("srs",),
+                     "missing_text": "只在输出 Word 时需要",
                      "cats": {"srs": "srs_template"}, "exts": (".docx", ".doc"),
                      "exclude": ("032", "架构", "architecture", "sad")},
     "srs": {"label": "软件需求规范 SRS", "docs": ("sad",), "required": ("sad",), "cats": {"sad": "srs"},
             "exts": (".md", ".docx"), "exclude": ("模板", "template")},
     "sad_template": {"label": "032 软件架构模板", "docs": ("sad",), "required": (), "word_required": ("sad",),
+                     "missing_text": "只在输出 Word 时需要",
                      "cats": {"sad": "sad_template"}, "exts": (".docx", ".doc"),
                      "exclude": ("027", "需求", "requirement", "srs")},
-    "code_root": {"label": "已有源码目录", "docs": ("sad",), "required": (), "cats": {"sad": "code_root"}, "dir": True},
+    "code_root": {"label": "已有源码目录", "docs": ("sad",), "required": (), "cats": {"sad": "code_root"}, "dir": True,
+                  "missing_text": "按新开发设计（不做棕地重构对账）"},
     "product_req": {"label": "产品需求", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "product_req", "sad": "product_req"},
                     "multi": True},
     "hsi": {"label": "软硬件接口 HSI", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "hsi", "sad": "hsi"}, "multi": True},
@@ -81,7 +89,9 @@ INPUTS: dict[str, dict[str, Any]] = {
                 "multi": True, "pick": True, "hint": "从识别出的模块里选择，可以选多个"},
     "sad_doc": {"label": "软件架构设计 SAD", "docs": ("swdd",), "required": (), "cats": {}, "exts": (".md", ".docx"),
                 "missing_text": "不做设计偏差核对", "hint": "用于核对设计偏差，没有可以不选"},
+    # a catch-all picked by hand: nothing missing when none is picked, so no TBD for it
     "supplements": {"label": "补充资料", "docs": ("srs", "sad", "swdd"), "required": (), "cats": {}, "multi": True,
+                    "missing_text": "不使用",
                     "hint": "硬件架构、外设参数、安全资料、参考样例等，手动选择"},
     "sys_arch": {"label": "系统架构", "docs": ("srs",), "required": (), "cats": {"srs": "sys_arch"},
                  "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx"), "missing_text": "「覆盖系统架构」填 NA",
@@ -498,7 +508,7 @@ class DesignStore:
                     "status": "draft",
                     **({"prefix": prefix.strip()} if kind == "swdd" else {}),
                     "history": [], "runs": [], "results": {}, "created_at": now_iso()}
-            self.transition(task, "draft", actor, "检查输入缺口")
+            self.transition(task, "draft", actor, "新建")
             return task
 
     def transition(self, task: dict[str, Any], to: str, actor: str, note: str = "") -> None:
@@ -717,18 +727,6 @@ def swdd_prompt(task: dict[str, Any], module: str, job_path: Path) -> str:
             "`deviations` 与 SAD 不一致的地方，每项写明 SAD 怎么说、代码实际怎样（没有 SAD 或没有偏差时给空数组）；"
             "`new_gaps` 生成中发现的缺口（`item` 缺什么，`impact` 影响哪一章），没有就给空数组；"
             "`notes` 其他需要人知道的事（如按默认值处理的地方），没有就写空字符串。")
-
-
-def doc_results(task: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
-    """(document key, display name, result) of every generated document; 软件详细设计 has one per module."""
-    res = task.get("results") or {}
-    out = []
-    for d in docs_of(task["kind"]):
-        if d == "swdd":
-            out += [("swdd", f"SWDD · {m}", r) for m, r in ((res.get("swdd") or {}).get("modules") or {}).items()]
-        elif res.get(d):
-            out.append((d, DOC_NAME[d], res[d]))
-    return out
 
 
 def _json_in(text: str) -> dict[str, Any]:
@@ -1142,7 +1140,7 @@ class DesignFlow:
         task["results"] = {}                          # a new run (a done SWDD module would otherwise be skipped)
         if remember:
             save_decisions(self.h, scope_key(task), {k: v for k, v in decisions.items() if k in DECISIONS})
-        self._go(task, GEN[docs_of(task["kind"])[0]], "确认缺口处理方式，开始排队生成")
+        self._go(task, GEN[docs_of(task["kind"])[0]], "提交并入队")
 
     def retry(self, did: str) -> None:
         task = self.store.load(did)

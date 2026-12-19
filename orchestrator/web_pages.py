@@ -33,7 +33,7 @@ BLOCKS = (("dev", "开发", "code", "/new"), ("design", "设计", "account_tree"
 # the pages of each block, as tabs at the top; a page not listed here (task details) belongs to the block of its tab
 BLOCK_TABS = {"tasks": (("任务列表", "/"),),
               "dev": (("新建任务", "/new"), ("数据统计", "/stats")),
-              "design": (("新建设计", "/design/new"), ("设计文档", "/design/docs")),
+              "design": (("新建设计", "/design/new"),),       # 设计文档 removed: documents are on the task pages
               "project": (("项目信息", "/project"),)}
 BOARD_TEXT = {"dev": "开发", "design": "设计"}
 # fields shown outside "其他…属性" on the entry form and in 修改任务信息 (the rest is folded away)
@@ -524,10 +524,8 @@ def register_pages(backend: Any) -> None:
 
         with page():
             with ui.row().classes("w-full items-center gap-3"):
-                with ui.column().classes("gap-1"):
-                    ui.label("任务列表").classes("wb-title")
-                    ui.label("开发、设计任务共用一个处理位置，同一时间只处理一个；排队的按实际执行顺序标出第几位。"
-                             ).classes("wb-muted")
+                ui.label("开发、设计任务共用一个处理位置，同一时间只处理一个；排队的按实际执行顺序标出第几位。"
+                         ).classes("wb-muted")        # no page title: the tab above says it (user request 2026-12-19)
                 ui.space()
                 btn("新建设计", lambda: ui.navigate.to("/design/new"))
                 btn("新建任务", lambda: ui.navigate.to("/new"), "primary")
@@ -666,7 +664,6 @@ def register_pages(backend: Any) -> None:
         project = backend.default_project()
         problems = backend.project_problems(project) if project else ["未设置工程"]
         with page():
-            ui.label("新建任务").classes("wb-title")
             with card("gap-5"):
                 tabs({"single": "单条录入", "batch": "批量导入"}, tab,
                      lambda v: ui.navigate.to(f"/new?tab={v}&kind={kind}"))
@@ -1551,8 +1548,7 @@ def register_pages(backend: Any) -> None:
             name = backend.default_project() or ""
         with page():
             with ui.row().classes("w-full items-center wb-taskbar"):
-                ui.label("项目信息").classes("wb-title")
-                ui.space()
+                ui.space()                       # no page title: the tab above says it (user request 2026-12-19)
                 save_top = btn("保存项目信息", lambda: save(), "primary")
             problems_box = ui.column().classes("w-full wb-box")
             with card():
@@ -2017,7 +2013,6 @@ def register_pages(backend: Any) -> None:
         st = {"start": start or (today - timedelta(days=29)).isoformat(), "end": end or today.isoformat(),
               "project": project, "kind": kind, "end_status": end_status, "task": task}
         with page():
-            ui.label("数据统计").classes("wb-title")
             tabs({"overall": "综合统计", "single": "单任务明细"}, tab if tab in ("overall", "single") else "overall",
                  lambda v: ui.navigate.to(f"/stats?tab={v}"))
             if tab == "single":

@@ -514,3 +514,18 @@ def test_swdd_trace_matrix_covers_the_whole_output_folder(tmp_path):
     tr = t["results"]["swdd"]["trace"]
     assert Path(tr["xlsx"]) == root / "aspice/swe.3/fw_SWDD_追溯矩阵.xlsx" and Path(tr["xlsx"]).is_file()
     assert tr["lines"][0].startswith("架构组件 2 个，已有详设 1") and "组件 C-COM 尚无详设单元" in tr["gaps"]
+
+
+def test_architecture_design_takes_no_system_requirement_and_joint_design_is_not_offered(env):
+    """User decision 2026-12-19: the SAD is derived from the SRS only; 需求与架构联合设计 is no longer offered (its old
+    tasks still run)."""
+    from orchestrator.design import CREATABLE, build_job, input_keys
+    h, root, store, flow, _ = env
+    assert "system_req" not in input_keys("sad") and "system_req" in input_keys("srs")
+    assert "system_req" not in scan("sad", root)["inputs"]
+    task = make_task(store, root, kind="sad")
+    assert "system_req" not in {r["key"] for r in gap_rows(task)}
+    assert not any(i["key"] == "system_req" for i in build_job(task, "sad")["inputs"] + build_job(task, "sad")["decisions"])
+    assert CREATABLE == ("srs", "sad", "swdd")
+    old = make_task(store, root, kind="joint")                  # an old joint task still has its system requirement
+    assert "system_req" in old["inputs"] and "system_req" in {i["key"] for i in build_job(old, "srs")["inputs"]}
