@@ -129,6 +129,7 @@ a{color:var(--primary)}
 .wb-banner{border-radius:12px;padding:16px 24px;width:100%}
 .wb-banner-amber{background:#FFF0D4;color:var(--amber)} .wb-banner-red{background:var(--red-bg);color:var(--red)}
 .wb-banner-purple{background:var(--purple-bg);color:var(--purple)} .wb-banner-blue{background:var(--blue-bg);color:var(--blue)}
+.wb-banner-green{background:var(--green-bg);color:var(--green)}     /* 测试通过 (验证板块) */
 .wb-banner .wb-banner-title{font-weight:700;font-size:16px}
 .wb-banner .q-btn{flex:none}
 .wb-banner .q-btn .q-btn__content,.wb-actions .q-btn .q-btn__content{white-space:nowrap!important}

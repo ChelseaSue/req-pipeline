@@ -10,6 +10,9 @@ from orchestrator import gitops, scope
 from tests.test_gitops import TARGET, repo, sh  # noqa: F401  (fixture reuse)
 from tests.test_steps import DEV_RESULT, env, to_develop, uv_edit  # noqa: F401
 
+from orchestrator import projects
+UT = projects.DEFAULT_UNIT_TEST["root"]          # unit tests live here by default
+
 ORIGINAL = "int button(void) { return 0; }\n"                        # line 1, untouched by the item
 CHANGED = ORIGINAL + ("int long_press(int t)\n"                     # 2
                       "{\n"                                         # 3
@@ -38,7 +41,7 @@ def verify(cov_files, findings=(), ccn_rows=(), gaps=(), **kw):
     """A unit_verify run whose result files have per-file data; the whole module is only 10 % covered."""
     def run(wd):
         r = uv_edit(wd, gaps=gaps)
-        d = wd / "unit_test" / "button"
+        d = wd / UT / "button"
         cov = json.loads((d / "coverage.json").read_text(encoding="utf-8"))
         cov.update(statement=0.1, branch=0.1, coverage_files=list(cov_files))
         (d / "coverage.json").write_text(json.dumps(cov), encoding="utf-8")

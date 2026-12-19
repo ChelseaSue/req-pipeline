@@ -13,6 +13,9 @@ from orchestrator.steps import SCHEMAS, AgentSteps, schema_file
 from orchestrator.store import Store
 from tests.test_gitops import BUILD, TARGET, commit_on, repo, sh  # noqa: F401  (fixture reuse)
 
+from orchestrator import projects
+UT = projects.DEFAULT_UNIT_TEST["root"]          # unit tests live here by default
+
 PROPOSAL = {"A": "# 方案甲\n用定时器计数实现长按检测。", "B": "# 方案乙\n在按键模块里加状态机。"}
 
 
@@ -358,7 +361,7 @@ def uv_edit(wd, module="button", failed=0, branch=1.0, gaps=(), deviation=(), st
     import json as _json
     (wd / "docs" / "swdd" / module).mkdir(parents=True, exist_ok=True)
     (wd / "docs" / "swdd" / module / f"demo_{module}_Software_Detailed_Design_Document_EN.md").write_text("# SWDD\n", encoding="utf-8")
-    d = wd / "unit_test" / module
+    d = wd / UT / module
     (d / "test").mkdir(parents=True, exist_ok=True)
     (d / "test" / f"test_{module}.c").write_text("/* tests */\n", encoding="utf-8")
     (d / "build").mkdir(exist_ok=True)
@@ -399,12 +402,12 @@ def test_unit_verify_pass_commits_swdd_and_tests_only(env, repo):
     pr = call["prompt"]
     assert "`button`：源码 `src/button/`" in pr and "swdd-generator" in pr and "非交互模式" in pr
     assert "不需要（跳过 swuv 第 7 步）" in pr and "方案乙" in pr and str(h.root) not in pr
-    assert "`docs/swdd/`" in call["rules"] and "`unit_test/`" in call["rules"]
+    assert "`docs/swdd/`" in call["rules"] and f"`{UT}/`" in call["rules"]
     wt = Path(req["worktree"])
     files = sorted(sh(wt, "show", "--name-only", "--format=", "HEAD").split())
-    assert files == ["docs/swdd/button/demo_button_Software_Detailed_Design_Document_EN.md",
-                     "unit_test/button/coverage.json", "unit_test/button/static.json",
-                     "unit_test/button/test/test_button.c", "unit_test/button/ut_spec.json"]
+    assert files == sorted(["docs/swdd/button/demo_button_Software_Detailed_Design_Document_EN.md",
+                            f"{UT}/button/coverage.json", f"{UT}/button/static.json",
+                            f"{UT}/button/test/test_button.c", f"{UT}/button/ut_spec.json"])
     assert "fixed by verifier" not in (wt / "src" / "button" / "button.c").read_text(encoding="utf-8")
     assert req["outputs"]["unit_verify"]["warnings"][0].startswith("已撤销")
 
@@ -427,14 +430,14 @@ def test_unit_verify_failing_tests_go_back_to_develop_with_report(env, repo, fol
     assert not gitops.is_dirty(wt)
 
     def dev_touching_tests(wd):
-        (wd / "unit_test" / "button" / "test" / "test_button.c").write_text("/* weakened */\n", encoding="utf-8")
+        (wd / UT / "button" / "test" / "test_button.c").write_text("/* weakened */\n", encoding="utf-8")
         (wd / "docs" / "swdd" / "button" / "extra.md").write_text("x", encoding="utf-8")
         return code_edit(wd, "int button(void) { return 7; }\n")
     runner.results["develop"] = dev_touching_tests
     wf.tick()
     pr = runner.calls[-1]["prompt"]
     assert "第 1 次返工：单元验证失败" in pr and "2 个测试失败" in pr
-    assert "weakened" not in (wt / "unit_test" / "button" / "test" / "test_button.c").read_text(encoding="utf-8")
+    assert "weakened" not in (wt / UT / "button" / "test" / "test_button.c").read_text(encoding="utf-8")
     assert sh(wt, "show", "--name-only", "--format=", "HEAD").split() == ["src/button/button.c"]
 
 

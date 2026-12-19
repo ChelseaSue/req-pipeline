@@ -60,16 +60,9 @@ INPUTS: dict[str, dict[str, Any]] = {
     "system_req": {"label": "系统需求", "docs": ("srs",), "required": ("srs",), "cats": {"srs": "system_req"},
                    "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx")},
     # missing_text: an optional row whose absence has one fixed consequence (no TBD / 本期不涉及 to choose)
-    "srs_template": {"label": "027 软件需求模板", "docs": ("srs",), "required": (), "word_required": ("srs",),
-                     "missing_text": "只在输出 Word 时需要",
-                     "cats": {"srs": "srs_template"}, "exts": (".docx", ".doc"),
-                     "exclude": ("032", "架构", "architecture", "sad")},
+    # no 027 / 032 template rows: the skills write the Word files in their own layout (user decision 2026-12-19)
     "srs": {"label": "软件需求规范 SRS", "docs": ("sad",), "required": ("sad",), "cats": {"sad": "srs"},
             "exts": (".md", ".docx"), "exclude": ("模板", "template")},
-    "sad_template": {"label": "032 软件架构模板", "docs": ("sad",), "required": (), "word_required": ("sad",),
-                     "missing_text": "只在输出 Word 时需要",
-                     "cats": {"sad": "sad_template"}, "exts": (".docx", ".doc"),
-                     "exclude": ("027", "需求", "requirement", "srs")},
     "code_root": {"label": "已有源码目录", "docs": ("sad",), "required": (), "cats": {"sad": "code_root"}, "dir": True,
                   "missing_text": "按新开发设计（不做棕地重构对账）"},
     "product_req": {"label": "产品需求", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "product_req", "sad": "product_req"},
@@ -173,10 +166,9 @@ def decision_keys(kind: str, inputs: dict[str, Any] | None = None) -> list[str]:
 
 
 def required_inputs(kind: str, word: bool, trace: bool = False) -> list[str]:
+    """`word` no longer adds anything (Word needs no template since 2026-12-19); kept for the callers."""
     docs = set(docs_of(kind))
     out = [k for k in input_keys(kind) if set(INPUTS[k]["required"]) & docs]
-    if word:
-        out += [k for k in input_keys(kind) if set(INPUTS[k].get("word_required", ())) & docs and k not in out]
     if trace:
         out += [k for k in input_keys(kind) if INPUTS[k].get("trace_only") and k not in out]
     return out
@@ -545,29 +537,6 @@ def plantuml_shim(h: Home, cfg: dict[str, Any]) -> tuple[str | None, str]:
     return str(d), ""
 
 
-def doc_to_docx(src: Path, out_dir: Path) -> Path:
-    """A .doc template as .docx (python-docx reads only .docx): LibreOffice when installed, else Word."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    dst = out_dir / (src.stem + ".docx")
-    soffice = shutil.which("soffice") or shutil.which("libreoffice")
-    if soffice:
-        r = subprocess.run([soffice, "--headless", "--convert-to", "docx", "--outdir", str(out_dir), str(src)],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        if dst.exists():
-            return dst
-        raise RuntimeError(f"LibreOffice 转换 .doc 失败：{(r.stderr or r.stdout)[-300:]}")
-    ps = ("$ErrorActionPreference='Stop'; $w = New-Object -ComObject Word.Application; $w.Visible = $false; "
-          "try { $d = $w.Documents.Open($env:SRC, $false, $true); $d.SaveAs2($env:DST, 16); $d.Close() } "
-          "finally { $w.Quit() }")
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=300,
-                       env={**os.environ, "SRC": str(src), "DST": str(dst)})
-    if dst.exists():
-        return dst
-    raise RuntimeError("模板是 .doc，需要 Word 或 LibreOffice 转成 .docx："
-                       + ((r.stderr or r.stdout).strip()[-300:] or "转换失败"))
-
-
 def python_package(module: str) -> str:
     """"" when the workbench's Python can import `module`, else why not. The skills' Word scripts run with this
     interpreter; it once lacked python-docx, so Word output could only fail (cairosvg also needs the Cairo library)."""
@@ -594,9 +563,6 @@ def tools_status(h: Home, cfg: dict[str, Any], kind: str = "") -> list[tuple[str
         why = python_package(m)
         out.append((PIP_NAME[m], not why, why + f"：重新运行安装脚本，或 pip install {PIP_NAME[m]}" if why
                     else "可以使用"))
-    if kind != "swdd":
-        office = shutil.which("soffice") or shutil.which("libreoffice")
-        out.append((".doc 模板转换", True, "LibreOffice" if office else "用 Word 转换（没装 Word 时请把模板另存为 .docx）"))
     return out
 
 
@@ -792,8 +758,6 @@ class ScriptRunner:
     def plantuml(self) -> tuple[str | None, str]:
         return plantuml_shim(self.h, self.cfg)
 
-    def to_docx(self, src: Path, out_dir: Path) -> Path:
-        return doc_to_docx(src, out_dir)
 
 
 class DesignFlow:
@@ -1022,22 +986,9 @@ class DesignFlow:
             if code != 0 or not rendered.is_file():
                 problems.append(f"{DOC_NAME[doc]}渲染图失败：{out[-400:]}")
                 continue
-            tpl_key = f"{doc}_template"
-            tpl = next(iter((task["inputs"].get(tpl_key) or {}).get("paths") or []), "")
-            if not tpl:
-                problems.append(f"没有选{INPUTS[tpl_key]['label']}，不能生成 Word")
-                continue
-            try:
-                if tpl.lower().endswith(".doc"):
-                    tpl = str(self.scripts.to_docx(Path(tpl), self.runs / task["id"] / "template"))
-            except Exception as e:
-                problems.append(f"{INPUTS[tpl_key]['label']}转换失败：{e}")
-                continue
+            # the skill's own layout (027 / 032), no template (user decision 2026-12-19)
             docx = folder / names["docx"]
-            args = [str(rendered), "--template", tpl, "--out", str(docx)]
-            if doc == "srs":
-                args += ["--img", str(img)]
-            code, out = self.scripts.run(DOC_SKILL[doc], f"build_{doc}_docx.py", args)
+            code, out = self.scripts.run(DOC_SKILL[doc], f"build_{doc}_docx.py", [str(rendered), "--out", str(docx)])
             if code != 0 or not docx.is_file():
                 problems.append(f"{DOC_NAME[doc]}生成 Word 失败：{out[-400:]}")
                 continue

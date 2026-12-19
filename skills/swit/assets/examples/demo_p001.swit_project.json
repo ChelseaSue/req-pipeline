@@ -1,0 +1,100 @@
+{
+  "_comment": "EXAMPLE ONLY - DEMO_P001, a fictitious body controller (Cortex-M MCU, LIN). Paths are relative to this file when it is placed at <repo>/swit/swit_project.json. Copy and adapt for another project; nothing in the scripts depends on these values.",
+  "project": {
+    "name": "DEMO_P001",
+    "software_name": "DEMO_APP",
+    "software_version": "SW100",
+    "author": "【TBD-作者】",
+    "tester": "【TBD-测试人员】",
+    "reviewer": "【TBD-评审人】",
+    "approver": "【TBD-批准人】",
+    "asil": "QM"
+  },
+  "workspace": "swit_ws",
+  "content_language": "en",
+  "sad": {
+    "path": "示例/输入/DEMO_P001_Software_Architecture_V1.0.docx",
+    "profile": "aspice_sad",
+    "extra_anchors": [
+      {
+        "category": "resource",
+        "title_regex": "(?i)^bsw \\(basic software\\)",
+        "_why": "项目评审约定：BSW 组件定义计入资源消耗矩阵"
+      },
+      {
+        "category": "resource",
+        "title_regex": "(?i)^sw design limitations"
+      },
+      {
+        "category": "performance",
+        "title_regex": "(?i)^watchdog$",
+        "within_regex": "(?i)robustness"
+      },
+      {
+        "category": "performance",
+        "title_regex": "(?i)^memory$",
+        "within_regex": "(?i)robustness"
+      }
+    ]
+  },
+  "templates": {
+    "dir": "模板"
+  },
+  "scope": {
+    "components": [],
+    "boundary_headers": [],
+    "exclusions": [
+      {
+        "name": "MCAL (vendor drivers)",
+        "reason": "COTS vendor driver, qualified by supplier; stubbed at DRV boundary"
+      },
+      {
+        "name": "BSW LIN stack (LinIf/LinTp/Com/Dcm/PduR)",
+        "reason": "COTS AUTOSAR stack from a configuration tool; stubbed at RTE/Callout boundary"
+      },
+      {
+        "name": "LIB (Crc/Math)",
+        "reason": "STD library, unit verified upstream"
+      }
+    ]
+  },
+  "sources": {
+    "root": "../DEMO_APP/src/Source",
+    "component_dirs": {
+      "DADC": "DRV/DADC",
+      "DGPT": "DRV/DGPT",
+      "DPWM": "DRV/DPWM",
+      "DWDG": "DRV/DWDG",
+      "HADC": "HAL/HADC",
+      "HDIO": "HAL/HDIO",
+      "HPWM": "HAL/HPWM",
+      "HSYS": "HAL/HSYS",
+      "AMAIN": "APP/AMAIN",
+      "AFAULT": "APP/AFAULT",
+      "ACOM": "APP/ACOM",
+      "SOS": "Platform/SOS"
+    },
+    "include_dirs": [
+      "APP",
+      "DRV",
+      "HAL",
+      "Platform",
+      "Platform/LIB"
+    ],
+    "standin_includes": [
+      "LBTY_int.h"
+    ],
+    "support_dir": "host_support",
+    "defines": [],
+    "glue_sources": []
+  },
+  "target": {
+    "map_file": "../DEMO_APP/Debug_FLASH/DEMO_APP.map",
+    "map_format": "gnu",
+    "su_dirs": [
+      "../DEMO_APP/Debug_FLASH/src"
+    ],
+    "_comment": "Use the map of the build that produced the software version under test (Release/production configuration preferred; Debug -O0 is much larger). check_resources warns when the map is older than the sources."
+  },
+  "environment_difference": "Host SIL on x86-64 (MinGW gcc 14, -O0, gcov instrumentation) versus the target Cortex-M (arm-none-eabi gcc). Component code is compiled unchanged; MCAL/BSW/OS are replaced by CMock stubs at the DRV/RTE boundary, the OS tick is driven by the test. Timing is judged in scheduler ticks, never wall-clock; execution time, CPU load and interrupt latency are transferred to SWE.6. Endianness (little) and int width (32-bit) are identical; pointer width differs (64 vs 32-bit) and is checked by the build warnings."
+}

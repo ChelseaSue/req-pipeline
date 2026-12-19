@@ -10,6 +10,8 @@ from orchestrator.web import Backend
 from tests.test_gitops import TARGET, repo, sh, write  # noqa: F401  (fixture reuse)
 from tests.test_web_backend import detected, home  # noqa: F401
 
+UT = projects.DEFAULT_UNIT_TEST["root"]          # unit tests live here by default
+
 
 def new_repo(path: Path, files: dict[str, str] | None = None, commit: bool = True) -> Path:
     path.mkdir(parents=True)
@@ -242,19 +244,26 @@ def test_empty_folders_are_saved_empty_and_not_created(repo, home):
     assert v["swdd_dir"] == "" and v["unit_test"]["root"] == "" and all(d["value"] == "" for d in v["docs"].values())
     d = {**detected(repo, home), "docs": {"srs": "", "sad": "", "swdd_dir": ""}, "unit_test": v["unit_test"]}
     assert b.save_project_info(d)[1] == [] and b.created_dirs == []
-    assert not (Path(repo) / "docs" / "swdd").exists() and not (Path(repo) / "unit_test").exists()
+    assert not (Path(repo) / "docs" / "swdd").exists() and not (Path(repo) / UT).exists()
     saved = b.cfg()["projects"]["demo"]
-    assert projects.swdd_dir(saved, repo, TARGET) == "docs/swdd" and projects.unit_test_root(saved) == "unit_test"
+    assert projects.swdd_dir(saved, repo, TARGET) == "docs/swdd" and projects.unit_test_root(saved) == UT
 
 
 def test_defaults_stored_by_earlier_versions_are_shown_empty_until_the_folder_exists(repo, home):
     b = Backend(home)
     projects.save_project(home, "demo", {**detected(repo, home), "docs": {"srs": "docs/SRS.md", "swdd_dir": "docs/swdd"},
-                                         "unit_test": {"root": "unit_test", "deliverables": False}})
+                                         "unit_test": {"root": UT, "deliverables": False}})
     v = b.project_view(str(repo))
     assert v["swdd_dir"] == "" and v["unit_test"]["root"] == "" and v["docs"]["srs"]["value"] == "docs/SRS.md"
-    (Path(repo) / "unit_test").mkdir()
-    assert b.project_view(str(repo))["unit_test"]["root"] == "unit_test"
+    (Path(repo) / UT).mkdir(parents=True)
+    assert b.project_view(str(repo))["unit_test"]["root"] == UT
+
+
+def test_a_stored_unit_test_folder_other_than_the_default_is_shown_as_it_is_used(repo, home):
+    """The default became aspice/swe.4 (2026-12-19): a project that stores unit_test keeps using it, and the page
+    shows it instead of an empty field that would read as the default."""
+    projects.save_project(home, "demo", {**detected(repo, home), "unit_test": {"root": "unit_test", "deliverables": False}})
+    assert Backend(home).project_view(str(repo))["unit_test"]["root"] == "unit_test"
 
 
 def test_empty_swdd_setting_uses_the_folder_that_is_already_there(tmp_path, home):

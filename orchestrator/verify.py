@@ -1,0 +1,937 @@
+"""验证板块 (user request 2026-12-19): software unit tests (SWE.4, skill swuv) as tasks UT-xxx and software
+integration tests (SWE.5, skill swit) as tasks IT-xxx; 软件合格性测试 (SWE.6) is a placeholder page only.
+
+Rules the user set:
+- the work space and the deliverables go to <当前工程>/aspice/swe.4/<模块>/ (unit tests) and <当前工程>/aspice/swe.5/
+  (integration tests); nothing is committed, like the design board;
+- a unit test needs the module's SWDD: a module without one cannot be submitted (no degraded mode);
+- the integration test mode (first run / SAD changed / unchanged) is detected by script, a regression is asked for
+  with a switch; the SAD components are matched to source folders by script, a person picks the ones it misses;
+- one page per kind is configured and queued in one step; tasks share the processing slot (scheduler.Scheduler);
+- a failing test does not fail the task: it ends 已完成 with the verdict 未通过 and the defects; only an agent error or
+  missing result files fail it.
+
+States: draft -> queued -> gen_ut (one agent run per module) / gen_it -> export (the workbench reads the result files
+and runs the gates itself) -> done; failed (failed_step), cancelled.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+from orchestrator import control, projects
+from orchestrator.config import CODE_ROOT, Home
+from orchestrator.design import ActionError, find_modules
+from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
+
+SKILLS = CODE_ROOT / "skills"
+KIND_TITLE = {"ut": "软件单元测试", "it": "软件集成测试", "qt": "软件合格性测试"}
+KIND_SWE = {"ut": "SWE.4", "it": "SWE.5", "qt": "SWE.6"}
+KIND_SKILL = {"ut": "swuv", "it": "swit"}
+CREATABLE = ("ut", "it")                         # 软件合格性测试: a placeholder page (user decision 2026-12-19)
+PREFIX = {"ut": "UT", "it": "IT"}
+GEN = {"ut": "gen_ut", "it": "gen_it"}
+AUTO = ("gen_ut", "gen_it", "export")
+TERMINAL = ("done", "cancelled")
+STATUS_LABEL = {"draft": "待提交", "queued": "排队中", "gen_ut": "单元测试中", "gen_it": "集成测试中", "export": "核验结果",
+                "done": "已完成", "failed": "执行失败", "cancelled": "已取消"}
+STATUS_TONE = {"draft": "amber", "queued": "grey", "gen_ut": "blue", "gen_it": "blue", "export": "blue", "done": "green",
+               "failed": "red", "cancelled": "grey"}
+ID_RE = re.compile(r"^(UT|IT)-(\d+)\.json$")
+OUT = {"ut": "aspice/swe.4", "it": "aspice/swe.5"}   # under the 当前工程 (user rule 2026-12-19)
+SWDD_OUT = "aspice/swe.3"                        # where 设计 → 软件详细设计 writes the SWDD of a module
+DEFAULT_TIMEOUT_S = {"gen_ut": 7200, "gen_it": 14400}
+ASIL = ("QM", "A", "B", "C", "D")
+LANGUAGES = {"zh": "中文", "en": "英文", "bilingual": "中英双语"}
+PEOPLE = {"author": "作者", "tester": "测试人员", "reviewer": "评审人", "approver": "批准人"}
+# company templates, recognised by their document number
+UT_TEMPLATES = {"case": ("046", "046 软件单元测试用例模板"), "report": ("048", "048 软件单元测试报告模板"),
+                "trace": ("038", "038 软件单元测试追溯矩阵模板")}
+STRATEGY_CODE = "231"
+IT_TEMPLATE_CODES = ("050", "052", "022", "236", "237", "238")
+# what swit writes per mode (swit/scripts/check.py DUE) and the file name keys of swit_project.json output.names
+IT_DUE = {"full": ("strategy", "guide", "cases", "trace", "record", "report"),
+          "sad-change": ("strategy", "guide", "cases", "trace", "record", "report"),
+          "execute": ("record", "report"), "regression": ("regression", "report")}
+IT_DOC = {"strategy": "050 测试策略", "guide": "056 测试指南", "cases": "052 测试用例", "trace": "022 追溯矩阵",
+          "record": "236 测试记录", "regression": "237 回归测试记录", "report": "238 测试报告"}
+MODE_TEXT = {"full": "首次测试（没有基线，输出全套文档）", "sad-change": "架构变更（SAD 锚点有变化，增量更新文档）",
+             "execute": "常规执行（SAD 没有变化，复用用例库）", "regression": "回归测试（按上一轮记录选用例）"}
+
+
+def out_dir(task: dict[str, Any]) -> str:
+    return (task.get("out_dir") or "").strip()
+
+
+def default_out(base: str | Path, kind: str) -> str:
+    return (Path(base) / OUT[kind]).as_posix() if str(base).strip() else ""
+
+
+def template_code(name: str) -> str:
+    """The company document number in a file name (AU-QR-R&D-046-…, AU-QW-R&D-56-…), "" when none."""
+    m = re.search(r"Q[RW]-R&D-0*(\d+)(?!\d)", name, re.I)
+    return m.group(1).zfill(3) if m else ""
+
+
+def _walk(root: Path, exts: tuple[str, ...], limit: int = 20_000) -> list[Path]:
+    """Files with these extensions under `root`, build output folders included (a map file lives in Debug/), but
+    not version control, dependency or test-tool folders."""
+    out: list[Path] = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if not d.startswith(".") and d.lower() not in ("node_modules", "cmock", "unity",
+                                                                                   "__pycache__", "swit_ws")]
+        out += [Path(dp) / f for f in fns if f.lower().endswith(exts)]
+        if len(out) > limit:
+            break
+    return out
+
+
+def _settings(h: Home) -> dict[str, Any]:
+    try:
+        return json.loads(h.verify_settings.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def remembered(h: Home, key: str, default: Any = None) -> Any:
+    """Things kept between tasks: template paths (company templates live outside the projects), people per root."""
+    return _settings(h).get(key, default)
+
+
+def remember(h: Home, key: str, value: Any) -> None:
+    data = _settings(h)
+    data[key] = value
+    h.verify_settings.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(h.verify_settings, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def root_key(root: str) -> str:
+    return Path(root or "").as_posix().lower()
+
+
+# ------------------------------------------------------------------ unit tests: what the page finds
+def is_swdd_name(name: str) -> bool:
+    n = name.lower()
+    return n.endswith(".md") and not n.endswith(".rendered.md") and (
+        "software_detailed_design" in n or "swdd" in n or "详细设计" in n)
+
+
+def find_swdd(root: str | Path, module: str, project: dict[str, Any] | None = None) -> list[str]:
+    """SWDD candidates of a module: <root>/aspice/swe.3/<模块>/ first (设计 → 软件详细设计 writes there), then a
+    folder named after the module under the project's SWDD folder, then under any folder named swdd."""
+    root = Path(root)
+    hits: list[Path] = []
+    d = root / SWDD_OUT / module
+    if d.is_dir():
+        hits += sorted(p for p in d.glob("*.md") if is_swdd_name(p.name))
+    swdd_dir = ((project or {}).get("docs") or {}).get("swdd_dir") or ""
+    for base in ([root / swdd_dir] if swdd_dir else []) + [root / "docs" / "swdd", root / "swdd"]:
+        sub = base / module
+        if sub.is_dir():
+            hits += sorted(p for p in sub.glob("*.md") if is_swdd_name(p.name))
+    return list(dict.fromkeys(p.as_posix() for p in hits))
+
+
+def find_templates(roots: list[Path], codes: tuple[str, ...]) -> dict[str, list[str]]:
+    """{code: [files]} of the company templates under these folders."""
+    out: dict[str, list[str]] = {c: [] for c in codes}
+    for r in roots:
+        if not r.is_dir():
+            continue
+        for p in _walk(r, (".xls", ".xlsx", ".doc", ".docx")):
+            code = template_code(p.name)
+            if code in out and not p.name.startswith("~$") and p.as_posix() not in out[code]:
+                out[code].append(p.as_posix())
+    return out
+
+
+def scan_ut(h: Home, root: str | Path, project: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Modules (the project's module roots when `root` is its folder), each module's SWDD candidates, the templates
+    (under the root, else the ones used last time) and the unit verification strategy."""
+    root = Path(root)
+    res: dict[str, Any] = {"modules": [], "swdd": {}, "templates": {}, "strategy": [], "error": ""}
+    if not root.is_dir():
+        res["error"] = f"目录不存在：{root}"
+        return res
+    own = bool(project and project.get("repo") and projects.same_path(project["repo"], root))
+    try:
+        res["modules"] = find_modules(root, (project or {}).get("module_roots") if own else None)
+    except OSError as e:
+        res["error"] = f"识别模块失败：{e}"
+        return res
+    for m in res["modules"]:
+        res["swdd"][Path(m).name] = find_swdd(root, Path(m).name, project if own else None)
+    found = find_templates([root], tuple(c for c, _ in UT_TEMPLATES.values()) + (STRATEGY_CODE,))
+    last = remembered(h, "ut_templates", {}) or {}
+    for key, (code, _) in UT_TEMPLATES.items():
+        res["templates"][key] = found[code] or ([last[key]] if last.get(key) and Path(last[key]).is_file() else [])
+    res["strategy"] = found[STRATEGY_CODE]
+    return res
+
+
+# ------------------------------------------------------------------ integration tests: what the page finds
+def _swit(script: str, *args: str, timeout: int = 600) -> tuple[int, str]:
+    try:
+        r = subprocess.run([sys.executable, "-X", "utf8", str(SKILLS / "swit" / "scripts" / script), *args],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+    except subprocess.TimeoutExpired:
+        return 124, f"{script} 超过 {timeout} 秒没有结束"
+    return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+
+
+def sha256(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def sad_model(h: Home, sad: str | Path) -> dict[str, Any]:
+    """The SAD's architecture model by swit's own ingest (components, interfaces, ...), cached per SAD content in
+    <home>/runs/_swit_scan/<sha>/. {"components": [...], "error": ""}."""
+    sad = Path(sad)
+    if not sad.is_file():
+        return {"components": [], "error": f"SAD 不存在：{sad}"}
+    d = h.runs / "_swit_scan" / sha256(sad)[:16]
+    model = d / "ws" / "sad" / "arch_model.json"
+    if not model.is_file():
+        d.mkdir(parents=True, exist_ok=True)
+        cfg = {"project": {"name": "scan"}, "workspace": (d / "ws").as_posix(), "sad": {"path": sad.as_posix()},
+               "templates": {"dir": ""}}
+        (d / "swit_project.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        code, out = _swit("swit.py", "ingest", "--project", str(d / "swit_project.json"))
+        if code != 0 or not model.is_file():
+            return {"components": [], "error": f"swit 解析 SAD 失败：{out[-400:]}"}
+    try:
+        data = json.loads(model.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return {"components": [], "error": f"读不了 SAD 解析结果：{e}"}
+    comps = [{"short": c.get("short") or c.get("id") or c.get("name"), "id": c.get("id") or "", "name": c.get("name") or ""}
+             for c in data.get("components") or []]
+    return {"components": [c for c in comps if c["short"]], "model": model.as_posix(), "sha": data.get("meta", {}).get("sha256", ""),
+            "error": "" if comps else "SAD 里没有识别到组件（swit 按「Software Components」章节识别）"}
+
+
+def _norm(s: str) -> str:
+    s = re.sub(r"[^0-9a-z]", "", (s or "").lower())
+    for p in ("swc", "comp", "cmp", "cpt"):
+        if s.startswith(p) and len(s) > len(p) + 1:
+            s = s[len(p):]
+    return s
+
+
+def match_components(comps: list[dict[str, Any]], modules: list[str], old: list[dict[str, Any]] | None = None
+                     ) -> list[dict[str, Any]]:
+    """Each SAD component with the source folder of the same name (case, separators and SWC_ / COMP_ prefixes
+    ignored). Rows a person set keep their choice (rule: a rescan keeps manual choices)."""
+    by_name: dict[str, str] = {}
+    for m in modules:
+        by_name.setdefault(_norm(Path(m).name), m)
+    kept = {r["short"]: r for r in old or [] if r.get("source") in ("手动选择", "不在范围")}
+    rows = []
+    for c in comps:
+        if c["short"] in kept:
+            rows.append({**c, "dir": kept[c["short"]].get("dir", ""), "source": kept[c["short"]]["source"]})
+            continue
+        hit = next((by_name[k] for k in (_norm(c["short"]), _norm(c["name"]), _norm(c["id"])) if k and k in by_name), "")
+        rows.append({**c, "dir": hit, "source": "脚本匹配" if hit else ""})
+    return rows
+
+
+def detect_mode(out: str | Path, sad: str | Path, model: str | Path | None) -> tuple[str, str]:
+    """(mode, why) like `swit.py status`: no baseline -> full; SAD unchanged -> execute; anchors changed ->
+    sad-change (only formatting changed -> execute)."""
+    base = Path(out) / "swit_ws" / "baseline" / "arch_model.json"
+    if not base.is_file():
+        return "full", "还没有基线：这个工程第一次做集成测试"
+    try:
+        meta = json.loads(base.read_text(encoding="utf-8")).get("meta") or {}
+    except (OSError, ValueError):
+        return "full", "基线文件读不了，按首次测试处理"
+    if Path(sad).is_file() and meta.get("sha256") == sha256(sad):
+        return "execute", "SAD 与基线相同"
+    if not model or not Path(model).is_file():
+        return "sad-change", "SAD 文件与基线不同（没能比较架构锚点）"
+    diff = Path(model).parent / "diff_vs_baseline.json"
+    code, outp = _swit("sad/diff.py", str(base), str(model), "-o", str(diff))
+    try:
+        changed = json.loads(diff.read_text(encoding="utf-8")).get("changed")
+    except (OSError, ValueError):
+        changed = True
+    if changed:
+        return "sad-change", "SAD 的架构锚点与基线不同：" + (outp.splitlines()[-1] if outp else "")
+    return "execute", "SAD 文件改过，但架构锚点没有变化（只是格式）"
+
+
+def scan_it(h: Home, root: str | Path, project: dict[str, Any] | None = None) -> dict[str, Any]:
+    """SAD candidates (<root>/aspice/swe.2, the project's SAD), the SWE.5 template folder (under the root, else the
+    one used last time), target map files and the module folders."""
+    root = Path(root)
+    res: dict[str, Any] = {"sad": [], "templates_dir": [], "map": [], "modules": [], "error": ""}
+    if not root.is_dir():
+        res["error"] = f"目录不存在：{root}"
+        return res
+    own = bool(project and project.get("repo") and projects.same_path(project["repo"], root))
+    sads = []
+    configured = ((project or {}).get("docs") or {}).get("sad") if own else ""
+    if configured and (root / configured).is_file():
+        sads.append((root / configured).as_posix())
+    folder = root / "aspice" / "swe.2"
+    if folder.is_dir():
+        sads += sorted(p.as_posix() for p in folder.iterdir()
+                       if p.suffix.lower() in (".md", ".docx", ".doc") and not p.name.endswith(".rendered.md")
+                       and not p.name.startswith("~$"))
+    res["sad"] = list(dict.fromkeys(sads))
+    found = find_templates([root], IT_TEMPLATE_CODES)
+    dirs = sorted({Path(p).parent.as_posix() for c in ("052", "236", "238") for p in found[c]})
+    last = remembered(h, "it_templates_dir", "")
+    res["templates_dir"] = dirs or ([last] if last and Path(last).is_dir() else [])
+    res["map"] = sorted(p.as_posix() for p in _walk(root, (".map",)) if "swit_ws" not in p.as_posix())[:20]
+    try:
+        res["modules"] = find_modules(root, (project or {}).get("module_roots") if own else None)
+    except OSError as e:
+        res["error"] = f"识别源码目录失败：{e}"
+    return res
+
+
+def previous_records(store: "VerifyStore", root: str) -> tuple[str, str]:
+    """(record of the last finished integration test of this root, the commit it tested) for a regression."""
+    for t in reversed(store.all()):
+        if t["kind"] != "it" or t["status"] != "done" or root_key(t.get("root", "")) != root_key(root):
+            continue
+        docs = (t.get("results") or {}).get("deliverables") or {}
+        rec = docs.get("regression") or docs.get("record") or ""
+        if rec and Path(rec).is_file():
+            return rec, (t.get("results") or {}).get("head", "")
+    return "", ""
+
+
+def git_head(root: str | Path) -> str:
+    try:
+        r = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                           timeout=20)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+# ------------------------------------------------------------------ before a task may be queued
+def module_list(task: dict[str, Any]) -> list[tuple[str, str]]:
+    paths = ((task.get("inputs") or {}).get("modules") or {}).get("paths") or []
+    return [(Path(p).name, Path(p).as_posix()) for p in paths]
+
+
+def problems_before_start(task: dict[str, Any]) -> list[str]:
+    """Why the task cannot be queued yet (提交并入队 stays disabled)."""
+    out = []
+    inputs = task.get("inputs") or {}
+    if not out_dir(task):
+        out.append("没有填输出目录")
+    for key, row in inputs.items():
+        for p in (row.get("paths") or []) if isinstance(row, dict) else []:
+            if not Path(p).exists():
+                out.append(f"文件或目录已不存在，请重新选择：{p}")
+    if task["kind"] == "ut":
+        mods = module_list(task)
+        if not mods:
+            out.append("请选择要做单元测试的模块")
+        seen: dict[str, int] = {}
+        for name, _ in mods:
+            seen[name.lower()] = seen.get(name.lower(), 0) + 1
+            if not ((inputs.get("swdd") or {}).get(name) or {}).get("path"):
+                out.append(f"模块 {name} 没有 SWDD：先到「设计 → 软件详细设计」生成，或选择已有的 SWDD 文件")
+        out += [f"模块文件夹同名，结果会写到同一个目录：{n}" for n, c in seen.items() if c > 1]
+        s = task.get("settings") or {}
+        if s.get("deliverables"):
+            for key, (_, label) in UT_TEMPLATES.items():
+                if not ((inputs.get(f"tpl_{key}") or {}).get("paths")):
+                    out.append(f"输出 Excel 交付物需要{label}")
+    elif task["kind"] == "it":
+        if not (inputs.get("sad") or {}).get("paths"):
+            out.append("缺少必需输入：软件架构设计 SAD")
+        if not (inputs.get("templates_dir") or {}).get("paths"):
+            out.append("缺少必需输入：SWE.5 模板目录")
+        comps = inputs.get("components") or []
+        if (inputs.get("sad") or {}).get("paths") and not comps:
+            out.append("SAD 里没有识别到组件，不能做集成测试")
+        left = [c["short"] for c in comps if not c.get("dir") and c.get("source") != "不在范围"]
+        if left:
+            out.append(f"{len(left)} 个组件没有对应的源码目录，请选择目录或选「不在本次范围」：{'、'.join(left[:8])}"
+                       + (" 等" if len(left) > 8 else ""))
+        if comps and all(c.get("source") == "不在范围" for c in comps):
+            out.append("至少要有一个组件纳入本次集成")
+        reg = task.get("regression") or {}
+        if reg.get("on") and not reg.get("previous"):
+            out.append("回归测试需要上一轮测试记录（236 / 237 xlsx）")
+        if not (task.get("settings") or {}).get("version", "").strip():
+            out.append("请填写被测软件版本")
+    return out
+
+
+# ------------------------------------------------------------------ store
+class VerifyStore:
+    def __init__(self, h: Home):
+        self.h = h
+        self.dir = h.verifies
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+
+    def path(self, vid: str) -> Path:
+        return self.dir / f"{vid}.json"
+
+    def load(self, vid: str) -> dict[str, Any]:
+        with self._lock:
+            p = self.path(vid)
+            if not ID_RE.match(p.name) or not p.exists():
+                raise KeyError(f"没有这个验证任务：{vid}")
+            return _read(p)
+
+    def save(self, task: dict[str, Any]) -> None:
+        with self._lock:
+            task["updated_at"] = now_iso()
+            _atomic_write(self.path(task["id"]), json.dumps(task, ensure_ascii=False, indent=2))
+
+    def all(self) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [_read(p) for p in self.dir.iterdir() if ID_RE.match(p.name)]
+        return sorted(items, key=lambda t: t.get("created_at", ""))
+
+    def create(self, *, kind: str, title: str, root: str, out_dir: str, inputs: dict[str, Any],
+               settings: dict[str, Any] | None = None, regression: dict[str, Any] | None = None,
+               actor: str = "human") -> dict[str, Any]:
+        if kind not in CREATABLE:
+            raise ValueError(kind)
+        with self._lock:
+            nums = [int(m.group(2)) for p in self.dir.iterdir() if (m := ID_RE.match(p.name)) and m.group(1) == PREFIX[kind]]
+            vid = f"{PREFIX[kind]}-{(max(nums) + 1) if nums else 1:03d}"
+            task = {"id": vid, "kind": kind, "title": title.strip() or Path(root).name, "project": "",
+                    "root": Path(root).as_posix() if root else "", "out_dir": Path(out_dir).as_posix() if out_dir else "",
+                    "inputs": inputs, "settings": settings or {}, "regression": regression or {}, "status": "draft",
+                    "history": [], "runs": [], "results": {}, "created_at": now_iso()}
+            self.transition(task, "draft", actor, "新建")
+            return task
+
+    def transition(self, task: dict[str, Any], to: str, actor: str, note: str = "") -> None:
+        with self._lock:
+            frm = task.get("status") if task.get("history") else None
+            task["status"] = to
+            task["history"].append({"time": now_iso(), "actor": actor, "from": frm, "to": to, "note": note})
+            self.save(task)
+
+
+# ------------------------------------------------------------------ jobs for the agent
+UT_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["summary", "cases", "defects", "coverage_gaps", "notes"],
+    "properties": {
+        "summary": {"type": "string"}, "cases": {"type": "integer"},
+        "defects": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                               "required": ["case", "expected", "actual", "location"],
+                                               "properties": {k: {"type": "string"} for k in
+                                                              ("case", "expected", "actual", "location")}}},
+        "coverage_gaps": {"type": "array", "items": {"type": "string"}}, "notes": {"type": "string"},
+    },
+}
+IT_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["mode", "rounds", "summary", "cases", "function_coverage", "call_coverage", "resources", "failures",
+                 "na", "notes"],
+    "properties": {
+        "mode": {"type": "string"}, "rounds": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string"},
+        "cases": {"type": "object", "additionalProperties": False,
+                  "required": ["total", "executed", "passed", "failed", "na"],
+                  "properties": {k: {"type": "integer"} for k in ("total", "executed", "passed", "failed", "na")}},
+        "function_coverage": {"type": ["number", "null"]}, "call_coverage": {"type": ["number", "null"]},
+        "resources": {"type": "string"},
+        "failures": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                                "required": ["id", "title", "why"],
+                                                "properties": {k: {"type": "string"} for k in ("id", "title", "why")}}},
+        "na": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                          "required": ["id", "title", "why"],
+                                          "properties": {k: {"type": "string"} for k in ("id", "title", "why")}}},
+        "notes": {"type": "string"},
+    },
+}
+
+
+def module_ws(task: dict[str, Any], module: str) -> Path:
+    return Path(out_dir(task)) / module
+
+
+def build_ut_job(task: dict[str, Any], module: str, source: str, build: str) -> dict[str, Any]:
+    inputs, s = task.get("inputs") or {}, task.get("settings") or {}
+    ws = module_ws(task, module)
+    root = Path(task["root"])
+    try:
+        ws_rel = ws.relative_to(root).as_posix()
+    except ValueError:
+        ws_rel = ws.as_posix()
+    return {"task": task["id"], "kind": "ut", "title": task["title"], "project_root": root.as_posix(),
+            "module": {"name": module, "source": source},
+            "swdd": ((inputs.get("swdd") or {}).get(module) or {}).get("path", ""),
+            "workspace": ws.as_posix(), "output_dir": ws_rel, "existing_spec": (ws / "ut_spec.json").is_file(),
+            "asil": s.get("asil") or "QM",
+            "coverage_targets": {"statement": (s.get("statement") or 100) / 100, "branch": (s.get("branch") or 100) / 100},
+            "strategy": next(iter((inputs.get("strategy") or {}).get("paths") or []), ""),
+            "build_command": build, "judge": "whole_module", "deliverables": bool(s.get("deliverables")),
+            "templates": {k: next(iter((inputs.get(f"tpl_{k}") or {}).get("paths") or []), "") for k in UT_TEMPLATES}}
+
+
+def ut_prompt(task: dict[str, Any], module: str, job_path: Path) -> str:
+    ws = module_ws(task, module)
+    return (f"你在软件研发工作台的验证任务 {task['id']}（{task['title']}）里给模块 {module} 做软件单元测试（SWE.4）。\n\n"
+            "使用 `swuv` skill，按其中的「工作台调用模式（验证任务）」执行。\n"
+            f"- 任务文件：{job_path.as_posix()}。先读它：模块、源码、SWDD、工作区、ASIL 和覆盖目标、编译命令、"
+            "是否输出 Excel 交付物和模板都在里面；不要提问，不要另找模块或 SWDD。\n"
+            f"- 工作区：{ws.as_posix()}。`ut_spec.json`、测试代码、cases.json / case_text.json、static.json、coverage.json、"
+            "report/ 和交付物都放在这里；`ut_spec.json` 的 `output_dir` 写任务文件里的 `output_dir`。\n"
+            "- 判定按整个模块。不要修改被测源码，也不要为了通过测试修改 SWDD；测试失败就如实记为失败并写清缺陷。\n"
+            "- 不要改工作区以外的文件。\n\n"
+            "完成后按要求的 JSON 返回：`summary` 一两句结论；`cases` 用例条数；`defects` 失败用例的缺陷（`case` 用例 ID，"
+            "`expected` 期望，`actual` 实际，`location` 怀疑的代码位置），没有就给空数组；`coverage_gaps` 没覆盖到的语句或分支"
+            "逐条说明原因（如短路后不可达的子条件），没有就给空数组；`notes` 其他需要人知道的事（如按默认值处理的地方），"
+            "没有就写空字符串。")
+
+
+def swit_project(task: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    """swit_project.json with the keys the page owns written over the existing file's (the agent fills the rest:
+    include_dirs, defines, environment_difference ...)."""
+    inputs, s = task.get("inputs") or {}, task.get("settings") or {}
+    cfg = json.loads(json.dumps(existing or {}))
+    root = Path(task["root"])
+    comps = inputs.get("components") or []
+
+    def rel(p: str) -> str:
+        try:
+            return Path(p).relative_to(root).as_posix()
+        except ValueError:
+            return Path(p).as_posix()
+    people = s.get("people") or {}
+    prj = cfg.setdefault("project", {})
+    prj.update({"name": safe_filename(task.get("project") or root.name) or "PROJECT",
+                "software_name": prj.get("software_name") or (task.get("project") or root.name),
+                "software_version": s.get("version", ""),
+                **{k: people.get(k) or f"【TBD-{v}】" for k, v in PEOPLE.items()}})
+    prj.setdefault("asil", "QM")
+    cfg["workspace"] = "swit_ws"
+    cfg["content_language"] = s.get("language") or "zh"
+    cfg.setdefault("sad", {})["path"] = next(iter((inputs.get("sad") or {}).get("paths") or []), "")
+    cfg.setdefault("templates", {})["dir"] = next(iter((inputs.get("templates_dir") or {}).get("paths") or []), "")
+    src = cfg.setdefault("sources", {})
+    src["root"] = root.as_posix()
+    src["component_dirs"] = {c["short"]: rel(c["dir"]) for c in comps if c.get("dir") and c.get("source") != "不在范围"}
+    cfg.setdefault("scope", {})["components"] = sorted(src["component_dirs"])
+    cfg.setdefault("target", {})["map_file"] = next(iter((inputs.get("map") or {}).get("paths") or []), "")
+    cfg.setdefault("output", {})["dir"] = "."
+    return cfg
+
+
+def build_it_job(task: dict[str, Any], project_file: Path, build: str) -> dict[str, Any]:
+    reg = task.get("regression") or {}
+    mode = "regression" if reg.get("on") else (task.get("settings") or {}).get("mode") or "full"
+    return {"task": task["id"], "kind": "it", "title": task["title"], "project_root": task["root"],
+            "workspace": out_dir(task), "project_file": project_file.as_posix(), "mode": mode,
+            "deliverables_due": [IT_DOC[k] for k in IT_DUE.get(mode, ())],
+            "regression": ({"previous": reg.get("previous", ""), "range": reg.get("range", ""),
+                            "defects": reg.get("defects", "")} if reg.get("on") else None),
+            "build_command": build,
+            "out_of_scope": [c["short"] for c in (task.get("inputs") or {}).get("components") or []
+                             if c.get("source") == "不在范围"]}
+
+
+def it_prompt(task: dict[str, Any], job_path: Path) -> str:
+    return (f"你在软件研发工作台的验证任务 {task['id']}（{task['title']}）里做软件集成测试（SWE.5）。\n\n"
+            "使用 `swit` skill，按其中的「工作台调用模式（验证任务）」执行。\n"
+            f"- 任务文件：{job_path.as_posix()}。先读它：项目配置文件、模式、回归输入、编译命令都在里面；不要提问。\n"
+            "- 项目配置里工作台写好的键（project、sad.path、templates.dir、sources.root、sources.component_dirs、"
+            "scope.components、target.map_file、content_language、workspace、output.dir）不要改；"
+            "include_dirs / defines / environment_difference 等由你按工程实际补全。\n"
+            f"- 工作区和交付物都在 {out_dir(task)}。不要修改被测源码和 SAD；不要改工作区以外的文件。\n"
+            "- 按 skill 的流程跑到 build 和 check；测试失败如实记录，不要为了通过改测试的期望值。\n\n"
+            "完成后按要求的 JSON 返回：`mode` 实际执行的模式；`rounds` build / check 用到的轮次（回归时是首轮和回归轮，"
+            "如 [\"1\", \"R1\"]）；`summary` 一两句结论；`cases` 用例条数（total / executed / passed / failed / na）；"
+            "`function_coverage`、`call_coverage` 函数覆盖率和跨组件调用覆盖率（0～1，没有采集就给 null）；"
+            "`resources` ROM / RAM 核算的一句话结论（没有 map 就说明）；`failures` 失败的用例（`id`、`title`、`why`）；"
+            "`na` 转 SWE.6 判 NA 的用例；`notes` 其他需要人知道的事（如写了【TBD】交给人的项），没有就写空字符串。")
+
+
+# ------------------------------------------------------------------ reading the results
+def judge_module(ws: Path, gaps: list[str]) -> dict[str, Any]:
+    """A module's unit test result from swuv's own files (not the agent's word). Raises FileNotFoundError when the
+    files are missing or no test ran: that is a failed run, not a failed test."""
+    try:
+        cov = json.loads((ws / "coverage.json").read_text(encoding="utf-8"))
+        static = json.loads((ws / "static.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise FileNotFoundError(f"缺少或无法读取 static.json / coverage.json（{e}）")
+    try:
+        targets = json.loads((ws / "ut_spec.json").read_text(encoding="utf-8")).get("coverage_targets") or {}
+    except (OSError, ValueError):
+        targets = {}
+    if not (cov.get("tests_run") or cov.get("executed")):
+        raise FileNotFoundError("没有执行任何测试")
+    reasons = []
+    if cov.get("failed"):
+        reasons.append(f"{cov['failed']} 个测试失败")
+    for k, name in (("statement", "语句"), ("branch", "分支")):
+        target, got = targets.get(k, 1.0), cov.get(k)
+        if target is not None and got is not None and got + 1e-9 < target and not (k == "branch" and gaps):
+            reasons.append(f"{name}覆盖率 {got:.1%} 低于目标 {target:.0%}")
+    if static.get("misra_ok") is False:
+        reasons.append(f"MISRA mandatory 违规（{static.get('misra_summary', '')}）".replace("（）", ""))
+    if static.get("cyclomatic_ok") is False:
+        reasons.append(f"圈复杂度超限（最大 {static.get('cyclomatic_max_found')}，限值 {static.get('cyclomatic_limit')}）")
+    report = ws / "report"
+    files = {"unit_report": report / "unit_verification_report.html", "static_report": report / "static_verification_report.html"}
+    out = {k: p.as_posix() for k, p in files.items() if p.is_file()}
+    for p in sorted(ws.glob("*.xlsx")):
+        for key, word in (("case_xlsx", "用例"), ("report_xlsx", "报告"), ("trace_xlsx", "追溯")):
+            if word in p.name:
+                out[key] = p.as_posix()
+    return {"passed": not reasons, "reasons": reasons, "executed": cov.get("executed") or 0,
+            "tests_run": cov.get("tests_run") or cov.get("executed") or 0, "failed": cov.get("failed") or 0,
+            "passed_tests": cov.get("passed") or 0, "statement": cov.get("statement"), "branch": cov.get("branch"),
+            "targets": targets, "misra_ok": static.get("misra_ok"), "ccn_max": static.get("cyclomatic_max_found"),
+            "ccn_limit": static.get("cyclomatic_limit"), "files": out}
+
+
+def it_deliverables(project_file: Path, mode: str, rounds: list[str]) -> dict[str, str]:
+    """{key: path} of the deliverables swit wrote for this mode (file names from the project's output.names)."""
+    try:
+        cfg = json.loads(project_file.read_text(encoding="utf-8"))
+        defaults = json.loads((SKILLS / "swit" / "assets" / "swit_project.defaults.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    names = {**((defaults.get("output") or {}).get("names") or {}), **((cfg.get("output") or {}).get("names") or {})}
+    base = project_file.parent / ((cfg.get("output") or {}).get("dir") or ".")
+    name = (cfg.get("project") or {}).get("name") or "PROJECT"
+    last = rounds[-1] if rounds else "1"
+    out = {}
+    for key in IT_DUE.get(mode, ()):
+        if key not in names:
+            continue
+        p = (base / names[key].format(project=name, round=last)).resolve()
+        if p.is_file():
+            out[key] = p.as_posix()
+    return out
+
+
+class ScriptRunner:
+    """Runs swit's release gate; replaced by a fake in tests and in fake-agent runs."""
+
+    def check(self, project_file: Path, mode: str, rounds: list[str]) -> tuple[int, str]:
+        args = ["check", "--project", str(project_file), "--mode", mode]
+        args += (["--rounds", *rounds] if mode == "regression" else ["--round", (rounds or ["1"])[-1]])
+        return _swit("swit.py", *args, timeout=900)
+
+
+# ------------------------------------------------------------------ the flow
+class VerifyFlow:
+    """The verification board's state machine; shares the processing slot (`others`: does another board hold it)."""
+
+    def __init__(self, store: VerifyStore, cfg: dict[str, Any], *, runner: Callable | None = None,
+                 scripts: ScriptRunner | None = None, on_event: Callable | None = None):
+        self.store, self.cfg, self.h = store, cfg, store.h
+        self.runs = self.h.runs
+        self.runner = runner
+        self.scripts = scripts or ScriptRunner()
+        self.on_event = on_event
+        self.others: Callable[[], dict[str, Any] | None] | None = None
+
+    # ---------------------------------------------------------- queue
+    def active(self) -> dict[str, Any] | None:
+        busy = [t for t in self.store.all() if t["status"] in AUTO]
+        return busy[0] if busy else None
+
+    @staticmethod
+    def queue_key(task: dict[str, Any]) -> tuple:
+        return (0 if task.get("resume_to") else 1), task.get("queued_at", ""), task["id"]
+
+    def next_queued(self) -> dict[str, Any] | None:
+        q = sorted((t for t in self.store.all() if t["status"] == "queued"), key=self.queue_key)
+        return q[0] if q else None
+
+    def start(self, task: dict[str, Any]) -> str:
+        to = task.pop("resume_to", None) or GEN[task["kind"]]
+        self.store.transition(task, to, "orchestrator", f"轮到该验证任务，开始{STATUS_LABEL[to]}")
+        return f"{task['id']}: queued -> {to}"
+
+    def tick(self) -> str | None:
+        task = self.active()
+        if task is None:
+            if self.others and self.others():
+                return None
+            nxt = self.next_queued()
+            return self.start(nxt) if nxt else None
+        before = task["status"]
+        self.step(task["id"])
+        return f"{task['id']}: {before} -> {self.store.load(task['id'])['status']}"
+
+    def _go(self, task: dict[str, Any], to: str, note: str) -> None:
+        if to != GEN[task["kind"]]:
+            task["resume_to"] = to
+        else:
+            task.pop("resume_to", None)
+        task["queued_at"] = now_iso()
+        self.store.transition(task, "queued", "human", note)
+
+    # ---------------------------------------------------------- one step
+    def step(self, vid: str) -> None:
+        task = self.store.load(vid)
+        step = task["status"]
+        if step not in AUTO:
+            raise ActionError(f"{vid} 当前是「{STATUS_LABEL.get(step, step)}」，不是自动执行的步骤")
+        if self._stopped(task, step):
+            return
+        if step == "export":
+            self._export(task)
+        elif step == "gen_ut":
+            self._step_ut(task)
+        else:
+            self._step_it(task)
+
+    def _registered(self, task: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """(name, settings) of the registered project whose folder is the task's root, ("", {}) when none."""
+        for name, entry in (self.cfg.get("projects") or {}).items():
+            if entry.get("repo") and projects.same_path(entry["repo"], task.get("root", "")):
+                return name, entry
+        return "", {}
+
+    def _build(self, task: dict[str, Any]) -> str:
+        """The project's build command when the task's root is a registered project (for include_dirs / defines)."""
+        _, entry = self._registered(task)
+        return (projects.effective_build(entry, {})[0] or "") if entry else ""
+
+    def _step_ut(self, task: dict[str, Any]) -> None:
+        """One module per tick (each is one agent run: a cancel or a failure stops between modules, a retry goes on
+        with the modules that are not done)."""
+        vid, step = task["id"], "gen_ut"
+        mods = module_list(task)
+        done = (task.get("results") or {}).get("modules") or {}
+        todo = [(n, p) for n, p in mods if n not in done]
+        if not todo:
+            self.store.transition(task, "export", "orchestrator", f"{len(mods)} 个模块的单元测试已完成")
+            return
+        name, source = todo[0]
+        ws = module_ws(task, name)
+        try:
+            ws.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._fail(task, step, f"不能创建工作区 {ws.as_posix()}：{e}")
+            return
+        d = self.runs / vid
+        d.mkdir(parents=True, exist_ok=True)
+        job_path = d / f"ut_{safe_filename(name) or 'module'}_job.json"
+        job_path.write_text(json.dumps(build_ut_job(task, name, source, self._build(task)), ensure_ascii=False, indent=2),
+                            encoding="utf-8")
+        before = _dirty(task["root"])
+        n = sum(1 for r in task["runs"] if r.get("step") == step and r.get("module") == name) + 1
+        started = now_iso()
+        res = self._call(task, step, ut_prompt(task, name, job_path), UT_SCHEMA, Path(task["root"]),
+                         d / f"{step}.{safe_filename(name) or 'module'}.{n}")
+        task = self.store.load(vid)
+        task["runs"].append({"step": step, "module": name, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
+                             "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
+                             "cost_usd": res.cost_usd, "logs": res.logs})
+        if self._stopped(task, step, discard=True):
+            return
+        if not res.ok:
+            self._fail(task, step, f"模块 {name} 的单元测试没有完成：{res.error_kind or ''} {res.error or ''}".strip())
+            return
+        data = res.data or {}
+        try:
+            judged = judge_module(ws, data.get("coverage_gaps") or [])
+        except FileNotFoundError as e:
+            self._fail(task, step, f"模块 {name}：{e}")
+            return
+        stray = _stray(task, before)
+        task.setdefault("results", {}).setdefault("modules", {})[name] = {
+            **judged, "source": source, "workspace": ws.as_posix(), "summary": data.get("summary", ""),
+            "cases": data.get("cases", 0), "defects": data.get("defects") or [],
+            "coverage_gaps": data.get("coverage_gaps") or [], "notes": data.get("notes", ""), "stray": stray}
+        left = len(todo) - 1
+        verdict = "通过" if judged["passed"] else "未通过"
+        if left:
+            self.store.transition(task, step, "orchestrator", f"模块 {name}：{verdict}（{len(mods) - left}/{len(mods)}）")
+        else:
+            self.store.transition(task, "export", "orchestrator", f"模块 {name}：{verdict}，{len(mods)} 个模块全部完成")
+
+    def _step_it(self, task: dict[str, Any]) -> None:
+        vid, step = task["id"], "gen_it"
+        out = Path(out_dir(task))
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._fail(task, step, f"不能创建工作区 {out.as_posix()}：{e}")
+            return
+        project_file = out / "swit_project.json"
+        try:
+            existing = json.loads(project_file.read_text(encoding="utf-8")) if project_file.is_file() else {}
+        except (OSError, ValueError):
+            existing = {}
+        named = {**task, "project": task.get("project") or self._registered(task)[0]}   # deliverables: <工程名>-...
+        project_file.write_text(json.dumps(swit_project(named, existing), ensure_ascii=False, indent=2), encoding="utf-8")
+        d = self.runs / vid
+        d.mkdir(parents=True, exist_ok=True)
+        job_path = d / "it_job.json"
+        job_path.write_text(json.dumps(build_it_job(task, project_file, self._build(task)), ensure_ascii=False, indent=2),
+                            encoding="utf-8")
+        before = _dirty(task["root"])
+        n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
+        started = now_iso()
+        res = self._call(task, step, it_prompt(task, job_path), IT_SCHEMA, Path(task["root"]), d / f"{step}.{n}")
+        task = self.store.load(vid)
+        task["runs"].append({"step": step, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
+                             "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
+                             "cost_usd": res.cost_usd, "logs": res.logs})
+        if self._stopped(task, step, discard=True):
+            return
+        if not res.ok:
+            self._fail(task, step, f"集成测试没有完成：{res.error_kind or ''} {res.error or ''}".strip())
+            return
+        data = dict(res.data or {})
+        task.setdefault("results", {}).update({**data, "project_file": project_file.as_posix(),
+                                               "stray": _stray(task, before)})
+        self.store.transition(task, "export", "orchestrator", f"集成测试执行完毕：{data.get('summary', '')}"[:200])
+
+    def _call(self, task: dict[str, Any], step: str, prompt: str, schema: dict[str, Any], workdir: Path, log_base: Path):
+        from orchestrator.agents import StepPolicy, run_agent, spec_from_config
+        runner = self.runner or run_agent
+        dirs = {Path(task["root"]).as_posix(), Path(out_dir(task)).as_posix(), log_base.parent.as_posix()}
+        for row in (task.get("inputs") or {}).values():
+            for p in (row.get("paths") or []) if isinstance(row, dict) else []:
+                dirs.add((Path(p) if Path(p).is_dir() else Path(p).parent).as_posix())
+        for row in ((task.get("inputs") or {}).get("swdd") or {}).values():
+            if row.get("path"):
+                dirs.add(Path(row["path"]).parent.as_posix())
+        policy = StepPolicy(allowed_tools=["Read", "Glob", "Grep", "Edit", "Write", "Skill", "Bash", "PowerShell"],
+                            disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"], codex_sandbox="workspace-write",
+                            add_dirs=sorted(dirs))
+        timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S[step])
+        return runner("agent2", spec_from_config(self.cfg, "agent2", "unit_verify"), prompt, workdir=workdir,
+                      timeout_s=timeout, schema=schema, log_base=log_base, policy=policy, rules=None,
+                      retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
+                      stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)
+
+    def _export(self, task: dict[str, Any]) -> None:
+        """Unit tests: the verdicts were read per module; sum them up. Integration tests: the deliverables due for
+        the mode must exist, and swit's release gate (check) is run here, not taken from the agent."""
+        res = task.setdefault("results", {})
+        if task["kind"] == "ut":
+            mods = res.get("modules") or {}
+            missing = [n for n, _ in module_list(task) if n not in mods]
+            if missing:
+                self._fail(task, "gen_ut", f"这些模块没有结果：{'、'.join(missing)}")
+                return
+            bad = [n for n, m in mods.items() if not m.get("passed")]
+            res["passed"] = not bad
+            res["verdict"] = "通过" if not bad else f"未通过（{'、'.join(bad)}）"
+            self.store.transition(task, "done", "orchestrator", f"单元测试{res['verdict']}，结果在 {out_dir(task)}")
+            return
+        pf = Path(res.get("project_file") or Path(out_dir(task)) / "swit_project.json")
+        mode = res.get("mode") or build_it_job(task, pf, "")["mode"]
+        rounds = [str(r) for r in res.get("rounds") or []] or ["1"]
+        docs = it_deliverables(pf, mode, rounds)
+        lacking = [IT_DOC[k] for k in IT_DUE.get(mode, ()) if k not in docs]
+        if lacking:
+            self._fail(task, "gen_it", f"模式「{mode}」应输出的交付物没有找到：{'、'.join(lacking)}")
+            return
+        code, out = self.scripts.check(pf, mode, rounds)
+        res.update({"mode": mode, "rounds": rounds, "deliverables": docs,
+                    "gate": {"ok": code == 0, "output": out[-2000:]}, "head": git_head(task["root"])})
+        failed = ((res.get("cases") or {}).get("failed") or 0)
+        reasons = ([f"{failed} 条用例失败"] if failed else []) + ([] if code == 0 else ["发布门禁（swit check）未通过"])
+        res["passed"], res["verdict"] = not reasons, "通过" if not reasons else f"未通过（{'；'.join(reasons)}）"
+        self.store.transition(task, "done", "orchestrator", f"集成测试{res['verdict']}，交付物在 {out_dir(task)}")
+
+    # ---------------------------------------------------------- endings
+    def _fail(self, task: dict[str, Any], step: str, reason: str) -> None:
+        task["failed_step"], task["fail_reason"] = step, reason
+        self.store.transition(task, "failed", "orchestrator", reason)
+
+    def _stopped(self, task: dict[str, Any], step: str, discard: bool = False) -> bool:
+        ctl = control.pending(self.runs, task["id"])
+        if not ctl:
+            return False
+        control.clear(self.runs, task["id"])
+        note = (ctl.get("note") or "") + ("；丢弃本步结果" if discard else "")
+        self.store.transition(task, "cancelled", "human", f"取消（在{STATUS_LABEL.get(step, step)}）{note}".rstrip("；"))
+        return True
+
+    # ---------------------------------------------------------- what a person does
+    def submit(self, vid: str) -> None:
+        task = self.store.load(vid)
+        if task["status"] != "draft":
+            raise ActionError(f"{vid} 不在待提交状态")
+        problems = problems_before_start(task)
+        if problems:
+            raise ActionError("；".join(problems))
+        task["results"] = {}
+        self._go(task, GEN[task["kind"]], "提交并入队")
+
+    def retry(self, vid: str) -> None:
+        task = self.store.load(vid)
+        if task["status"] != "failed":
+            raise ActionError(f"{vid} 不是执行失败状态")
+        problems = problems_before_start(task)
+        if problems:
+            raise ActionError("；".join(problems))
+        self._go(task, task.get("failed_step") or GEN[task["kind"]],
+                 f"重试：从「{STATUS_LABEL.get(task.get('failed_step', ''), '')}」开始")
+
+    def cancel(self, vid: str, note: str = "") -> str:
+        task = self.store.load(vid)
+        if task["status"] in TERMINAL:
+            raise ActionError(f"{vid} 已经结束")
+        if task["status"] in AUTO:
+            control.request(self.runs, vid, "cancel", note)
+            control.kill_running(self.runs, vid)
+            return "正在停止当前步骤，停下后任务取消"
+        self.store.transition(task, "cancelled", "human", ("取消；" + note).rstrip("；"))
+        return "已取消"
+
+    def update_draft(self, vid: str, **changes: Any) -> dict[str, Any]:
+        task = self.store.load(vid)
+        if task["status"] not in ("draft", "failed", "cancelled"):
+            raise ActionError(f"{vid} 正在排队或执行，不能修改配置")
+        task.update(changes)
+        if task["status"] != "draft":
+            self.store.transition(task, "draft", "human", "修改配置")
+        else:
+            self.store.save(task)
+        return task
+
+
+# ------------------------------------------------------------------ the project's working copy
+def _dirty(root: str) -> set[str] | None:
+    """Changed files of the project's working copy (None when it is not a git repository)."""
+    try:
+        r = subprocess.run(["git", "-C", root, "status", "--porcelain", "-uall"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return {line[3:].strip().strip('"') for line in r.stdout.splitlines() if line.strip()}
+
+
+def _stray(task: dict[str, Any], before: set[str] | None) -> list[str]:
+    """Files outside the work space the agent changed (reported, never reverted: they may be the person's own)."""
+    after = _dirty(task["root"])
+    if before is None or after is None:
+        return []
+    try:
+        ws = Path(out_dir(task)).relative_to(Path(task["root"])).as_posix().rstrip("/") + "/"
+    except ValueError:
+        ws = ""
+    return sorted(f for f in after - before if not (ws and f.startswith(ws)))[:30]

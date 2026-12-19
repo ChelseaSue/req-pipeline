@@ -148,7 +148,7 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
     agents = {"claude"} | ({"codex"} if "codex" in clis else set())
     bad = [f"{agent}/{skill}（{dict(differs='与程序目录不一致', missing='未安装')[state]}）"
            for agent, skill, state in skills_sync.check() if agent in agents and state != "same"]
-    add("skills", "领域 skill（srs/sad/swdd/swuv）", FAIL if bad else OK, "；".join(bad) or "已安装且一致",
+    add("skills", "领域 skill（srs/sad/swdd/swuv/swit）", FAIL if bad else OK, "；".join(bad) or "已安装且一致",
         "运行 req setup（或 req skills sync）" if bad else "")
     entry = skill_entry_path()
     state, detail = _entry_state(entry)

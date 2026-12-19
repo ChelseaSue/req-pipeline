@@ -50,6 +50,10 @@ class Home:
     @property
     def design_decisions(self) -> Path: return self.root / "design_decisions.json"   # remembered scope decisions
     @property
+    def verifies(self) -> Path: return self.root / "verifies"                   # 验证板块: UT-xxx.json / IT-xxx.json
+    @property
+    def verify_settings(self) -> Path: return self.root / "verify_settings.json"   # remembered templates, people
+    @property
     def projects_dir(self) -> Path: return self.root / "projects"       # one <name>.yaml per project registered from the web page
 
 

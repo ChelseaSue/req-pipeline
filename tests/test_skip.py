@@ -18,6 +18,9 @@ from tests.test_steps import (approve_and, code_edit, doc_edit, env, to_approval
                               uv_edit)
 from tests.test_web_backend import FORM, detected, home  # noqa: F401
 
+from orchestrator import projects
+UT = projects.DEFAULT_UNIT_TEST["root"]          # unit tests live here by default
+
 
 def set_skip(store, rid, *keys):
     r = store.load(rid)
@@ -118,8 +121,8 @@ def swdd_edit(wd_, deviation=(), touch_tests=False, write=True, module="button")
         (wd_ / "docs" / "swdd" / module).mkdir(parents=True, exist_ok=True)
         (wd_ / "docs" / "swdd" / module / f"demo_{module}_SWDD.md").write_text("# SWDD\n", encoding="utf-8")
     if touch_tests:
-        (wd_ / "unit_test" / module).mkdir(parents=True, exist_ok=True)
-        (wd_ / "unit_test" / module / "test_x.c").write_text("/* not allowed */\n", encoding="utf-8")
+        (wd_ / UT / module).mkdir(parents=True, exist_ok=True)
+        (wd_ / UT / module / "test_x.c").write_text("/* not allowed */\n", encoding="utf-8")
     return {"summary": f"{module} SWDD 更新",
             "modules": [{"module": module, "swdd_path": f"docs/swdd/{module}/demo_{module}_SWDD.md", "swdd_changes": "新增"}],
             "design_deviation": list(deviation), "notes": [], "passed": not deviation,
@@ -153,7 +156,7 @@ def test_skip_swe4_only_updates_the_swdd(env, repo):
     assert out["swdd_only"] and out["passed"] and "跳过 SWE.4" in req["history"][-1]["note"]
     wt = Path(req["worktree"])
     assert sh(wt, "show", "--name-only", "--format=", "HEAD").split() == ["docs/swdd/button/demo_button_SWDD.md"]
-    assert any(f.startswith("unit_test/") for f in req["runs"][-1]["stray_files_discarded"])
+    assert any(f.startswith(UT + "/") for f in req["runs"][-1]["stray_files_discarded"])
     assert "只更新 SWDD（跳过 SWE.4）" in wd.stages(req)[4]["notes"]
 
 

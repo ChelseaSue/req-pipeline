@@ -28,14 +28,16 @@ from orchestrator.web_style import CSS, PRIMARY
 # The four blocks in the side bar (UI v5); a block without a target is not built yet and shows greyed out
 # 任务列表 is shared by every board (user request 2026-12-19: they share one processing slot, so one list shows
 # who holds it and who comes next); the blocks keep their own pages (new task, statistics, documents)
-BLOCKS = (("dev", "开发", "code", "/new"), ("design", "设计", "account_tree", "/design/new"), ("verify", "验证", "task_alt", ""),
+BLOCKS = (("dev", "开发", "code", "/new"), ("design", "设计", "account_tree", "/design/new"),
+          ("verify", "验证", "task_alt", "/verify/new"),
           ("integrate", "集成", "merge_type", ""))
 # the pages of each block, as tabs at the top; a page not listed here (task details) belongs to the block of its tab
 BLOCK_TABS = {"tasks": (("任务列表", "/"),),
               "dev": (("新建任务", "/new"), ("数据统计", "/stats")),
               "design": (("新建设计", "/design/new"),),       # 设计文档 removed: documents are on the task pages
+              "verify": (("新建验证", "/verify/new"),),       # 单元测试 / 集成测试 / 合格性测试 are tabs of that page
               "project": (("项目信息", "/project"),)}
-BOARD_TEXT = {"dev": "开发", "design": "设计"}
+BOARD_TEXT = {"dev": "开发", "design": "设计", "verify": "验证"}
 # fields shown outside "其他…属性" on the entry form and in 修改任务信息 (the rest is folded away)
 PRIMARY_FIELDS = {"requirement": ("type", "nfr_category", "function_module"),
                   "bug": ()}
@@ -488,9 +490,14 @@ def register_pages(backend: Any) -> None:
 
         def kinds() -> dict[str, str]:
             from orchestrator.design import KIND_TITLE
-            dev = {"requirement": "需求", "bug": "问题"}
-            return {"": "全部类型", **({} if st["board"] == "design" else dev),
-                    **({} if st["board"] == "dev" else dict(KIND_TITLE))}
+            from orchestrator.verify import CREATABLE, KIND_TITLE as VERIFY_TITLE
+            per_board = {"dev": {"requirement": "需求", "bug": "问题"}, "design": dict(KIND_TITLE),
+                         "verify": {k: VERIFY_TITLE[k] for k in CREATABLE}}
+            out = {"": "全部类型"}
+            for b, ks in per_board.items():
+                if not st["board"] or st["board"] == b:
+                    out.update(ks)
+            return out
 
         def remember() -> None:              # the filters live in the address, so 返回 brings them back
             ui.navigate.history.replace("/?" + urlencode({k if k != "page" else "page_no": v
@@ -524,9 +531,10 @@ def register_pages(backend: Any) -> None:
 
         with page():
             with ui.row().classes("w-full items-center gap-3"):
-                ui.label("开发、设计任务共用一个处理位置，同一时间只处理一个；排队的按实际执行顺序标出第几位。"
+                ui.label("开发、设计、验证任务共用一个处理位置，同一时间只处理一个；排队的按实际执行顺序标出第几位。"
                          ).classes("wb-muted")        # no page title: the tab above says it (user request 2026-12-19)
                 ui.space()
+                btn("新建验证", lambda: ui.navigate.to("/verify/new"))
                 btn("新建设计", lambda: ui.navigate.to("/design/new"))
                 btn("新建任务", lambda: ui.navigate.to("/new"), "primary")
             stall_banner()
@@ -572,8 +580,10 @@ def register_pages(backend: Any) -> None:
                 def todo() -> None:
                     if st["tab"] != "current":
                         return
+                    def board_of(url: str) -> str:
+                        return "design" if url.startswith("/design/") else "verify" if url.startswith("/verify/") else "dev"
                     items = [it for it in backend.attention()      # the board chosen in the filter only
-                             if not st["board"] or it["url"].startswith("/design/") == (st["board"] == "design")]
+                             if not st["board"] or board_of(it["url"]) == st["board"]]
                     if not items:
                         return
                     counts: dict[str, int] = {}
@@ -2262,10 +2272,15 @@ def register_pages(backend: Any) -> None:
     from types import SimpleNamespace
 
     from orchestrator.web_design import register_design_pages
-    register_design_pages(backend, SimpleNamespace(
+    blocks = SimpleNamespace(
         frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, tabs=tabs,
         confirm_dialog=confirm_dialog, error_box=error_box, dialog_head=dialog_head, native_pick=native_pick,
-        stall_banner=stall_banner))
+        stall_banner=stall_banner)
+    register_design_pages(backend, blocks)
+
+    # ================================================================== 验证板块 (web_verify.py)
+    from orchestrator.web_verify import register_verify_pages
+    register_verify_pages(backend, blocks)
 
 def _hm(iso: str) -> str:
     try:

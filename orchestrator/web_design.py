@@ -558,7 +558,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 with ui.row().classes("w-full items-center gap-3"):
                     ui.label(("Word 由 swdd-generator 自带脚本生成，不需要模板。追溯矩阵需要 042 模板，覆盖输出目录下的全部模块。"
                               "提交后按顺序为每个模块生成一份 SWDD，输出目录里已有的原地更新。") if kind == "swdd"
-                             else "Word 输出需要对应的文档模板，追溯矩阵需要对应的追溯矩阵模板。"
+                             else "Word 按 skill 内置的版式生成（封面、修订历史、目录），不需要模板；追溯矩阵需要对应的追溯矩阵模板。"
                                   "提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
                              ).classes("wb-muted grow")
                     if base:

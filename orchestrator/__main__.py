@@ -76,6 +76,16 @@ def make_design_flow(fake_agents: bool = False):
     return DesignFlow(DesignStore(home()), load_config(), runner=runner, on_event=print_progress)
 
 
+def make_verify_flow(fake_agents: bool = False):
+    """The verification board (UT-xxx / IT-xxx tasks); shares the processing slot too."""
+    from orchestrator.verify import VerifyFlow, VerifyStore
+    runner = scripts = None
+    if fake_agents:
+        from orchestrator.fake import FakeVerifyScripts, fake_verify_runner
+        runner, scripts = fake_verify_runner, FakeVerifyScripts()
+    return VerifyFlow(VerifyStore(home()), load_config(), runner=runner, scripts=scripts, on_event=print_progress)
+
+
 def cmd_init(a) -> None:
     h = home()
     created = init_home(h)
@@ -499,7 +509,7 @@ def code_updated(check_code=None):
 def cmd_run(a) -> None:
     from orchestrator.scheduler import Scheduler
     wf = make_workflow(a.fake, a.fake_agents)
-    sched = Scheduler(wf, make_design_flow(a.fake or a.fake_agents))
+    sched = Scheduler(wf, make_design_flow(a.fake or a.fake_agents), make_verify_flow(a.fake or a.fake_agents))
     why = run_loop(sched, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True),
                    updated=code_updated())
     if why == "updated":

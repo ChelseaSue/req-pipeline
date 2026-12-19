@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Word output of an SRS / SAD without a company template (user decision 2026-12-19): the layout is written down
+here — page, fonts, heading sizes and spacing as in the company forms (AU-QR-R&D-027 for the SRS, AU-QR-R&D-032 for
+the SAD) — and the document is built from scratch with python-docx.
+
+Front matter: a generic cover (document type, project, version, date, prepared / checked / approved by), the
+document revision history and a table of contents (a TOC field: Word asks to update the fields when the file is
+opened). The company's name, ownership statement and logo are not part of it (the skills are published).
+
+Shared by srs-generator and sad-generator; the two copies must stay identical (a test checks it).
+
+Markdown supported: ATX headings (#..######), GFM pipe tables, '- '/'* ' bullets, blockquotes, images ![alt](path),
+plain paragraphs. Inline **bold** / `code` markers are stripped. A first '# ' heading without a section number is the
+document's title: it goes on the cover, not into the body.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import re
+
+import docx
+from docx.enum.section import WD_ORIENT
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm, Pt, RGBColor, Twips
+
+# ------------------------------------------------------------------ the layout of each document (from the forms)
+# spacing in twips (1 pt = 20 twips), indents in twips, sizes in pt; None = not set (Word's default)
+LAYOUTS = {
+    "srs": {                                  # AU-QR-R&D-027 软件需求规格说明书 V3.1
+        "name_zh": "软件需求规格说明书", "name_en": "Software Requirements Specification",
+        # the form's top margin (0.91 cm) made room for its logo in the header; without a logo 2.5 cm
+        "margins_cm": {"top": 2.5, "bottom": 2.5, "left": 2.5, "right": 3.22},
+        "header_cm": 0.93, "footer_cm": 0.6,
+        "normal": {"size": 10, "before": 120, "after": 0, "justify": False},
+        "headings": {1: {"size": 14, "bold": True, "before": 240, "after": 120},
+                     2: {"size": 10, "bold": True, "before": 360, "after": 120, "left": 567},
+                     3: {"size": 10, "bold": True, "before": 240, "after": 120},
+                     4: {"size": 10, "bold": False, "before": 120, "after": 60, "left": 708},
+                     5: {"size": 10, "bold": False, "before": 120, "after": 60},
+                     6: {"size": 10, "bold": False, "before": 120, "after": 60}},
+        "caption": {"size": 10, "bold": True},
+        "revision_cols": ("No.", "Revision", "Change description", "Author", "Date"),
+    },
+    "sad": {                                  # AU-QR-R&D-032 软件架构设计规格说明书 V2.1
+        "name_zh": "软件架构设计规格说明书", "name_en": "Software Architecture Design Specification",
+        "margins_cm": {"top": 2.54, "bottom": 2.54, "left": 1.5, "right": 2.54},
+        "header_cm": 1.27, "footer_cm": 1.27,
+        "normal": {"size": 10, "before": 60, "after": 60, "justify": True},
+        "headings": {1: {"size": 16, "bold": True, "before": 240, "after": 120},
+                     2: {"size": 14, "bold": True, "before": 240, "after": 120},
+                     3: {"size": 12, "bold": True, "before": 240, "after": 120},
+                     4: {"size": 12, "bold": False, "before": 240, "after": 120},
+                     5: {"size": 11, "bold": False, "before": 120, "after": 120},
+                     6: {"size": 10, "bold": False, "before": 120, "after": 120}},
+        "caption": {"size": 11, "bold": False},
+        "revision_cols": ("序号 No.", "版本号 Revision", "修改内容 Change description", "作者 Author", "日期 Date"),
+    },
+}
+FONT_LATIN, FONT_EAST_ASIA = "Arial", "宋体"
+
+
+# ------------------------------------------------------------------ styles
+def _fonts(style, latin=FONT_LATIN, east=FONT_EAST_ASIA) -> None:
+    """Latin and East Asian fonts of a style (python-docx sets only the Latin one)."""
+    style.font.name = latin
+    rpr = style.element.get_or_add_rPr()
+    fonts = rpr.find(qn("w:rFonts"))
+    if fonts is None:
+        fonts = OxmlElement("w:rFonts")
+        rpr.insert(0, fonts)
+    for k in ("w:ascii", "w:hAnsi", "w:cs"):
+        fonts.set(qn(k), latin)
+    fonts.set(qn("w:eastAsia"), east)
+
+
+def _spacing(fmt, before: int | None, after: int | None) -> None:
+    if before is not None:
+        fmt.space_before = Twips(before)
+    if after is not None:
+        fmt.space_after = Twips(after)
+
+
+def apply_layout(doc: docx.Document, layout: dict) -> None:
+    sec = doc.sections[0]
+    sec.orientation = WD_ORIENT.PORTRAIT
+    sec.page_width, sec.page_height = Cm(21.0), Cm(29.7)
+    m = layout["margins_cm"]
+    sec.top_margin, sec.bottom_margin = Cm(m["top"]), Cm(m["bottom"])
+    sec.left_margin, sec.right_margin = Cm(m["left"]), Cm(m["right"])
+    sec.header_distance, sec.footer_distance = Cm(layout["header_cm"]), Cm(layout["footer_cm"])
+    normal = doc.styles["Normal"]
+    _fonts(normal)
+    n = layout["normal"]
+    normal.font.size = Pt(n["size"])
+    normal.font.color.rgb = RGBColor(0, 0, 0)
+    _spacing(normal.paragraph_format, n["before"], n["after"])
+    if n["justify"]:
+        normal.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    for level, h in layout["headings"].items():
+        st = doc.styles[f"Heading {level}"]
+        _fonts(st)
+        st.font.size, st.font.bold, st.font.italic = Pt(h["size"]), h["bold"], False
+        st.font.color.rgb = RGBColor(0, 0, 0)          # the default template paints headings blue
+        _spacing(st.paragraph_format, h["before"], h["after"])
+        st.paragraph_format.left_indent = Twips(h.get("left", 0))
+        st.paragraph_format.keep_with_next = True
+    cap = doc.styles["Caption"]
+    _fonts(cap)
+    cap.font.size, cap.font.bold, cap.font.italic = Pt(layout["caption"]["size"]), layout["caption"]["bold"], False
+    cap.font.color.rgb = RGBColor(0, 0, 0)
+    cap.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for name in ("Header", "Footer"):
+        st = doc.styles[name]
+        _fonts(st)
+        st.font.size = Pt(9)
+    for name in ("Title", "List Bullet", "TOC Heading"):
+        if name in [s.name for s in doc.styles]:
+            _fonts(doc.styles[name])
+
+
+def _field(paragraph, instr: str, placeholder: str = "") -> None:
+    """A Word field (PAGE, NUMPAGES, TOC ...) in a paragraph; Word computes it when the fields are updated."""
+    def run_with(el):
+        r = OxmlElement("w:r")
+        r.append(el)
+        paragraph._p.append(r)
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    run_with(begin)
+    text = OxmlElement("w:instrText")
+    text.set(qn("xml:space"), "preserve")
+    text.text = f" {instr} "
+    run_with(text)
+    sep = OxmlElement("w:fldChar")
+    sep.set(qn("w:fldCharType"), "separate")
+    run_with(sep)
+    if placeholder:
+        paragraph.add_run(placeholder)
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    run_with(end)
+
+
+def _update_fields_on_open(doc: docx.Document) -> None:
+    """Ask Word to update the fields (the table of contents, page counts) when the document is opened."""
+    settings = doc.settings.element
+    el = settings.find(qn("w:updateFields"))
+    if el is None:
+        el = OxmlElement("w:updateFields")
+        settings.append(el)
+    el.set(qn("w:val"), "true")
+
+
+def _cell_shading(cell, fill: str) -> None:
+    tc_pr = cell._tc.get_or_add_tcPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), fill)
+    tc_pr.append(shd)
+
+
+def _page_break(doc: docx.Document) -> None:
+    doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+
+
+# ------------------------------------------------------------------ front matter
+def front_matter(doc: docx.Document, layout: dict, meta: dict) -> None:
+    """Cover, document revision history, table of contents; header and footer."""
+    for _ in range(6):
+        doc.add_paragraph()
+    for text, size in ((layout["name_zh"], 22), (layout["name_en"], 16)):
+        p = doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        r = p.add_run(text)
+        r.bold, r.font.size = True, Pt(size)
+    if meta.get("project"):
+        p = doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.space_before = Pt(24)
+        r = p.add_run(meta["project"])
+        r.bold, r.font.size = True, Pt(16)
+    for _ in range(4):
+        doc.add_paragraph()
+    rows = (("项目 Project", meta.get("project", "")), ("文档版本 Version", meta.get("version", "")),
+            ("日期 Date", meta.get("date", "")), ("编制 Prepared by", meta.get("author", "")),
+            ("审核 Checked by", ""), ("批准 Approved by", ""))
+    t = doc.add_table(rows=0, cols=2)
+    t.style = doc.styles["Table Grid"]
+    t.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for k, v in rows:
+        cells = t.add_row().cells
+        cells[0].text, cells[1].text = k, v
+        cells[0].width, cells[1].width = Cm(4.5), Cm(8.0)
+        for c in cells:                       # the SAD's body text is justified: it would spread a long title
+            c.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.LEFT
+        _cell_shading(cells[0], "F2F2F2")
+        for para in cells[0].paragraphs:
+            for run in para.runs:
+                run.bold = True
+    _page_break(doc)
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = p.add_run("文档修订历史 Doc Revision History")
+    r.bold, r.font.size = True, Pt(10)
+    cols = layout["revision_cols"]
+    t = doc.add_table(rows=1, cols=len(cols))
+    t.style = doc.styles["Table Grid"]
+    for j, h in enumerate(cols):
+        c = t.rows[0].cells[j]
+        c.text = h
+        _cell_shading(c, "D9D9D9")
+        for run in c.paragraphs[0].runs:
+            run.bold = True
+    first = ("1", meta.get("version", ""), meta.get("change", "初稿 Initial draft"), meta.get("author", ""),
+             meta.get("date", ""))
+    for row in (first,) + (("", "", "", "", ""),) * 3:
+        cells = t.add_row().cells
+        for j, v in enumerate(row[:len(cols)]):
+            cells[j].text = v
+    _page_break(doc)
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = p.add_run("目录 Contents")
+    r.bold, r.font.size = True, Pt(14)
+    _field(doc.add_paragraph(), 'TOC \\o "1-3" \\h \\z \\u', "（打开文档时按提示更新域，或右键「更新域」生成目录）")
+    _page_break(doc)
+    sec = doc.sections[0]
+    hp = sec.header.paragraphs[0]
+    project = meta.get("project", "")
+    hp.text = project if layout["name_zh"] in project else f"{project} {layout['name_zh']}".strip()
+    hp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    fp = sec.footer.paragraphs[0]
+    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    fp.add_run("第 ")
+    _field(fp, "PAGE", "1")
+    fp.add_run(" 页 / 共 ")
+    _field(fp, "NUMPAGES", "1")
+    fp.add_run(" 页")
+    _update_fields_on_open(doc)
+
+
+# ------------------------------------------------------------------ the body
+def strip_inline(s: str) -> str:
+    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)
+    s = re.sub(r"\*(.+?)\*", r"\1", s)
+    s = re.sub(r"`(.+?)`", r"\1", s)
+    return s.strip()
+
+
+def parse_table_block(lines: list[str], start: int) -> tuple[list[str], list[list[str]], int]:
+    """A GFM pipe table starting at lines[start]: (header, rows, next index)."""
+    def split_row(line: str) -> list[str]:
+        line = line.strip()
+        if line.startswith("|"):
+            line = line[1:]
+        if line.endswith("|"):
+            line = line[:-1]
+        return [c.strip() for c in line.split("|")]
+    header = split_row(lines[start])
+    i = start + 1
+    if i < len(lines) and re.match(r"^\s*\|?[\s:|-]+\|?\s*$", lines[i]) and "-" in lines[i]:
+        i += 1
+    rows = []
+    while i < len(lines) and lines[i].strip().startswith("|"):
+        rows.append(split_row(lines[i]))
+        i += 1
+    return header, rows, i
+
+
+def add_table(doc: docx.Document, header: list[str], rows: list[list[str]]) -> None:
+    t = doc.add_table(rows=1, cols=len(header))
+    t.style = doc.styles["Table Grid"]
+    for j, h in enumerate(header):
+        cell = t.rows[0].cells[j]
+        cell.text = strip_inline(h)
+        _cell_shading(cell, "D9D9D9")
+        for p in cell.paragraphs:
+            for run in p.runs:
+                run.bold = True
+    for row in rows:
+        cells = t.add_row().cells
+        for j in range(len(header)):
+            cells[j].text = strip_inline(row[j]) if j < len(row) else ""
+    doc.add_paragraph("")
+
+
+def is_caption(alt: str) -> bool:
+    """An image's alt text worth printing under it: not empty and not a generated name (diagram_02, img3)."""
+    alt = alt.strip()
+    return bool(alt) and not re.fullmatch(r"(diagram|image|img|fig|figure|pic)[_\-]?\d*([_\-][0-9a-f]+)?", alt, re.I)
+
+
+def usable_width(doc: docx.Document):
+    sec = doc.sections[0]
+    return sec.page_width - sec.left_margin - sec.right_margin
+
+
+def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: str) -> None:
+    lines = md_text.splitlines()
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not stripped:
+            i += 1
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*)$", stripped)
+        if m:
+            doc.add_paragraph(strip_inline(m.group(2)), style=doc.styles[f"Heading {len(m.group(1))}"])
+            i += 1
+            continue
+        mi = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$", stripped)
+        if mi:
+            path = mi.group(2)
+            if not os.path.isabs(path):
+                cand = os.path.join(img_base, path) if img_base else path
+                path = cand if os.path.exists(cand) else os.path.join(out_dir, path)
+            if os.path.exists(path):
+                try:
+                    doc.add_picture(path, width=usable_width(doc))
+                    doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    if is_caption(mi.group(1)):
+                        doc.add_paragraph(strip_inline(mi.group(1)), style=doc.styles["Caption"])
+                except Exception as e:
+                    doc.add_paragraph(f"[图片插入失败 {path}: {e}]")
+            else:
+                doc.add_paragraph(f"[缺图片 {path}]")
+            i += 1
+            continue
+        if stripped.startswith("|"):
+            header, rows, i = parse_table_block(lines, i)
+            add_table(doc, header, rows)
+            continue
+        mb = re.match(r"^[-*]\s+(.*)$", stripped)
+        if mb:
+            doc.add_paragraph(strip_inline(mb.group(1)), style=doc.styles["List Bullet"])
+            i += 1
+            continue
+        if stripped.startswith(">"):
+            doc.add_paragraph(strip_inline(stripped.lstrip(">").strip()))
+            i += 1
+            continue
+        doc.add_paragraph(strip_inline(stripped))
+        i += 1
+
+
+def split_title(md_text: str) -> tuple[str, str]:
+    """(title, the rest): a leading '# ' heading without a section number is the document's title."""
+    lines = md_text.splitlines()
+    for k, line in enumerate(lines):
+        if not line.strip():
+            continue
+        m = re.match(r"^#\s+(.*)$", line.strip())
+        if m and not re.match(r"^\d", m.group(1).strip()):
+            return strip_inline(m.group(1)), "\n".join(lines[k + 1:])
+        break
+    return "", md_text
+
+
+def build(kind: str, md_path: str, out_path: str, *, img_base: str | None = None, project: str = "",
+          version: str = "V0.1", date: str = "", author: str = "", change: str = "") -> str:
+    """Write the .docx of an SRS ("srs") or SAD ("sad") from its rendered Markdown; returns the output path."""
+    layout = LAYOUTS[kind]
+    with open(md_path, encoding="utf-8") as f:
+        title, body = split_title(f.read())
+    doc = docx.Document()
+    apply_layout(doc, layout)
+    meta = {"project": project or title, "version": version, "date": date or dt.date.today().isoformat(),
+            "author": author}
+    if change:
+        meta["change"] = change
+    front_matter(doc, layout, meta)
+    render_markdown(doc, body, img_base or (os.path.dirname(os.path.abspath(md_path)) or "."),
+                    os.path.dirname(os.path.abspath(out_path)) or ".")
+    doc.save(out_path)
+    return out_path

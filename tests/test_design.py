@@ -84,13 +84,13 @@ def test_scan_finds_inputs_with_the_skills_scripts_and_keeps_hand_picked_files(e
     found = scan("joint", root)
     ins = found["inputs"]
     assert ins["system_req"] == [(root / "系统需求/SYS-001 系统功能需求.docx").as_posix()]
-    assert ins["sad_template"] == [(root / "软件架构/AU-QR-R&D-032 软件架构设计.doc").as_posix()]
+    assert "sad_template" not in ins and "srs_template" not in ins      # Word needs no template (2026-12-19)
     assert ins["code_root"] == [(root / "src").as_posix()]              # a folder, from the main.c marker
     assert ins["comm_matrix"] and ins["hsi"]
     manual = {"system_req": {"paths": ["D:/other/SYS.docx"], "candidates": [], "source": "手动选择"}}
     rows = merge_scan(manual, ins)
     assert rows["system_req"]["paths"] == ["D:/other/SYS.docx"] and rows["system_req"]["source"] == "手动选择"
-    assert rows["sad_template"]["source"] == "脚本匹配"
+    assert rows["comm_matrix"]["source"] == "脚本匹配"
     two = merge_scan({}, {**ins, "system_req": ["a.docx", "b.docx"]})
     assert two["system_req"]["paths"] == [] and two["system_req"]["candidates"] == ["a.docx", "b.docx"]   # no guessing
     assert "目录不存在" in scan("srs", tmp_path / "nope")["error"]
@@ -108,8 +108,7 @@ def test_gaps_block_start_until_required_inputs_and_decisions_are_there(env):
     with pytest.raises(ActionError):
         flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "采用 AUTOSAR Classic"}})
     word = make_task(store, root, kind="srs", word=True)
-    word["inputs"]["srs_template"] = {"paths": [], "candidates": [], "source": ""}
-    assert any("027" in p for p in problems_before_start(word))   # Word needs the template
+    assert not any("027" in p or "模板" in p for p in problems_before_start(word))   # Word needs no template
 
 
 def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env):
@@ -135,7 +134,8 @@ def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env)
     assert not any(c[1] == "render_diagrams.py" for c in scripts.calls)   # no Word asked
 
 
-def test_word_output_converts_a_doc_template_and_renders_with_the_plantuml_shim(env):
+def test_word_output_uses_the_skills_own_layout_and_renders_with_the_plantuml_shim(env):
+    """User decision 2026-12-19: SRS / SAD Word files are written in the skills' own layout, no company template."""
     h, root, store, flow, scripts = env
     task = make_task(store, root, kind="joint", word=True)
     flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
@@ -143,7 +143,9 @@ def test_word_output_converts_a_doc_template_and_renders_with_the_plantuml_shim(
     t = store.load(task["id"])
     assert t["status"] == "done", t.get("fail_reason")
     assert Path(t["results"]["srs"]["docx"]).is_file() and Path(t["results"]["sad"]["docx"]).is_file()
-    assert ("convert", "AU-QR-R&D-032 软件架构设计.doc") in scripts.calls      # .doc -> .docx first
+    builds = [c for c in scripts.calls if c[1].startswith("build_")]
+    assert [c[1] for c in builds] == ["build_srs_docx.py", "build_sad_docx.py"]
+    assert not any("--template" in c[2] for c in builds) and not any(c[0] == "convert" for c in scripts.calls)
     renders = [c for c in scripts.calls if c[1] == "render_diagrams.py"]
     assert renders and all(c[3] == "C:/shim" for c in renders)
 

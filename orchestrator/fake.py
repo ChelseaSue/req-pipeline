@@ -142,3 +142,64 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
         data = {k: v for k, v in data.items() if k != "gates"}
         data.update(summary=f"（假）生成模块 {job['module']['name']} 的 SWDD", units=1, deviations=[])
     return AgentResult(ok=True, data=data, attempts=1, duration_s=1.0, logs=[])
+
+
+class FakeVerifyScripts:
+    """swit's release gate without swit (fake-agent runs, page demos)."""
+
+    def check(self, project_file: Any, mode: str, rounds: list[str]) -> tuple[int, str]:
+        return 0, f"（假）check --mode {mode} 通过"
+
+
+def fake_verify_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, timeout_s: float, schema: dict[str, Any],
+                       log_base: Any, policy: Any = None, rules: Any = None, retries: int = 1, on_event: Any = None,
+                       stop_requested: Any = None) -> Any:
+    """A verification step without an agent: writes the result files swuv / swit would (coverage.json, static.json,
+    reports; the deliverables due for the mode) so the workbench can read and judge them."""
+    import json
+    import re
+    from pathlib import Path
+
+    from orchestrator.agents import AgentResult
+    job = json.loads(Path(re.search(r"任务文件：(\S+?)。", prompt).group(1)).read_text(encoding="utf-8"))
+    if job["kind"] == "ut":
+        ws = Path(job["workspace"])
+        (ws / "report").mkdir(parents=True, exist_ok=True)
+        t = job["coverage_targets"]
+        (ws / "ut_spec.json").write_text(json.dumps({"component": job["module"]["name"], "output_dir": job["output_dir"],
+                                                     "asil": job["asil"], "coverage_targets": t}), encoding="utf-8")
+        (ws / "coverage.json").write_text(json.dumps({"statement": 1.0, "branch": 1.0, "tests_run": 6, "executed": 5,
+                                                      "selected": 5, "passed": 5, "failed": 0}), encoding="utf-8")
+        (ws / "static.json").write_text(json.dumps({"misra_ok": True, "cyclomatic_ok": True, "cyclomatic_max_found": 4,
+                                                    "cyclomatic_limit": 15}), encoding="utf-8")
+        for name in ("unit_verification_report.html", "static_verification_report.html"):
+            (ws / "report" / name).write_text("<html><body>（假）报告</body></html>", encoding="utf-8")
+        if job["deliverables"]:
+            for word in ("用例", "报告", "追溯矩阵"):
+                (ws / f"{job['module']['name']}_软件单元测试{word}.xlsx").write_bytes(b"")
+        data = {"summary": f"（假）模块 {job['module']['name']} 5 条用例全部通过", "cases": 5, "defects": [],
+                "coverage_gaps": [], "notes": ""}
+        return AgentResult(ok=True, data=data, attempts=1, duration_s=1.0, logs=[])
+    pf = Path(job["project_file"])
+    cfg = json.loads(pf.read_text(encoding="utf-8"))
+    defaults = json.loads((Path(__file__).resolve().parent.parent / "skills" / "swit" / "assets"
+                           / "swit_project.defaults.json").read_text(encoding="utf-8"))
+    names = defaults["output"]["names"]
+    mode = job["mode"]
+    rounds = ["1", "R1"] if mode == "regression" else ["1"]
+    from orchestrator.verify import IT_DUE
+    for key in IT_DUE[mode]:
+        (pf.parent / names[key].format(project=cfg["project"]["name"], round=rounds[-1])).write_bytes(b"")
+    base = pf.parent / "swit_ws" / "baseline"
+    base.mkdir(parents=True, exist_ok=True)
+    sad = cfg["sad"]["path"]
+    if sad and Path(sad).is_file() and not (base / "arch_model.json").exists():
+        from orchestrator.verify import sha256
+        (base / "arch_model.json").write_text(json.dumps({"meta": {"sha256": sha256(sad)}, "components": []}),
+                                              encoding="utf-8")
+    data = {"mode": mode, "rounds": rounds, "summary": "（假）集成测试 6 条用例，5 条通过，1 条转 SWE.6 判 NA",
+            "cases": {"total": 6, "executed": 5, "passed": 5, "failed": 0, "na": 1},
+            "function_coverage": 0.95, "call_coverage": 0.9, "resources": "（假）没有选 map，资源类用例标 TBD",
+            "failures": [], "na": [{"id": "SWIT-00006", "title": "任务执行时间", "why": "依赖目标硬件，转 SWE.6"}],
+            "notes": ""}
+    return AgentResult(ok=True, data=data, attempts=1, duration_s=1.0, logs=[])

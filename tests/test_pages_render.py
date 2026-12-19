@@ -117,6 +117,64 @@ def design_items(h: Home, repo: Path) -> list[str]:
     return ids
 
 
+def verify_items(h: Home, repo: Path) -> list[str]:
+    """Verification tasks (验证板块) in every state."""
+    from orchestrator.verify import VerifyStore
+    s = VerifyStore(h)
+    rep = repo / "aspice/swe.4/ModA/report/unit_verification_report.html"
+    rep.parent.mkdir(parents=True, exist_ok=True)
+    rep.write_text("<html></html>", encoding="utf-8")
+    swdd = repo / "aspice/swe.3/ModA/demo_ModA_Software_Detailed_Design_Document_EN.md"
+    swdd.parent.mkdir(parents=True, exist_ok=True)
+    swdd.write_text("# SWDD", encoding="utf-8")
+    mods = {"paths": [(repo / "Source/ModA").as_posix()], "candidates": [], "source": "手动选择"}
+    ut_in = {"modules": mods, "swdd": {"ModA": {"path": swdd.as_posix(), "candidates": [], "source": "脚本匹配"}}}
+    module = {"passed": True, "reasons": [], "executed": 5, "tests_run": 6, "failed": 0, "passed_tests": 6,
+              "statement": 1.0, "branch": 1.0, "targets": {"statement": 1.0, "branch": 1.0}, "misra_ok": True,
+              "ccn_max": 4, "ccn_limit": 15, "files": {"unit_report": rep.as_posix()}, "source": "", "cases": 5,
+              "workspace": rep.parent.parent.as_posix(), "summary": "5 条全部通过", "defects": [],
+              "coverage_gaps": ["第 12 行短路后不可达"], "notes": "", "stray": []}
+    bad = {**module, "passed": False, "failed": 1, "statement": 0.8, "reasons": ["1 个测试失败"], "stray": ["src/x.c"],
+           "defects": [{"case": "SUT-00003", "expected": "1", "actual": "0", "location": "moda.c:42"}]}
+    sad = repo / "aspice/swe.2/demo_SAD.md"
+    sad.parent.mkdir(parents=True, exist_ok=True)
+    sad.write_text("# SAD", encoding="utf-8")
+    it_in = {"sad": {"paths": [sad.as_posix()], "source": "脚本匹配"},
+             "templates_dir": {"paths": [repo.as_posix()], "source": "手动选择"},
+             "components": [{"short": "MODA", "id": "SWAD-1", "name": "A", "dir": mods["paths"][0], "source": "脚本匹配"},
+                            {"short": "MCAL", "id": "SWAD-2", "name": "drivers", "dir": "", "source": "不在范围"},
+                            {"short": "COM", "id": "SWAD-3", "name": "com", "dir": "", "source": ""}]}
+    it_done = {"mode": "full", "rounds": ["1"], "summary": "18 条", "passed": False, "verdict": "未通过（1 条用例失败）",
+               "cases": {"total": 18, "executed": 16, "passed": 15, "failed": 1, "na": 2},
+               "function_coverage": 0.95, "call_coverage": 0.9, "resources": "ROM 44 / 64 KB",
+               "failures": [{"id": "SWIT-00008", "title": "会话超时恢复", "why": "期望 3 拍，实测 5 拍"}],
+               "na": [{"id": "SWIT-00017", "title": "任务执行时间", "why": "依赖目标硬件"}],
+               "gate": {"ok": True, "output": "PASS"}, "deliverables": {"record": rep.as_posix(), "report": rep.as_posix()},
+               "head": "abc1234", "notes": "", "stray": []}
+    ids = []
+    for kind, status, inputs, extra in (
+            ("ut", "draft", {"modules": {"paths": [], "candidates": mods["paths"]}}, {}),
+            ("ut", "gen_ut", ut_in, {"results": {"modules": {"ModA": module}}}),
+            ("ut", "done", ut_in, {"results": {"modules": {"ModA": module}, "passed": True, "verdict": "通过"}}),
+            ("ut", "done", ut_in, {"results": {"modules": {"ModA": bad}, "passed": False, "verdict": "未通过（ModA）"}}),
+            ("ut", "failed", ut_in, {"failed_step": "gen_ut", "fail_reason": "模块 ModA：没有执行任何测试"}),
+            ("it", "draft", it_in, {}),
+            ("it", "queued", it_in, {}),
+            ("it", "done", it_in, {"results": it_done}),
+            ("it", "done", it_in, {"regression": {"on": True, "previous": rep.as_posix(), "range": "a..HEAD"},
+                                   "results": {**it_done, "mode": "regression", "passed": True, "verdict": "通过",
+                                               "deliverables": {"regression": rep.as_posix()}}}),
+            ("it", "failed", it_in, {"failed_step": "gen_it", "fail_reason": "交付物没有找到：238 测试报告"}),
+            ("it", "cancelled", it_in, {})):
+        t = s.create(kind=kind, title=f"{kind}-{status}", root=str(repo), out_dir=(repo / f"aspice/{kind}").as_posix(),
+                     inputs=inputs, settings={"version": "V1", "mode": "full", "deliverables": True})
+        t.update(extra)
+        if status != "draft":
+            s.transition(t, status, "orchestrator", f"to {status}")
+        ids.append(t["id"])
+    return ids
+
+
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
     home = tmp_path_factory.mktemp("pages") / "home"
@@ -126,7 +184,7 @@ def server(tmp_path_factory):
     h.config.write_text(yaml.safe_dump({"projects": {"demo": {"repo": str(repo), "target_branch": "main"}},
                                         "agents": {"agent1": {"cli": "claude"}, "agent2": {"cli": "codex"}}}),
                         encoding="utf-8")
-    ids = items(h) + design_items(h, repo)
+    ids = items(h) + design_items(h, repo) + verify_items(h, repo)
     port = free_port()
     log = home / "serve-test.log"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST", "NICEGUI"))}   # else NiceGUI's test mode
@@ -156,12 +214,16 @@ PAGES = ["/", "/?tab=history", "/?tab=current&status=blocked", "/new", "/new?kin
          "/new?tab=batch&kind=bug", "/project", "/stats", "/stats?tab=single",
          "/design", "/design?status=draft&days=", "/design/new", "/design/new/srs", "/design/new/sad",
          "/design/new/joint", "/design/new/joint?from=DS-001", "/design/new/srs?from=DS-001&edit=1",
-         "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design?kind=swdd"]
+         "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design?kind=swdd",
+         "/verify", "/verify/new", "/verify/new/ut", "/verify/new/it", "/verify/new/qt", "/verify/new/xx",
+         "/verify/new/ut?from=UT-001&edit=1", "/verify/new/it?from=IT-001&edit=1", "/verify/new/it?from=IT-003",
+         "/?board=verify", "/?board=verify&kind=ut"]
 
 
 def test_every_page_builds(server):
     base, ids, log = server
-    urls = PAGES + [f"/design/{rid}" if rid.startswith("DS-") else f"/req/{rid}" for rid in ids]
+    urls = PAGES + [f"/design/{rid}" if rid.startswith("DS-") else f"/verify/{rid}" if rid.startswith(("UT-", "IT-"))
+                    else f"/req/{rid}" for rid in ids] + ["/verify/UT-999"]
     bad = []
     for u in urls:
         code, body = get(base + u)
@@ -239,3 +301,37 @@ def test_new_design_offers_three_kinds(server):
     assert "最近使用的资料" not in body          # it only repeated 任务详情 → 重新生成 (user decision 2026-12-19)
     joint = next(i for i in ids if i.startswith("DS-") and "joint-failed" in get(base + f"/design/{i}")[1])
     assert "需求与架构联合设计" in get(base + f"/design/new/joint?from={joint}&edit=1")[1]
+
+
+def test_the_verification_board_has_three_tabs_and_submits_in_one_step(server):
+    """User request 2026-12-19: 验证 opens like 设计 — 软件单元测试 / 软件集成测试 / 软件合格性测试 tabs in the bar that
+    stays on screen, each queued with one 提交并入队; 合格性测试 is a placeholder."""
+    base, ids, _ = server
+    body = get(base + "/")[1]
+    assert "/verify/new" in body and "新建验证" in body                    # the side bar block is a link now
+    body = get(base + "/verify/new")[1]                                    # followed to /verify/new/ut
+    for text in ("软件单元测试", "软件集成测试", "软件合格性测试", "模块与详细设计", "提交并入队", "项待处理"):
+        assert text in body, text
+    assert body.count("提交并入队") >= 2
+    body = get(base + "/verify/new/it")[1]
+    for text in ("软件架构设计 SAD", "SWE.5 模板目录", "目标机 map", "组件与源码目录", "回归测试", "被测软件版本"):
+        assert text in body, text
+    body = get(base + "/verify/new/qt")[1]
+    assert "功能建设中" in body and "SWIT-00017" in body                  # the cases moved to SWE.6 by IT-003
+    edit = get(base + "/verify/new/it?from=IT-001&edit=1")[1]
+    assert "保存并入队" in edit and "COM" in edit and "未匹配" in edit and "不在本次范围" in edit
+
+
+def test_verification_task_pages_show_the_verdict_and_the_results(server):
+    base, ids, _ = server
+    ut = [i for i in ids if i.startswith("UT-")]
+    it = [i for i in ids if i.startswith("IT-")]
+    passed, failed = get(base + f"/verify/{ut[2]}")[1], get(base + f"/verify/{ut[3]}")[1]
+    assert "测试通过" in passed and "单元验证报告" in passed and "覆盖缺口说明" in passed
+    assert "测试未通过" in failed and "SUT-00003" in failed and "1 个测试失败" in failed and "src/x.c" in failed
+    report = get(base + f"/verify/{it[2]}")[1]
+    for text in ("SWIT-00008", "NA（转 SWE.6）", "跨组件调用覆盖率", "发起回归测试", "236 测试记录", "ROM 44 / 64 KB"):
+        assert text in report, text
+    assert "继续配置" in get(base + f"/verify/{ut[0]}")[1] and "重试" in get(base + f"/verify/{it[4]}")[1]
+    rows = get(base + "/?board=verify")[1]
+    assert ut[1] in rows and f'"{ids[0]}"' not in rows                     # only the verification board (a cell)

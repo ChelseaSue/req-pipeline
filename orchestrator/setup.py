@@ -1,7 +1,7 @@
 """After-install configuration: python -m orchestrator setup   (install.cmd runs it; safe to run again)
 
 1. working directory + projects.yaml (kept when it exists)
-2. the domain skills (srs / sad / swdd / swuv) into ~/.claude/skills (and ~/.codex/skills when Codex is used)
+2. the domain skills (srs / sad / swdd / swuv / swit) into ~/.claude/skills (and ~/.codex/skills when Codex is used)
 3. the req-pipeline skill entry: ~/.claude/skills/req-pipeline -> this program folder (a junction, no admin rights)
 4. the desktop shortcut "软件研发工作台"
 5. cscope on Windows (swdd-generator; downloaded from MSYS2 when missing, see cscope_tool)

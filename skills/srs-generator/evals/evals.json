@@ -41,7 +41,7 @@
       "id": 2,
       "name": "md-to-docx",
       "prompt": "这是我已经写好的软件需求规范 Markdown 初稿 srs_draft.md（里面有 mermaid 框图），帮我按公司模板 软件需求/AU-QR-R&D-027-软件需求规范模板-Software Requirements Specification template_V3.0.docx 生成最终的 Word 文档，图要渲染成图片贴进去。",
-      "expected_output": "把 md 里的 mermaid/plantuml 渲染成 PNG，克隆模板格式生成 .docx：保留模板封面/修订记录/目录等前置内容，替换示例正文为初稿内容，图片以内嵌图形式出现，最终 .docx 能被 soffice 正常打开。",
+      "expected_output": "把 md 里的 mermaid/plantuml 渲染成 PNG，按内置版式（与 027 一致，不需要模板）生成 .docx：通用封面、文档修订历史、目录和页码，正文为初稿内容，图片以内嵌图形式出现，最终 .docx 能被 soffice 正常打开。",
       "files": [
         "srs_draft.md"
       ],

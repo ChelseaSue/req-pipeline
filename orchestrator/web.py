@@ -95,6 +95,8 @@ class Backend:
         from orchestrator.design import AUTO as DESIGN_AUTO
         waiting = [r["id"] for r in self.store().all() if r["status"] == QUEUED or r["status"] in AUTO_STEPS]
         waiting += [t["id"] for t in self.design_store().all() if t["status"] == "queued" or t["status"] in DESIGN_AUTO]
+        from orchestrator.verify import AUTO as VERIFY_AUTO
+        waiting += [t["id"] for t in self.verify_store().all() if t["status"] == "queued" or t["status"] in VERIFY_AUTO]
         if not waiting or InstanceLock.holder(self.home.lock):
             return ""
         flag = self.home.runs / "kick.flag"           # just kicked: the loop is starting up
@@ -133,7 +135,8 @@ class Backend:
         wf = Workflow(self.store(), RealExecutor(cfg, self.home.runs), cfg.get("max_failures", 3),
                       runs_dir=self.home.runs, project_fp=projects.project_fp_reader(self.home.config),
                       auto_approve_minutes=auto_approve_minutes(cfg))
-        wf.others = self.design_flow().active          # design tasks share the processing slot
+        from orchestrator.scheduler import link
+        link(wf, self.design_flow(), self.verify_flow())   # design and verification tasks share the processing slot
         return wf
 
     def design_store(self):
@@ -144,6 +147,14 @@ class Backend:
         from orchestrator.design import DesignFlow
         flow = DesignFlow(self.design_store(), self.cfg())
         return flow
+
+    def verify_store(self):
+        from orchestrator.verify import VerifyStore
+        return VerifyStore(self.home)
+
+    def verify_flow(self):
+        from orchestrator.verify import VerifyFlow
+        return VerifyFlow(self.verify_store(), self.cfg())
 
     def loop_running(self) -> bool:
         from orchestrator.lock import InstanceLock
@@ -375,6 +386,11 @@ class Backend:
                    "label": dz.STATUS_LABEL[t["status"]], "url": f"/design/{t['id']}", "time": t.get("created_at", ""),
                    "key": self.attention_key(t)}
                   for t in self.design_store().all() if t["status"] in ("draft", "failed")]
+        from orchestrator import verify as vz
+        items += [{"id": t["id"], "title": t["title"], "status": t["status"], "text": vz.STATUS_LABEL[t["status"]],
+                   "label": vz.STATUS_LABEL[t["status"]], "url": f"/verify/{t['id']}", "time": t.get("created_at", ""),
+                   "key": self.attention_key(t)}
+                  for t in self.verify_store().all() if t["status"] in ("draft", "failed")]
         items.sort(key=lambda it: it["time"])
         return items if include_dismissed else [it for it in items if it["key"] not in dismissed]
 
@@ -433,8 +449,10 @@ class Backend:
         from orchestrator.machine import AUTO_STEPS
         from orchestrator.scheduler import queue_order
         from orchestrator.web_design import progress_text
-        reqs, tasks = self.store().all(), self.design_store().all()
-        order = {rid: i + 1 for i, rid in enumerate(queue_order(reqs, tasks))}
+        from orchestrator import verify as vz
+        from orchestrator.web_verify import progress_text as verify_progress
+        reqs, tasks, checks = self.store().all(), self.design_store().all(), self.verify_store().all()
+        order = {rid: i + 1 for i, rid in enumerate(queue_order(reqs, tasks, checks))}
         registered = [(n, p.get("repo")) for n, p in self.cfg()["projects"].items() if p.get("repo")]
 
         def project_of(t: dict[str, Any]) -> str:
@@ -462,6 +480,14 @@ class Backend:
                          "note": progress_text(t) if t["status"] in ("draft", "failed") + dz.AUTO else "",
                          "updated": wd.short_time(t.get("updated_at", "")), "created": t.get("created_at", ""),
                          "running": t["status"] in dz.AUTO, "queue_no": order.get(t["id"]), "url": f"/design/{t['id']}"})
+        for t in checks:
+            rows.append({"id": t["id"], "title": t["title"], "board": "verify", "kind": vz.KIND_TITLE[t["kind"]],
+                         "raw_kind": t["kind"], "source_req_id": "", "project": project_of(t),
+                         "status": t["status"], "status_text": vz.STATUS_LABEL.get(t["status"], t["status"]),
+                         "tone": vz.STATUS_TONE.get(t["status"], "grey"), "push_pending": False,
+                         "history": t["status"] in vz.TERMINAL, "fails": "—", "note": verify_progress(t),
+                         "updated": wd.short_time(t.get("updated_at", "")), "created": t.get("created_at", ""),
+                         "running": t["status"] in vz.AUTO, "queue_no": order.get(t["id"]), "url": f"/verify/{t['id']}"})
         rows.sort(key=lambda x: x["created"], reverse=True)
         rows.sort(key=lambda x: (0 if x["running"] else 1 if x["queue_no"] else 2, x["queue_no"] or 0))   # stable
         return rows

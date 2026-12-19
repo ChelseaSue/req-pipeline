@@ -7,7 +7,7 @@ description: >
   design specification from SRS"，还是问"做软件架构还缺哪些文档/输入/信息"，都应使用本 skill。即使用户没明说
   "用模板"或"按 SAD"，只要是从软件需求规范往下推导软件架构（分层架构、组件分解、状态机、时序图），或询问软件
   架构需要哪些输入，也要触发。本 skill 会先做缺失输入提示，自动发现同项目补充文档，全力起草 SAD（缺信息处用
-  【TBD】标注），先出 Markdown（图统一用 PlantUML 源码），最终把图渲染成 PNG 并克隆模板 docx 输出；并强制做
+  【TBD】标注），先出 Markdown（图统一用 PlantUML 源码），最终把图渲染成 PNG 并按内置版式（与 032 一致，不需要模板）输出 docx；并强制做
   **双向追溯核验**（需求→架构、组件→需求，可按 044 模板出追溯矩阵 xlsx）与**分层自洽核验**（分层图/组件表/组件章节三处依赖交叉比对）。
   三类必含图：软件分层架构图、软件状态机图、各功能动态时序图（标注真实通信信号）。
   有 AUTOSAR 需求（需求/平台规划要求，或代码已有 ARXML/RTE/BSW）时按 AUTOSAR 合并模型分层（RTE 以上产品/平台
@@ -41,7 +41,7 @@ CPU 负载、内存映射、NVM 设计、中断/任务划分、看门狗、组�
   通信矩阵（CAN/LIN，供时序图标注真实信号）+ **已有代码根（若项目已有代码，见第 3.5 步架构对账）**
   + 同项目其它文档（本 skill 自动发现）。
 - 中间产物：**中文 Markdown 版 SAD**，所有图以 **PlantUML 源码**内嵌（```plantuml``` 代码块）。
-- 最终产物（按需）：把 PlantUML 图渲染成 PNG、克隆模板 docx 填充后的 `.docx`。
+- 最终产物（按需）：把 PlantUML 图渲染成 PNG、按内置版式生成的 `.docx`。
 - 语言：**统一中文**。模板原文是中英双语，只借它的结构，不照抄英文。
 
 ## 四条硬性要求（务必满足）
@@ -190,16 +190,14 @@ python3 scripts/trace_check.py --srs <srs.md> --sad <sad.md> --reverse \
 # 渲染图：rendered-md 要和 --outdir 在同一目录，否则图片相对路径对不上、贴不进 docx（踩过的坑）
 python3 scripts/render_diagrams.py <sad.md> --outdir 软件架构/sad_images \
     --rendered-md 软件架构/<同名>.rendered.md
-python3 scripts/build_sad_docx.py 软件架构/<同名>.rendered.md --template <032模板.doc/.docx> --out <输出.docx>
+python3 scripts/build_sad_docx.py 软件架构/<同名>.rendered.md --out <输出.docx> [--project <项目>] [--version V0.1]
 soffice --headless --convert-to pdf <输出.docx>                                    # "能否打开"烟雾测试
 python3 scripts/trace_check.py --srs <srs.md> --sad <sad.md> --reverse              # 必跑：双向追溯
 python3 scripts/layer_check.py --sad <sad.md>                                       # 必跑：分层自洽
 python3 scripts/layer_check.py --sad <sad.md> --emit-layers <layers.json>            # 交接给 code-generator
 ```
-`build_sad_docx.py` 以模板为基底克隆，填章节、克隆表格、插入 PNG；`.doc` 模板会自动先转 `.docx`。它已内置两个
-公司模板的坑修复：① 按**样式名**解析 Heading（python-docx 默认按 styleId 查会漏，导致标题退化成正文、丢目录层级）；
-② **抑制 Heading 样式自带的多级自动编号**（否则与正文手写的 `4.1` 叠加成"3.1 4.1"乱号）。要修一份已有的 docx 编号，
-单独跑 `python3 scripts/fix_heading_numbering.py <file.docx>`。
+`build_sad_docx.py` 不需要模板（2026-12-19 起）：按 `docx_builder.py` 里写定的 032 版式（A4、页边距、Arial / 宋体、各级标题字号和间距）从零生成——通用封面（不含公司名称和 logo）、文档修订历史、目录（Word 打开时按提示更新域）、页眉页脚和页码；正文照 Markdown 转换，标题编号沿用正文里手写的编号。`docx_builder.py` 与 srs-generator 的同名文件必须一致。
+要修一份以前按模板生成的 docx 的编号，单独跑 `python3 scripts/fix_heading_numbering.py <file.docx>`。
 **两个门禁都必须跑通**（需求 ID 前缀随 SRS，脚本默认前缀无关，自动识别常见写法）：
 - `trace_check.py --reverse`：未覆盖需求为 0，且无"来历不明"的组件（实现需求列留空的）。
   标了 TBD 或写了服务对象的使能型组件不算失败，但 TBD 会以 warn 列出，是真实的需求缺口，要回写 SRS。
@@ -314,5 +312,5 @@ cross_cutting / architecture_edges）。有了它，代码生成阶段不必再�
 - `layer_check.py` — 分层自洽门禁：解析 7.2.1／7.2.3／第 8 章三处依赖并交叉校验；`--emit-layers` 导出层模型。
 - `trace_check.py` — 追溯门禁：正向（需求→架构）、`--reverse`（组件→需求）、`--code-root`（文档↔代码漂移）。
 - `build_trace_matrix.py` — 按 AU-QR-R&D-044 模板输出追溯矩阵 xlsx（软件需求 ↔ 架构组件，正向 + 反向 + 覆盖率）。
-- `render_diagrams.py` / `build_sad_docx.py` / `fix_heading_numbering.py` — 渲图、克隆模板出 docx、修编号。
+- `render_diagrams.py` / `build_sad_docx.py` / `fix_heading_numbering.py` — 渲图、按内置版式出 docx、修编号。
 - `draw_autosar_arch.py` — AUTOSAR 分层版面图（JSON 配置驱动；`--example` 导出示例配置）。

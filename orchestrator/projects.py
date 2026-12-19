@@ -480,7 +480,8 @@ def local_branches(repo: str | Path) -> list[str]:
 SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "unit_test.root", "worktree_root")
 DEFAULT_SWDD_DIR = "docs/swdd"
 SWDD_LABEL, SWUV_LABEL = "SWDD 软件详设", "SWUV 软件单元验证"      # names on the page and in messages
-DEFAULT_UNIT_TEST = {"root": "unit_test", "deliverables": False}
+# shared with the 验证板块 (user decision 2026-12-19: unit tests live in <工程>/aspice/swe.4/<模块>/ for both)
+DEFAULT_UNIT_TEST = {"root": "aspice/swe.4", "deliverables": False}
 
 
 def _norm_path(p: Any) -> str:

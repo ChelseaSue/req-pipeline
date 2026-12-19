@@ -15,6 +15,7 @@ description: >
   `code-generator` 产工程源码；`swdd-generator` 产软件详细设计（SWDD，**本 skill 的主输入**）；
   本 skill 产的是 V 模型右侧与 SWE.3 对位的**软件单元验证（SWE.4）**工作产品。
   另有非交互模式：调用方指定模块时不提问、不改被测源码，按需跳过 Excel 交付物，结果以 static.json / coverage.json 为准。
+  另有工作台调用模式：软件研发工作台的单元测试任务按任务文件逐模块执行，工作区在 aspice/swe.4/<模块>/。
 ---
 
 # 软件单元验证（SWE.4：SWDD + 源码 → 用例 / 报告 / 追溯矩阵）
@@ -360,6 +361,29 @@ python scripts/self_check.py --cases cases.json --model swdd_model.json \
 
 **完成后**：按模块给出结论：用例数、通过数、失败数；语句和分支覆盖率；静态检查结果；覆盖缺口说明；
 失败时的缺陷报告（哪个用例、期望与实际、怀疑的代码位置）。
+
+## 工作台调用模式（验证任务）
+
+**适用**：软件研发工作台「验证 → 软件单元测试」的任务（UT-xxx）按模块调用本 skill，每个模块跑一次。
+调用方给出任务文件（路径写在提示里），字段：
+- `module`：`name` 模块名，`source` 源码目录；`swdd`：该模块的 SWDD（必有，工作台不允许没有 SWDD 的模块提交）；
+- `workspace`：模块的工作区（默认 `<工程>/aspice/swe.4/<模块>/`）；`output_dir`：写进 `ut_spec.json` 的 `output_dir`（相对工程根目录）；
+- `existing_spec`：工作区里已有 `ut_spec.json` 时为 true；
+- `asil`、`coverage_targets`（0～1）：新建 `ut_spec.json` 时使用；`strategy`：《软件单元验证策略》（231），给了就从中读取 ASIL 和覆盖目标；
+- `build_command`：工程编译命令（取 `include_dirs` / `defines` 用，为空时从工程文件推断）；
+- `judge`：固定为 `whole_module`，覆盖率、MISRA、圈复杂度按整个模块判定；
+- `deliverables`：是否执行第 7 步；`templates`：046 / 048 / 038 模板的路径。
+
+与「非交互模式」的区别：
+- **工作区就是任务文件里的 `workspace`**，不是 `<单元测试根>/<模块>/`；`ut_spec.json`、测试代码、cases.json / case_text.json、
+  static.json、coverage.json、report/ 和交付物都在这里。已有测试时增量更新，规则同非交互模式。
+- `ut_spec.json` 已有就沿用其中的 ASIL 和覆盖目标，只按源码变化更新 `include_dirs` / `defines`；没有就按任务文件新建，
+  `templates` 填任务文件给的路径（`deliverables` 为 false 时删掉）。
+- `static.json`、`coverage.json` 必须用 `run_static.py`、`collect_coverage.py` 生成：工作台读这两个文件判定，不采信摘要。
+- 不提问，不修改被测源码和 SWDD；测试失败如实记录并写缺陷。工作区以外的文件都不要改。
+
+**完成后**按调用方给的 JSON 返回：`summary`、`cases`（用例条数）、`defects`（失败用例：`case` / `expected` / `actual` / `location`）、
+`coverage_gaps`（未覆盖的语句或分支逐条说明原因）、`notes`。
 
 ## 输出
 
