@@ -46,6 +46,10 @@ class Home:
     @property
     def ui_state(self) -> Path: return self.root / "ui_state.json"              # web page conveniences (last folder)
     @property
+    def designs(self) -> Path: return self.root / "designs"                     # 设计板块: DS-xxx.json
+    @property
+    def design_decisions(self) -> Path: return self.root / "design_decisions.json"   # remembered scope decisions
+    @property
     def projects_dir(self) -> Path: return self.root / "projects"       # one <name>.yaml per project registered from the web page
 
 

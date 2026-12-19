@@ -4,7 +4,7 @@ kick()          start `run --once` in the background (one loop at a time, see ru
 ensure_server() start the web page server in the background unless it already answers; restart one that runs other
                 code than the files on disk (version.py), but only after checking that the new code loads
 open_app()      open the page in an Edge app-mode window (no address bar), falling back to the browser
-create_shortcut() desktop shortcut "软件开发工作台" -> pythonw -m orchestrator open
+create_shortcut() desktop shortcut "软件研发工作台" -> pythonw -m orchestrator open
 """
 from __future__ import annotations
 
@@ -198,22 +198,22 @@ def ensure_server(h: Home, port: int = DEFAULT_PORT, wait_s: float = 40.0) -> st
     checked first; when it does not load, the old server keeps running and the message says why."""
     info = served(port)
     if info and info["version"] == version.fingerprint():
-        return f"软件开发工作台已在运行：{url(port)}"
+        return f"软件研发工作台已在运行：{url(port)}"
     updated = ""
     if info:
         problem = check_code()
         if problem:
-            return f"软件开发工作台已在运行（旧版本）：磁盘上的新代码加载失败，没有重启。\n{problem}"
+            return f"软件研发工作台已在运行（旧版本）：磁盘上的新代码加载失败，没有重启。\n{problem}"
         if not stop_server(h, port, info):
-            return f"软件开发工作台已在运行（旧版本）：没能停止旧服务，请稍后再试。{url(port)}"
+            return f"软件研发工作台已在运行（旧版本）：没能停止旧服务，请稍后再试。{url(port)}"
         updated = "（已更新为新版本）"
     spawn_detached([console_python(), "-m", "orchestrator", "serve", "--port", str(port)], h.runs / "serve.log", _env(h))
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if serving(port):
-            return f"已启动软件开发工作台{updated}：{url(port)}"
+            return f"已启动软件研发工作台{updated}：{url(port)}"
         time.sleep(0.5)
-    raise RuntimeError(f"软件开发工作台 {wait_s:.0f} 秒内没有启动，请看日志 {h.runs / 'serve.log'}")
+    raise RuntimeError(f"软件研发工作台 {wait_s:.0f} 秒内没有启动，请看日志 {h.runs / 'serve.log'}")
 
 
 def restart_in_background(h: Home, port: int) -> str:
@@ -292,7 +292,7 @@ def _app_windows() -> dict[int, tuple[bool, str]]:
 
 def _is_workbench(title: str) -> bool:
     """The new app window: no title yet, Edge's app name for the address (127.0.0.1_/), or the page title."""
-    return not title or "127.0.0.1" in title or "软件开发工作台" in title
+    return not title or "127.0.0.1" in title or any(n in title for n in ("软件研发工作台",) + LEGACY_SHORTCUTS)
 
 
 def _target(size_px: tuple[int, int], screen_px: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -366,10 +366,10 @@ def open_app(port: int = DEFAULT_PORT, wait_s: float = 20, settle_s: float = 1.0
         time.sleep(0.01)
 
 
-LEGACY_SHORTCUTS = ("需求工作台", "研发工作台")                # earlier names of the same shortcut
+LEGACY_SHORTCUTS = ("需求工作台", "研发工作台", "软件开发工作台")   # earlier names of the same shortcut
 
 
-def create_shortcut(h: Home, name: str = "软件开发工作台") -> Path:
+def create_shortcut(h: Home, name: str = "软件研发工作台") -> Path:
     """Desktop shortcut running `pythonw -m orchestrator open` (no console window). A shortcut under an earlier
     name is removed, but only if it is ours (its description starts with req-pipeline)."""
     py = Path(sys.executable)
@@ -379,7 +379,7 @@ def create_shortcut(h: Home, name: str = "软件开发工作台") -> Path:
     args = f'-m orchestrator --home "{h.root}" open'
     ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); "
           "$s.TargetPath = $env:TGT; $s.Arguments = $env:ARGS; $s.WorkingDirectory = $env:WD; "
-          "$s.Description = 'req-pipeline 软件开发工作台'; $s.Save(); "
+          "$s.Description = 'req-pipeline 软件研发工作台'; $s.Save(); "
           "foreach ($old in ($env:OLD).Split('|')) { if ($old -and (Test-Path -LiteralPath $old)) { "
           "$o = (New-Object -ComObject WScript.Shell).CreateShortcut($old); "
           "if ($o.Description -like 'req-pipeline*') { Remove-Item -LiteralPath $old } } }")

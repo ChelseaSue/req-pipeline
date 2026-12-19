@@ -200,24 +200,13 @@ def check_tools() -> int:
 
 
 def module_name_from_md(md_path: Path) -> str:
-    """Extract module name from SWDD markdown filename.
+    """The module name: the name of the module directory holding the SWDD
+    (<swdd root>/<module>/<prefix>_<module>_Software_Detailed_Design_Document_EN.md).
 
-    Works with any project prefix:
-      BBS_K311_APP_ABBSM_Software_... -> ABBSM
-      XXX_YYY_DMCU_Software_...       -> DMCU
+    Never taken from the file name: guessing it from the name picked the last
+    all-uppercase segment, so a module directory "Diag" with the prefix
+    "BBS_K311_APP" came out as "APP" and its diagrams were misnamed.
     """
-    name = md_path.stem
-    # Remove _Software_Detailed_Design_Document_EN suffix
-    name = re.sub(r"_Software_Detailed_Design_Document_EN$", "", name)
-    # Take the last segment before _Software (which is the module name)
-    # Module names are typically all-uppercase: ABBSM, DMCU, HADC, MC363X
-    parts = name.split("_")
-    # Walk backwards to find the module name (uppercase segment)
-    for i in range(len(parts) - 1, -1, -1):
-        if re.match(r'^[A-Z][A-Z0-9]+$', parts[i]):
-            # Check if next part (if exists) is also uppercase - could be multi-part like MC363X
-            return parts[i]
-    # Fallback: use parent directory name
     return md_path.parent.name
 
 

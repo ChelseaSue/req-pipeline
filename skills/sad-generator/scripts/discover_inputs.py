@@ -55,6 +55,7 @@ EXPECTED = {
                      "找到即说明这是棕地项目：第 4.5 步架构对账必做，否则文档从第一版起就与代码漂移；"
                      "找不到则按绿地项目从 SRS 正向推导"),
     "sad_template": ("软件架构模板 AU-QR-R&D-032", "必需：最终 docx 的格式基底（.doc 会自动转 .docx）"),
+    "sad_trace_template": ("044 软件架构设计追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
     "comm_matrix":  ("通信矩阵 (CAN/LIN)", "强烈建议：时序图标注真实信号名/报文ID/收发方向（第 9 章）"),
     "system_req":   ("系统需求文档", "可选：追溯链上游参考、术语/参考文献核对"),
     "product_req":  ("产品需求文档", "可选：系统简介、软件特性核对"),
@@ -64,9 +65,29 @@ EXPECTED = {
 }
 
 
+# Traceability-matrix templates (AU-QR-R&D-056 requirements / 044 architecture / 042 detailed design). Their names
+# hold 软件需求 / 软件架构 too, so the keyword categories would file them as the SRS or the SAD template; they are
+# picked out first. The one this skill fills becomes sad_trace_template; the other two are ignored.
+TRACE_KINDS = (("056", ("软件需求", "software requirement")), ("044", ("软件架构", "software architecture")),
+               ("042", ("详细设计", "detailed design")))
+
+
+def trace_template(name):
+    """'056' / '044' / '042' when the file name is a traceability-matrix template, else None."""
+    if not ("追溯" in name or "traceability" in name):
+        return None
+    for code, words in TRACE_KINDS:
+        if code in name or any(w in name for w in words):
+            return code
+    return None
+
+
 def classify(path):
     d = os.path.dirname(path).lower()
     name = os.path.basename(path).lower()
+    trace = trace_template(name)
+    if trace:
+        return "sad_trace_template" if trace == "044" else None
     for cat, (dir_kw, name_kw) in CATEGORIES:
         if any(k.lower() in name for k in name_kw) or any(k.lower() in d for k in dir_kw):
             return cat
@@ -129,6 +150,7 @@ def main():
         sys.exit(1)
 
     found = {cat: [] for cat, _ in CATEGORIES}
+    found["sad_trace_template"] = []
     for dirpath, _, files in os.walk(root):
         if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
             continue

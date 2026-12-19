@@ -16,7 +16,7 @@
         <mxCell id="ver" value="&lt;b style=&quot;font-size:16px&quot;&gt;V1.0（串行设计）&lt;/b&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=12;" vertex="1" parent="1">
           <mxGeometry x="1280" y="10" width="300" height="30" as="geometry" />
         </mxCell>
-        <mxCell id="fe" value="软件开发工作台（网页）/ Claude Code（req skill、命令行）&lt;br&gt;新建任务 · 审核 · 验收 · 暂停 / 继续 / 取消 · 进度 · 统计" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
+        <mxCell id="fe" value="软件研发工作台（网页）/ Claude Code（req skill、命令行）&lt;br&gt;新建任务 · 审核 · 验收 · 暂停 / 继续 / 取消 · 进度 · 统计" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
           <mxGeometry x="455.0" y="52.0" width="330" height="56" as="geometry" />
         </mxCell>
         <mxCell id="orch" value="&lt;b&gt;编排程序 orchestrator&lt;/b&gt;&lt;br&gt;不常驻：有事件时在后台跑一次&lt;br&gt;按状态调用 agent · 校验结果 · 写状态&lt;br&gt;&lt;span style=&quot;font-weight:normal;font-size:11px&quot;&gt;待审核 / 阻塞 / 待验收 / 完成时发通知（可选）；代码更新后在两步之间换用新代码&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#9673a6;strokeWidth=2;fontSize=12;" vertex="1" parent="1">

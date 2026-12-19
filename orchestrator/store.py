@@ -90,7 +90,7 @@ RETRY_S, RETRY_STEP_S = 5.0, 0.05
 def _retry(fn: Callable[[], Any]) -> Any:
     """Run a file operation, retrying briefly on PermissionError.
 
-    On Windows, replacing or opening a file fails with "access denied" while another process (the 软件开发工作台 page
+    On Windows, replacing or opening a file fails with "access denied" while another process (the 软件研发工作台 page
     refreshes every 5 s, an editor, the virus scanner) has it open at that moment. Once this killed the background
     loop when it moved BUG-001 out of the queue (lesson 29); such a clash lasts milliseconds.
     """

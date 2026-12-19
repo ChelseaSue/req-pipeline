@@ -110,7 +110,7 @@ def test_ensure_server_when_the_old_server_does_not_stop(tmp_path, monkeypatch):
 
 def test_ensure_server_starts_one_when_none_runs(tmp_path, monkeypatch):
     f = Fake(monkeypatch, None)
-    assert launcher.ensure_server(Home(tmp_path), 8799).startswith("已启动软件开发工作台：") and f.calls == ["spawn"]
+    assert launcher.ensure_server(Home(tmp_path), 8799).startswith("已启动软件研发工作台：") and f.calls == ["spawn"]
 
 
 # ------------------------------------------------------------------ the running server

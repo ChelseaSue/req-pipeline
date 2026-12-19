@@ -66,6 +66,16 @@ def make_workflow(fake: bool, fake_agents: bool = False) -> Workflow:
                     project_fp=project_fp_reader(home().config), auto_approve_minutes=auto_approve_minutes(cfg))
 
 
+def make_design_flow(fake_agents: bool = False):
+    """The design board (DS-xxx tasks); shares the processing slot with the workflow (scheduler.Scheduler)."""
+    from orchestrator.design import DesignFlow, DesignStore
+    runner = None
+    if fake_agents:
+        from orchestrator.fake import fake_design_runner
+        runner = fake_design_runner
+    return DesignFlow(DesignStore(home()), load_config(), runner=runner, on_event=print_progress)
+
+
 def cmd_init(a) -> None:
     h = home()
     created = init_home(h)
@@ -85,12 +95,22 @@ def cmd_skills(a) -> None:
 
 def cmd_setup(a) -> None:
     from orchestrator import doctor, setup
-    for line in setup.run(home(), skills=not a.no_skills, shortcut=not a.no_shortcut):
+    for line in setup.run(home(), skills=not a.no_skills, shortcut=not a.no_shortcut, cscope=not a.no_cscope):
         print(line)
     print("\n—— 环境自检 ——")
     text, code = doctor.report(doctor.check(home()))
     print(text)
     sys.exit(code)
+
+
+def cmd_cscope(a) -> None:
+    from orchestrator import cscope_tool
+    try:
+        for line in cscope_tool.install(Path(a.dir) if a.dir else None, a.source):
+            print(line)
+    except cscope_tool.CscopeError as e:
+        print(f"✖ {e}")
+        sys.exit(1)
 
 
 def cmd_doctor(a) -> None:
@@ -121,7 +141,7 @@ def cmd_package(a) -> None:
 
 
 def cmd_control(a) -> None:
-    """pause / continue / cancel: the same rules as the buttons of the 软件开发工作台 detail page."""
+    """pause / continue / cancel: the same rules as the buttons of the 软件研发工作台 detail page."""
     from orchestrator.web import Backend
     try:
         print(Backend(home()).control(a.id, a.cmd, a.note))
@@ -253,7 +273,7 @@ def _show_error(text: str) -> None:
     """Make a failure visible when there is no console to print to (lesson: the shortcut used to fail silently)."""
     if os.name == "nt":
         import ctypes
-        ctypes.windll.user32.MessageBoxW(0, text, "软件开发工作台", 0x10)
+        ctypes.windll.user32.MessageBoxW(0, text, "软件研发工作台", 0x10)
 
 
 def main() -> None:
@@ -276,6 +296,8 @@ def main() -> None:
 
 
 def _main() -> None:
+    from orchestrator.winenv import refresh_path
+    refresh_path()          # tools added to PATH after the parent started (the server restarts itself) are found too
     p = argparse.ArgumentParser(prog="python -m orchestrator")
     p.add_argument("--home", help="工作目录（配置、需求文档、日志）；默认 $REQ_PIPELINE_HOME 或 ~/.req-pipeline")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -283,7 +305,12 @@ def _main() -> None:
     sub.add_parser("init", help="创建工作目录并生成配置模板").set_defaults(fn=cmd_init)
     s = sub.add_parser("setup", help="安装后配置：工作目录、skills、skill 入口、桌面快捷方式，最后自检（可重复执行）")
     s.add_argument("--no-skills", action="store_true"); s.add_argument("--no-shortcut", action="store_true")
+    s.add_argument("--no-cscope", action="store_true", help="Windows 上不自动安装 cscope")
     s.set_defaults(fn=cmd_setup)
+    s = sub.add_parser("cscope", help="Windows 上安装 cscope（软件详细设计用它找调用关系）：从 MSYS2 下载，运行库取自 Git for Windows")
+    s.add_argument("--from", dest="source", default=None, help="不下载，用这个文件：cscope-*.pkg.tar.zst 或 cscope.exe")
+    s.add_argument("--dir", default=None, help="安装目录，默认 %%LOCALAPPDATA%%\\Programs\\cscope")
+    s.set_defaults(fn=cmd_cscope)
     sub.add_parser("doctor", help="环境自检：Python 依赖、git、agent CLI、单元验证工具链、工作目录、skills").set_defaults(fn=cmd_doctor)
     s = sub.add_parser("package", help="打安装包（只含已提交的文件）")
     s.add_argument("--out", default=None, help="输出目录，默认程序目录旁的 release/")
@@ -324,14 +351,14 @@ def _main() -> None:
         s.add_argument("id"); s.add_argument("--note", default="")
         s.set_defaults(fn=cmd_control)
 
-    s = sub.add_parser("serve", help="启动软件开发工作台网页（录入需求和问题、上传需求表、研发列表、项目信息）")
+    s = sub.add_parser("serve", help="启动软件研发工作台网页（录入需求和问题、上传需求表、研发列表、项目信息）")
     s.add_argument("--port", type=int, default=8765); s.add_argument("--open", action="store_true", help="启动后用应用窗口打开")
     s.add_argument("--wait-free", type=float, default=0, help="先等端口空出来（秒）：重启服务时接替正在退出的旧服务")
     s.set_defaults(fn=cmd_serve)
-    s = sub.add_parser("open", help="打开软件开发工作台：服务没在运行就先在后台启动，再弹出应用窗口")
+    s = sub.add_parser("open", help="打开软件研发工作台：服务没在运行就先在后台启动，再弹出应用窗口")
     s.add_argument("--port", type=int, default=8765)
     s.set_defaults(fn=cmd_open)
-    sub.add_parser("shortcut", help="在桌面创建“软件开发工作台”快捷方式").set_defaults(fn=cmd_shortcut)
+    sub.add_parser("shortcut", help="在桌面创建“软件研发工作台”快捷方式").set_defaults(fn=cmd_shortcut)
 
     s = sub.add_parser("approve", help="审核通过并选定方案")
     s.add_argument("id"); s.add_argument("--select", required=True, choices=["A", "B"]); s.add_argument("--comment", default="")
@@ -470,8 +497,10 @@ def code_updated(check_code=None):
 
 
 def cmd_run(a) -> None:
+    from orchestrator.scheduler import Scheduler
     wf = make_workflow(a.fake, a.fake_agents)
-    why = run_loop(wf, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True),
+    sched = Scheduler(wf, make_design_flow(a.fake or a.fake_agents))
+    why = run_loop(sched, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True),
                    updated=code_updated())
     if why == "updated":
         if a.once:                              # the background loop (kick): its successor runs the new code

@@ -1,6 +1,6 @@
 # Template. `req setup` (or `req init`) copies it to <working directory>/projects.yaml; edit that copy, not this file.
 #
-# Projects: the easiest way is the 软件开发工作台 → 项目信息 page (choose a folder; repository, documents and build are
+# Projects: the easiest way is the 软件研发工作台 → 项目信息 page (choose a folder; repository, documents and build are
 # recognised and saved to <working directory>/projects/<name>.yaml). Entries written here by hand work the same way
 # and win over a page-registered project of the same name. An empty `projects: {}` is fine to start with.
 projects: {}
@@ -33,6 +33,13 @@ timeouts:
   develop: 2400
   build_setup: 2400       # 编译适配: the agent writes and test-runs the build script (only when needed)
   unit_verify: 3600
+  gen_srs: 3600           # 设计板块: generating an SRS from system requirements
+  gen_sad: 3600           # 设计板块: generating a SAD from an SRS
+  gen_swdd: 3600          # 设计板块: the SWDD of one module (软件详细设计 runs once per chosen module)
+
+# 设计板块 Word output: when there is no `plantuml` command, the PlantUML jar (run with java)
+# tools:
+#   plantuml_jar: D:/tools/plantuml/plantuml.jar
 
 # agent1 = Claude Code (design A, review B, documents, coding); agent2 = second opinion (design B, review A,
 # SWDD + unit verification). Without Codex, use Claude for both:  agent2: { cli: claude }

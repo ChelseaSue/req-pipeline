@@ -3,8 +3,9 @@
 1. working directory + projects.yaml (kept when it exists)
 2. the domain skills (srs / sad / swdd / swuv) into ~/.claude/skills (and ~/.codex/skills when Codex is used)
 3. the req-pipeline skill entry: ~/.claude/skills/req-pipeline -> this program folder (a junction, no admin rights)
-4. the desktop shortcut "软件开发工作台"
-5. doctor
+4. the desktop shortcut "软件研发工作台"
+5. cscope on Windows (swdd-generator; downloaded from MSYS2 when missing, see cscope_tool)
+6. doctor
 """
 from __future__ import annotations
 
@@ -41,7 +42,7 @@ def link_skill_entry(entry: Path, target: Path = CODE_ROOT) -> str:
     return f"已创建 skill 入口：{entry} → {target}{moved}"
 
 
-def run(h: Home, *, skills: bool = True, shortcut: bool = True) -> list[str]:
+def run(h: Home, *, skills: bool = True, shortcut: bool = True, cscope: bool = True) -> list[str]:
     from orchestrator import doctor, skills_sync
     out = []
     created = init_home(h)
@@ -62,4 +63,14 @@ def run(h: Home, *, skills: bool = True, shortcut: bool = True) -> list[str]:
     if shortcut and os.name == "nt":
         from orchestrator.launcher import create_shortcut
         out.append(f"桌面快捷方式：{create_shortcut(h)}")
+    if cscope and os.name == "nt":
+        from orchestrator import cscope_tool
+        ok, why = cscope_tool.check()
+        if ok:
+            out.append(f"cscope 已就绪：{why}")
+        else:
+            try:
+                out += ["cscope  " + x for x in cscope_tool.install()]
+            except cscope_tool.CscopeError as e:
+                out.append(f"cscope 未安装（只影响软件详细设计找调用关系）：{e}")
     return out

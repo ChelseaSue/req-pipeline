@@ -32,7 +32,7 @@ ON_OK = {
     "unit_verify": "merging", "merging": "pending_acceptance",
 }
 BUILD_SETUP_TRIES = 1          # automatic 编译适配 attempts per build-environment problem, then a person decides
-HOW_TO_FIX_BUILD = ("请人工确认编译方式：在软件开发工作台「项目信息 → 编译与模块」填写参考编译脚本 / 程序的路径和编译说明"
+HOW_TO_FIX_BUILD = ("请人工确认编译方式：在软件研发工作台「项目信息 → 编译与模块」填写参考编译脚本 / 程序的路径和编译说明"
                     "（也可以写在恢复的备注里），然后恢复到「编译适配」；已经有可用的编译命令时，直接填写编译命令后恢复到「编译门禁」")
 COUNTED = {"build_check": "build_fail", "unit_verify": "unit_verify_fail"}   # fail -> develop, counted
 COMMIT_AFTER = {"doc_update", "develop", "unit_verify"}                      # orchestrator commits their changes
@@ -205,6 +205,9 @@ class Workflow:
         self.auto_approve_minutes = int(auto_approve_minutes or 0)   # 0: a pending review waits for a person
         self.runs = Path(runs_dir) if runs_dir else store.events_path.parent     # control requests live here
         self.project_fp = project_fp or (lambda req: "")    # fingerprint of the item's project settings
+        # another board's item holding the processing slot (design tasks share it, user rule 2026-12-18);
+        # set by scheduler.Scheduler / the web backend. None: only this workflow's items count.
+        self.others: Callable[[], dict[str, Any] | None] | None = None
 
     # ---------------------------------------------------------- queue / loop
     def active(self) -> dict[str, Any] | None:
@@ -224,29 +227,49 @@ class Workflow:
         started = req.get("resume_to") or any(h.get("to") in AUTO_STEPS for h in req.get("history") or [])
         return 0 if started else 1
 
-    def tick(self) -> str | None:
-        """Advance the pipeline by at most one step. Returns what happened, or None if idle."""
-        for r in self.store.all():           # reviews not decided in time: any of them, they hold nothing
+    def queue_key(self, req: dict[str, Any]) -> tuple:
+        """Position in the queue, comparable with design tasks' (scheduler.Scheduler): returning items first, then
+        by creation time."""
+        return self._queue_rank(req), req.get("created_at", ""), req.get("seq", 0)
+
+    def tick_reviews(self) -> str | None:
+        """Reviews not decided in time are approved automatically: any of them, they hold nothing."""
+        for r in self.store.all():
             if r["status"] == "pending_approval":
                 info = self.auto_approve_plan(r)
                 if info and info["due"] and _now() >= info["due"]:
                     self.auto_approve(r["id"])
                     return f"{r['id']}: pending_approval -> {self.store.load(r['id'])['status']}（超时自动通过）"
+        return None
+
+    def next_queued(self) -> dict[str, Any] | None:
+        queued = sorted((r for r in self.store.all() if r["status"] == QUEUED), key=self.queue_key)
+        return queued[0] if queued else None
+
+    def start(self, req: dict[str, Any]) -> str:
+        """Take a queued item out of the queue into its first (or resumed) step."""
+        to = req.pop("resume_to", None) or "design_a"           # set by continue_ / _go (where it goes on from)
+        if to == "design_a" and not req.get("previous_rounds"):
+            label = "问题，开始根因分析和设计" if req.get("kind") == "bug" else "需求，开始设计"
+            note = f"轮到该{label}"
+        else:
+            note = f"轮到该{'问题' if req.get('kind') == 'bug' else '需求'}，从 {to} 继续"
+        req["project_fp"] = self.project_fp(req)       # the settings this run works with (see step)
+        self.store.transition(req, to, "orchestrator", note)
+        return f"{req['id']}: new -> {to}"
+
+    def tick(self) -> str | None:
+        """Advance the pipeline by at most one step. Returns what happened, or None if idle (or another board's
+        item holds the processing slot: then nothing new starts here)."""
+        what = self.tick_reviews()
+        if what:
+            return what
         req = self.active()
         if req is None:
-            queued = sorted((r for r in self.store.all() if r["status"] == QUEUED), key=self._queue_rank)
-            if not queued:
+            if self.others and self.others():
                 return None
-            req = queued[0]
-            to = req.pop("resume_to", None) or "design_a"           # set by continue_ / _go (where it goes on from)
-            if to == "design_a" and not req.get("previous_rounds"):
-                label = "问题，开始根因分析和设计" if req.get("kind") == "bug" else "需求，开始设计"
-                note = f"轮到该{label}"
-            else:
-                note = f"轮到该{'问题' if req.get('kind') == 'bug' else '需求'}，从 {to} 继续"
-            req["project_fp"] = self.project_fp(req)       # the settings this run works with (see step)
-            self.store.transition(req, to, "orchestrator", note)
-            return f"{req['id']}: new -> {to}"
+            nxt = self.next_queued()
+            return self.start(nxt) if nxt else None
         before = req["status"]
         self.step(req["id"])
         return f"{req['id']}: {before} -> {self.store.load(req['id'])['status']}"
@@ -255,7 +278,7 @@ class Workflow:
         """Back from waiting for a person into `to`. Into an automatic step while another item holds the pipeline:
         back in the queue instead (resume_to; ahead of never-started items, see _queue_rank), it goes on once that item reaches a waiting point (user rule
         2026-12-07: the running item is not interrupted)."""
-        busy = self.active() if to in AUTO_STEPS else None
+        busy = (self.active() or (self.others() if self.others else None)) if to in AUTO_STEPS else None
         if busy and busy["id"] != req["id"]:
             req["resume_to"] = to
             self.store.transition(req, QUEUED, actor,

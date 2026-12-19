@@ -1,4 +1,4 @@
-"""软件开发工作台 look (UI v4 样式规范): colours, type, spacing and the few custom components (status chips, stage bar,
+"""软件研发工作台 look (UI v4 样式规范, v5 frame: side bar with the four blocks + top bar): colours, type, spacing and the few custom components (status chips, stage bar,
 bar charts), as one stylesheet added to every page. Quasar widgets are restyled here rather than one by one."""
 
 PRIMARY = "#2457D6"
@@ -15,18 +15,37 @@ body,.q-page,.nicegui-content{background:var(--bg)!important;color:var(--text);
 .nicegui-content{padding:0!important}
 a{color:var(--primary)}
 
-/* header */
-.wb-header{background:#fff!important;color:var(--text)!important;height:72px;border-bottom:1px solid var(--line);
-  box-shadow:none!important}
-.wb-header .wb-brand{font-size:22px;font-weight:700;color:var(--text);gap:12px;margin-right:40px}
-.wb-logo{width:36px;height:36px;border-radius:8px;background:var(--primary);color:#fff;display:flex;
-  align-items:center;justify-content:center}
-.wb-nav a{color:var(--muted);text-decoration:none;font-size:17px;padding:10px 22px;border-radius:10px}
-.wb-nav a.active{background:var(--primary-soft);color:var(--primary);font-weight:700}
-.wb-menu-btn{display:none!important}
+/* side bar: brand, the four blocks, 项目信息 at the bottom */
+.wb-side{background:#fff!important;padding:0!important}
+.wb-side .q-drawer__content{overflow-x:hidden;padding:0!important}
+.wb-brand{font-size:18px;font-weight:700;color:var(--text);gap:10px;height:68px;padding:0 16px;
+  border-bottom:1px solid var(--line);width:100%;white-space:nowrap}
+.wb-logo{width:32px;height:32px;border-radius:8px;background:var(--primary);color:#fff;display:flex;
+  align-items:center;justify-content:center;flex:none}
+.wb-blocks{padding:16px 12px}
+.wb-side-foot{border-top:1px solid var(--line)}
+.wb-side-sep{border-top:1px solid var(--line);margin:8px 4px}
+.wb-block{display:flex;gap:14px;width:100%;padding:12px 16px;border-radius:10px;color:var(--muted);font-size:17px;
+  text-decoration:none;position:relative}
+.wb-block:hover{background:#F3F6FC}
+.wb-block.on{background:var(--primary-soft);color:var(--primary);font-weight:700}
+.wb-block.on:before{content:"";position:absolute;left:-12px;top:10px;bottom:10px;width:4px;border-radius:2px;
+  background:var(--primary)}
+.wb-block.off{color:#A3AFC2;cursor:not-allowed}
+.wb-block.off:hover{background:transparent}
+
+/* top bar: the block's pages as tabs, the update notice, 当前工程 */
+.wb-header{background:#fff!important;color:var(--text)!important;height:68px;border-bottom:1px solid var(--line);
+  box-shadow:none!important;padding:0 32px}
+.wb-nav{height:68px;min-width:0;flex-shrink:1;overflow-x:auto;scrollbar-width:none}
+.wb-nav a{color:var(--muted);text-decoration:none;font-size:17px;padding:0 24px;height:68px;display:flex;white-space:nowrap;
+  align-items:center;border-bottom:3px solid transparent}
+.wb-nav a.active{color:var(--primary);font-weight:700;border-bottom-color:var(--primary)}
+.wb-menu-btn{display:none!important;color:var(--text)!important;min-height:40px!important;padding:0 8px!important}
+.wb-current-select{width:220px}
 
 /* page */
-.wb-page{width:100%;max-width:1440px;margin:0 auto;padding:28px 64px 48px;gap:20px}
+.wb-page{width:100%;max-width:1480px;margin:0 auto;padding:28px 32px 48px;gap:20px}
 .wb-title{font-size:32px;font-weight:700;line-height:1.2;color:var(--text)}
 .wb-h2{font-size:19px;font-weight:700;color:var(--text)}
 .wb-muted{color:var(--muted)}
@@ -58,7 +77,7 @@ a{color:var(--primary)}
 
 /* task page: 返回 and the task's buttons stay under the page header while the page scrolls; a long dialog keeps its
    title and 关闭 */
-.wb-taskbar{position:sticky;top:72px;z-index:50;background:var(--bg);padding:12px 0;border-bottom:1px solid var(--line)}
+.wb-taskbar{position:sticky;top:68px;z-index:50;background:var(--bg);padding:12px 0;border-bottom:1px solid var(--line)}
 .wb-dlg-head{position:sticky;top:0;z-index:50;background:#fff;box-shadow:0 -24px 0 #fff;   /* covers the card padding above */
   padding:12px 0;border-bottom:1px solid var(--line)}
 .wb-branches{display:grid;grid-template-columns:max-content 1fr;gap:8px 20px;align-items:center;font-size:15px;
@@ -111,13 +130,18 @@ a{color:var(--primary)}
 .wb-banner-amber{background:#FFF0D4;color:var(--amber)} .wb-banner-red{background:var(--red-bg);color:var(--red)}
 .wb-banner-purple{background:var(--purple-bg);color:var(--purple)} .wb-banner-blue{background:var(--blue-bg);color:var(--blue)}
 .wb-banner .wb-banner-title{font-weight:700;font-size:16px}
+.wb-banner .q-btn{flex:none}
+.wb-banner .q-btn .q-btn__content,.wb-actions .q-btn .q-btn__content{white-space:nowrap!important}
+.wb-actions .q-btn{flex:none}
+.q-btn.wb-remove{min-height:20px!important;padding:0!important;color:var(--muted);flex:none}
+.q-btn.wb-remove:hover{color:var(--red)}                                         /* short actions next to a long path */
 
 /* tables */
 .wb-table{width:100%;border-collapse:collapse;font-size:15px}
 .wb-table th{background:var(--head);color:var(--muted);font-weight:700;text-align:left;padding:14px 16px;font-size:15px}
 .wb-table td{padding:16px;border-bottom:1px solid var(--line);vertical-align:middle}
 .wb-table tr.clickable{cursor:pointer} .wb-table tr.clickable:hover td{background:#F8FAFE}
-.wb-table .id{color:var(--primary);font-weight:700}
+.wb-table .id{color:var(--primary);font-weight:700;white-space:nowrap}
 .q-table th{background:var(--head);color:var(--muted);font-weight:700;font-size:15px}
 .q-table td{font-size:15px}
 .q-table__card{box-shadow:none;border-radius:0}
@@ -167,7 +191,8 @@ a{color:var(--primary)}
 /* narrow screens: one column, menu instead of the nav */
 @media (max-width: 900px){
   .wb-page{padding:16px 16px 32px}
-  .wb-nav{display:none!important} .wb-menu-btn{display:inline-flex!important}
+  .wb-header{padding:0 8px} .wb-nav a{padding:0 8px;font-size:14px}
+  .wb-menu-btn{display:inline-flex!important} .wb-current-select{width:112px}
   .wb-cols{flex-direction:column!important} .wb-cols > *{width:100%!important;max-width:100%!important}
   .wb-grid-2,.wb-grid-4{grid-template-columns:1fr!important}
   .wb-title{font-size:24px}

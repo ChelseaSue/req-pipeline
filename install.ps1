@@ -3,12 +3,14 @@
 #   install.cmd -IndexUrl https://mirror/simple  用公司 / 国内 pip 镜像
 #   install.cmd -HomeDir D:\req-home             工作目录不放在默认的 %USERPROFILE%\.req-pipeline
 #   install.cmd -NoShortcut -NoSkills            不建桌面图标 / 不安装 skills
+#   install.cmd -NoCscope                        不自动安装 cscope（软件详细设计用，Windows 上从 MSYS2 下载）
 # 可以重复运行：已有的虚拟环境、配置和工作目录都会保留。
 param(
     [string]$IndexUrl = "",
     [string]$HomeDir = "",
     [switch]$NoShortcut,
-    [switch]$NoSkills
+    [switch]$NoSkills,
+    [switch]$NoCscope
 )
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -70,6 +72,7 @@ if ($HomeDir) { $setupArgs += @("--home", $HomeDir) }
 $setupArgs += "setup"
 if ($NoShortcut) { $setupArgs += "--no-shortcut" }
 if ($NoSkills) { $setupArgs += "--no-skills" }
+if ($NoCscope) { $setupArgs += "--no-cscope" }
 & $venvPy @setupArgs
 $code = $LASTEXITCODE
 
@@ -80,6 +83,6 @@ if ($code -eq 0) {
     Write-Host "安装已完成，但自检有必需条件不满足（见上方 ✖ 项），处理后可运行：python req.py doctor" -ForegroundColor Yellow
 }
 Write-Host "  1. 按 docs\安装与使用说明.md 第 4 节检查工作目录里的 projects.yaml（agent 配置、通知）"
-Write-Host "  2. 双击桌面上的「软件开发工作台」，在「项目信息」页登记工程"
-Write-Host "  3. 在 Claude Code 里说「提交需求 / 提交问题 …」或在软件开发工作台录入"
+Write-Host "  2. 双击桌面上的「软件研发工作台」，在「项目信息」页登记工程"
+Write-Host "  3. 在 Claude Code 里说「提交需求 / 提交问题 …」或在软件研发工作台录入"
 exit $code

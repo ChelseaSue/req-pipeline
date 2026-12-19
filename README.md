@@ -3,7 +3,7 @@
 需求 / 问题 → 双方案设计（问题为根因分析）与交叉评审 → 人工审核 → 按需更新 SRS/SAD → 编码 → 编译门禁
 → SWDD 与单元验证 → 按任务的选择合入当期开发分支，或保留在临时分支上（默认）。
 
-- **安装和使用**：见 [docs/安装与使用说明.md](docs/安装与使用说明.md)（双击 `install.cmd` 安装，桌面"软件开发工作台"使用）。
+- **安装和使用**：见 [docs/安装与使用说明.md](docs/安装与使用说明.md)（双击 `install.cmd` 安装，桌面"软件研发工作台"使用）。
 - **流程设计**：见 `docs/workflow/`：工作流说明、流程图（`.drawio`）、落地实施步骤（含经验与改进总表）。
 - **Claude Code skill 入口**：本目录的 `SKILL.md`（安装时挂到 `~/.claude/skills/req-pipeline`）。
 
@@ -11,7 +11,7 @@
 
 | 位置 | 内容 |
 |---|---|
-| `orchestrator/` | 编排程序：状态机（`machine`）、agent 调用（`agents`）、各步骤（`steps`）、git 与编译门禁（`gitops`、`executor`）、软件开发工作台网页（`web`）、项目识别（`projects`）、安装与打包（`setup`、`doctor`、`package`） |
+| `orchestrator/` | 编排程序：状态机（`machine`）、agent 调用（`agents`）、各步骤（`steps`）、git 与编译门禁（`gitops`、`executor`）、软件研发工作台网页（`web`）、项目识别（`projects`）、安装与打包（`setup`、`doctor`、`package`） |
 | `prompts/`、`schemas/` | 每个 agent 步骤的提示词模板和要求返回的 JSON Schema |
 | `config/` | 配置模板 `projects.example.yaml`；需求 / 问题字段 `req_fields.yaml`、`bug_fields.yaml` |
 | `skills/` | 领域 skill 的唯一来源（srs / sad / swdd / swuv），`req setup` / `req skills sync` 安装到 agent |

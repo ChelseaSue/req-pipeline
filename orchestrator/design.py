@@ -1,0 +1,1177 @@
+"""设计板块 (user request 2026-12-18): generate a software requirements specification (SRS) from system
+requirements, a software architecture design (SAD) from an SRS, or both in a row, as tasks DS-xxx; since 2026-12-19
+also the software detailed design (SWDD) of chosen modules from their source code (swdd-generator, one agent run per
+module, default output <当前工程目录>/aspice/swe.3/<模块>/).
+
+Rules the user set:
+- the inputs are found by the skills' own scripts (discover_inputs.py), or chosen by hand; the model never searches
+  for or swaps inputs. A person confirms the gaps (provided / TBD / not this time / a decision) before generating;
+- generation runs without questions; gaps found on the way are written as 【TBD】 and listed in the result;
+- the documents go straight into the chosen output folder, nothing is committed;
+- design tasks share the one processing slot with development tasks (scheduler.Scheduler);
+- Markdown always, Word on request (rendered with the skills' render_diagrams.py / build_*_docx.py).
+
+States: draft (待确认) -> queued -> gen_srs / gen_sad / gen_swdd (agent; gen_swdd once per module) -> export
+(scripts) -> done;
+failed (failed_step: a retry starts again there), cancelled.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+from orchestrator import control, projects
+from orchestrator.config import CODE_ROOT, Home
+from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
+
+SKILLS = CODE_ROOT / "skills"
+KINDS = {"srs": "软件需求", "sad": "软件架构", "joint": "联合设计", "swdd": "软件详细设计"}
+KIND_TITLE = {"srs": "软件需求设计", "sad": "软件架构设计", "joint": "需求与架构联合设计", "swdd": "软件详细设计"}
+KIND_FLOW = {"srs": "系统需求 → SRS", "sad": "SRS → SAD", "joint": "系统需求 → SRS → SAD", "swdd": "模块源码 → SWDD"}
+KIND_SWE = {"srs": "SWE.1", "sad": "SWE.2", "joint": "SWE.1 + SWE.2", "swdd": "SWE.3"}
+DOCS_OF = {"srs": ("srs",), "sad": ("sad",), "joint": ("srs", "sad"), "swdd": ("swdd",)}
+DOC_NAME = {"srs": "软件需求规范（SRS）", "sad": "软件架构设计（SAD）", "swdd": "软件详细设计（SWDD）"}
+DOC_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-generator"}
+GEN = {"srs": "gen_srs", "sad": "gen_sad", "swdd": "gen_swdd"}
+AUTO = ("gen_srs", "gen_sad", "gen_swdd", "export")
+TERMINAL = ("done", "cancelled")
+STATUS_LABEL = {"draft": "待确认", "queued": "排队中", "gen_srs": "生成需求", "gen_sad": "生成架构", "gen_swdd": "生成详设",
+                "export": "校验与输出", "done": "已完成", "failed": "生成失败", "cancelled": "已取消"}
+STATUS_TONE = {"draft": "amber", "queued": "grey", "gen_srs": "blue", "gen_sad": "blue", "gen_swdd": "blue", "export": "blue",
+               "done": "green", "failed": "red", "cancelled": "grey"}
+ID_RE = re.compile(r"^DS-(\d+)\.json$")
+DEFAULT_TIMEOUT_S = 3600
+
+# ------------------------------------------------------------------ inputs (files and folders)
+# key -> label, which documents use it, required for which documents, file kind, discover_inputs categories
+# (per skill), accepted extensions, several files allowed
+INPUTS: dict[str, dict[str, Any]] = {
+    "system_req": {"label": "系统需求", "docs": ("srs", "sad"), "required": ("srs",), "cats": {"srs": "system_req", "sad": "system_req"},
+                   "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx")},
+    "srs_template": {"label": "027 软件需求模板", "docs": ("srs",), "required": (), "word_required": ("srs",),
+                     "cats": {"srs": "srs_template"}, "exts": (".docx", ".doc"),
+                     "exclude": ("032", "架构", "architecture", "sad")},
+    "srs": {"label": "软件需求规范 SRS", "docs": ("sad",), "required": ("sad",), "cats": {"sad": "srs"},
+            "exts": (".md", ".docx"), "exclude": ("模板", "template")},
+    "sad_template": {"label": "032 软件架构模板", "docs": ("sad",), "required": (), "word_required": ("sad",),
+                     "cats": {"sad": "sad_template"}, "exts": (".docx", ".doc"),
+                     "exclude": ("027", "需求", "requirement", "srs")},
+    "code_root": {"label": "已有源码目录", "docs": ("sad",), "required": (), "cats": {"sad": "code_root"}, "dir": True},
+    "product_req": {"label": "产品需求", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "product_req", "sad": "product_req"},
+                    "multi": True},
+    "hsi": {"label": "软硬件接口 HSI", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "hsi", "sad": "hsi"}, "multi": True},
+    "comm_matrix": {"label": "通信矩阵", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "comm_matrix", "sad": "comm_matrix"},
+                    "multi": True, "hint": "支持 CAN、LIN 及 Excel 矩阵"},
+    "peripheral": {"label": "外设参数", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "peripheral", "sad": "peripheral"},
+                   "multi": True},
+    "hw_arch": {"label": "硬件架构框图", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "hw_arch", "sad": "hw_arch"},
+                "multi": True, "exts": (".vsdx", ".pdf", ".docx", ".doc", ".png", ".jpg", ".svg"),
+                # the scripts file anything named "…架构…" here, software architecture documents included
+                "exclude": ("软件架构", "software")},
+    # 软件详细设计: the modules found under the module roots; a person picks them (never all by default: each module is
+    # one agent run)
+    "modules": {"label": "模块（源码目录）", "docs": ("swdd",), "required": ("swdd",), "cats": {}, "dir": True,
+                "multi": True, "pick": True, "hint": "从识别出的模块里选择，可以选多个"},
+    "sad_doc": {"label": "软件架构设计 SAD", "docs": ("swdd",), "required": (), "cats": {}, "exts": (".md", ".docx"),
+                "missing_text": "不做设计偏差核对", "hint": "用于核对设计偏差，没有可以不选"},
+    "supplements": {"label": "补充资料", "docs": ("srs", "sad", "swdd"), "required": (), "cats": {}, "multi": True,
+                    "hint": "硬件架构、外设参数、安全资料、参考样例等，手动选择"},
+    "sys_arch": {"label": "系统架构", "docs": ("srs",), "required": (), "cats": {"srs": "sys_arch"},
+                 "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx"), "missing_text": "「覆盖系统架构」填 NA",
+                 "hint": "用于需求的「覆盖系统架构」和追溯矩阵的系统架构两页，没有可以不选"},
+    # 追溯矩阵 templates: shown and required only when the matrix is asked for; never handed to the agent (the
+    # workbench fills them from the Markdown afterwards)
+    "srs_trace_template": {"label": "056 软件需求追溯矩阵模板", "docs": ("srs",), "required": (), "trace_only": True,
+                           "cats": {"srs": "srs_trace_template"}, "exts": (".xlsx",)},
+    "sad_trace_template": {"label": "044 软件架构追溯矩阵模板", "docs": ("sad",), "required": (), "trace_only": True,
+                           "cats": {"sad": "sad_trace_template"}, "exts": (".xlsx",)},
+    "swdd_trace_template": {"label": "042 软件详细设计追溯矩阵模板", "docs": ("swdd",), "required": (), "trace_only": True,
+                            "cats": {}, "exts": (".xlsx",)},
+}
+TRACE_CODE = {"srs": "056", "sad": "044", "swdd": "042"}
+# ------------------------------------------------------------------ gaps that are decisions, not files
+# (from the skills' references/input-checklist.md); default: what happens when nobody changes it
+DECISIONS: dict[str, dict[str, Any]] = {
+    "hara": {"label": "功能安全 HARA / ASIL", "docs": ("srs", "sad"), "default": "tbd",
+             "hint": "各功能 ASIL 等级与安全机制"},
+    "tara": {"label": "网络安全 TARA", "docs": ("srs",), "default": "tbd", "hint": "网络安全需求"},
+    "sw_arch": {"label": "软件架构 / SWC 分解", "docs": ("srs",), "default": "tbd",
+                "hint": "标 TBD 时由 skill 先推导一套建议分解，待架构评审确认"},
+    "nvm": {"label": "NVM 数据字典", "docs": ("srs", "sad"), "default": "tbd", "hint": "掉电保存项、地址、长度、默认值"},
+    "bootloader": {"label": "Bootloader", "docs": ("srs",), "default": "tbd", "hint": "引导程序版本、刷写方式"},
+    "coding_std": {"label": "编码 / 设计规范", "docs": ("srs",), "default": "tbd", "hint": "公司编码与设计规范编号"},
+    "autosar": {"label": "架构平台（是否采用 AUTOSAR）", "docs": ("sad",), "default": "", "decide": True,
+                "hint": "决定 7.2 分层模型，例如「采用 AUTOSAR Classic」或「不采用 AUTOSAR」",
+                "examples": ("采用 AUTOSAR Classic", "不采用 AUTOSAR")},
+    "product_line": {"label": "多项目产品线 / 可配置", "docs": ("sad",), "default": "na",
+                     "hint": "多个同类项目统一架构、换硬件不改应用、参数可配置时填写决策"},
+    "brownfield": {"label": "棕地重构边界", "docs": ("sad",), "default": "decision", "needs": "code_root",
+                   "default_text": "只重构架构不改功能", "hint": "有已有源码时：只重构架构不改功能，还是同时修正功能"},
+    "rtos": {"label": "RTOS / 调度选择", "docs": ("sad",), "default": "tbd", "hint": "标 TBD 时给建议方案，待架构评审确认"},
+    "resources": {"label": "CPU 负载 / 内存映射", "docs": ("sad",), "default": "tbd", "hint": "资源预算、链接脚本"},
+    "watchdog": {"label": "看门狗 / 故障处理", "docs": ("sad",), "default": "tbd", "hint": "喂狗策略、故障处理与复位"},
+    "api": {"label": "组件 API 契约", "docs": ("sad",), "default": "tbd", "hint": "标 TBD 时给建议接口，待 SWDD 细化"},
+}
+CHOICES = {"provided": "已提供", "tbd": "标 TBD", "na": "本期不涉及", "decision": "填写决策"}
+
+
+def docs_of(kind: str) -> tuple[str, ...]:
+    return DOCS_OF[kind]
+
+
+# default output folders under the project (user rules 2026-12-19)
+DOC_OUT = {"srs": "aspice/swe.1", "sad": "aspice/swe.2", "swdd": "aspice/swe.3"}
+
+
+def default_out(base: str | Path, doc: str) -> str:
+    """Where a document goes by default: <当前工程目录>/aspice/swe.1 (SRS), …/swe.2 (SAD), …/swe.3 (SWDD)."""
+    return (Path(base) / DOC_OUT[doc]).as_posix() if str(base).strip() else ""
+
+
+def out_dir(task: dict[str, Any], doc: str) -> str:
+    """The output folder of one document of the task (joint design writes the SRS and the SAD to different
+    folders); tasks from before per-document folders have only output_dir."""
+    return ((task.get("output_dirs") or {}).get(doc) or task.get("output_dir") or "").strip()
+
+
+def input_keys(kind: str) -> list[str]:
+    """The input rows of a task of this kind, in display order. Joint: the SRS is passed on from the first step."""
+    docs = docs_of(kind)
+    keys = [k for k, v in INPUTS.items() if set(v["docs"]) & set(docs)]
+    if kind == "joint":
+        keys.remove("srs")
+    return keys
+
+
+def decision_keys(kind: str, inputs: dict[str, Any] | None = None) -> list[str]:
+    docs = docs_of(kind)
+    out = []
+    for k, v in DECISIONS.items():
+        if not set(v["docs"]) & set(docs):
+            continue
+        if v.get("needs") and not ((inputs or {}).get(v["needs"]) or {}).get("paths"):
+            continue
+        out.append(k)
+    return out
+
+
+def required_inputs(kind: str, word: bool, trace: bool = False) -> list[str]:
+    docs = set(docs_of(kind))
+    out = [k for k in input_keys(kind) if set(INPUTS[k]["required"]) & docs]
+    if word:
+        out += [k for k in input_keys(kind) if set(INPUTS[k].get("word_required", ())) & docs and k not in out]
+    if trace:
+        out += [k for k in input_keys(kind) if INPUTS[k].get("trace_only") and k not in out]
+    return out
+
+
+def shown_inputs(kind: str, trace: bool) -> list[str]:
+    """The input rows to show: the 追溯矩阵 templates only when the matrix is asked for."""
+    return [k for k in input_keys(kind) if trace or not INPUTS[k].get("trace_only")]
+
+
+def trace_template_code(name: str) -> str:
+    """'056' / '044' / '042' when a file name is a traceability-matrix template (same rule as the skills' scripts)."""
+    n = name.lower()
+    if not ("追溯" in n or "traceability" in n):
+        return ""
+    for code, words in (("056", ("软件需求", "software requirement")), ("044", ("软件架构", "software architecture")),
+                        ("042", ("详细设计", "detailed design"))):
+        if code in n or any(x in n for x in words):
+            return code
+    return ""
+
+
+# ------------------------------------------------------------------ script discovery
+def _run_discover(skill: str, root: Path) -> dict[str, Any]:
+    script = SKILLS / skill / "scripts" / "discover_inputs.py"
+    # -X utf8: the scripts print with the console encoding otherwise (GBK on Chinese Windows) and every Chinese
+    # path comes back garbled, so each found file looked missing
+    r = subprocess.run([sys.executable, "-X", "utf8", str(script), str(root), "--json"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=180,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-400:] or f"{script.name} 退出码 {r.returncode}")
+    return json.loads(r.stdout)
+
+
+SRC_EXTS = (".c", ".h")
+SKIP_PARTS = {"unit_test", "build", "node_modules", "swdd", "aspice", "cmock", "unity"}
+
+
+def _skipped(rel: str) -> bool:
+    parts = [p.lower() for p in rel.split("/")[:-1]]
+    return any(p in SKIP_PARTS or p.startswith((".", "debug", "release")) for p in parts)
+
+
+def _files_in(root: Path) -> list[str]:
+    """Paths (relative to `root`) of the files in the folder: git's list (tracked and untracked, not ignored) for a
+    repository, else a walk that skips build and tool folders."""
+    if (root / ".git").exists():
+        try:
+            return projects._working_files(root)
+        except Exception:                           # not usable as a repository: walk it
+            pass
+    out: list[str] = []
+    for dp, dns, fns in os.walk(root):
+        rel = Path(dp).relative_to(root).as_posix()
+        dns[:] = [d for d in dns if not _skipped(f"{d}/x")]
+        out += [f if rel == "." else f"{rel}/{f}" for f in fns]
+        if len(out) > 50_000:
+            break
+    return out
+
+
+def source_files(root: str | Path) -> list[str]:
+    """Absolute paths of the C sources and headers under `root` (for the cscope database of an SWDD run)."""
+    root = Path(root)
+    return [(root / f).as_posix() for f in _files_in(root) if f.lower().endswith(SRC_EXTS) and not _skipped(f)]
+
+
+def find_modules(root: str | Path, roots: list[str] | None = None) -> list[str]:
+    """The module folders under `root`: the direct sub-folders of the module roots (the project's setting, else the
+    ones recognised like the project page does: src, Source, ...) that hold C sources; without module roots, every
+    folder that holds C sources. Absolute paths."""
+    root = Path(root)
+    src = [f for f in _files_in(root) if f.lower().endswith(SRC_EXTS) and not _skipped(f)]
+    roots = [str(r).strip("/") for r in roots or [] if str(r).strip()] or projects.detect_module_roots(src)
+    mods = projects.modules_in(src, roots) if roots else sorted({f.rsplit("/", 1)[0] for f in src if "/" in f})
+    return [(root / m).as_posix() for m in mods]
+
+
+def _scan_swdd(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
+    """软件详细设计: the modules and the SAD to check against. The module roots and the SAD of the project are used
+    when the root is the project's own folder."""
+    own = bool(project and project.get("repo") and projects.same_path(project["repo"], root))
+    out: dict[str, list[str]] = {k: [] for k in input_keys("swdd")}
+    try:
+        out["modules"] = find_modules(root, (project or {}).get("module_roots") if own else None)
+    except OSError as e:
+        return {"inputs": out, "autosar": "", "error": f"识别模块失败：{e}"}
+    sads = []
+    configured = ((project or {}).get("docs") or {}).get("sad") if own else ""
+    if configured and (root / configured).is_file():
+        sads.append((root / configured).as_posix())
+    folder = root / DOC_OUT["sad"]
+    if folder.is_dir():
+        sads += sorted(p.as_posix() for p in folder.glob("*.md") if not p.name.endswith(".rendered.md"))
+    out["sad_doc"] = list(dict.fromkeys(sads))
+    try:
+        out["swdd_trace_template"] = [(root / f).as_posix() for f in _files_in(root)
+                                      if f.lower().endswith(".xlsx") and trace_template_code(Path(f).name) == "042"]
+    except OSError:
+        pass
+    return {"inputs": out, "autosar": "", "error": ""}
+
+
+def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run the skills' discover_inputs.py on `root` and turn the result into candidate files per input row.
+    Returns {"inputs": {key: [absolute paths]}, "autosar": hints text, "error": ""}. Only scripts decide what
+    matches (rule: no model in file discovery); a script failure is reported, never handed to a model.
+    软件详细设计 lists the module folders instead (`project`: the 当前工程's settings, for its module roots)."""
+    root = Path(root)
+    out: dict[str, list[str]] = {k: [] for k in input_keys(kind)}
+    autosar = ""
+    if not root.is_dir():
+        return {"inputs": out, "autosar": "", "error": f"目录不存在：{root}"}
+    if kind == "swdd":
+        return _scan_swdd(root, project)
+    try:
+        for doc in docs_of(kind):
+            res = _run_discover(DOC_SKILL[doc], root)
+            found = res.get("found") or {}
+            for key in out:
+                cat = INPUTS[key]["cats"].get(doc)
+                if not cat:
+                    continue
+                for rel in found.get(cat) or []:
+                    p = (root / rel)
+                    if INPUTS[key].get("dir"):
+                        p = p.parent
+                    elif INPUTS[key].get("exts") and p.suffix.lower() not in INPUTS[key]["exts"]:
+                        continue
+                    if any(x in p.name.lower() for x in INPUTS[key].get("exclude", ())):
+                        continue              # the srs script files every "AU-QR" document as a template: not 032
+                    s = p.as_posix()
+                    if s not in out[key]:
+                        out[key].append(s)
+            h = res.get("autosar_hints") or {}
+            if h.get("arxml_count") or h.get("rte_files") or len(h.get("bsw_module_dirs") or []) >= 3:
+                autosar = ("ARXML %d 个；" % h.get("arxml_count", 0) if h.get("arxml_count") else "") + \
+                          ("BSW 模块目录：" + "、".join(h.get("bsw_module_dirs") or []) if h.get("bsw_module_dirs") else "")
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+        return {"inputs": out, "autosar": autosar, "error": f"脚本识别失败：{e}"}
+    for key in out:                       # a folder that contains another candidate folder: keep the outermost
+        if INPUTS[key].get("dir"):
+            dirs = sorted(out[key], key=len)
+            out[key] = [d for d in dirs if not any(d != o and d.startswith(o.rstrip("/") + "/") for o in dirs)]
+    return {"inputs": out, "autosar": autosar, "error": ""}
+
+
+def merge_scan(old: dict[str, Any], found: dict[str, list[str]]) -> dict[str, Any]:
+    """New input rows from a scan, keeping hand-picked files (rule: a rescan keeps manual choices). A row with one
+    candidate selects it; with several, a person picks (no guessing between versions)."""
+    rows = {}
+    for key, cands in found.items():
+        prev = (old or {}).get(key) or {}
+        removed = prev.get("removed") or []        # files a person took out: a rescan does not bring them back
+        if prev.get("source") in ("手动选择", "工程引用") and prev.get("paths"):
+            rows[key] = {**prev, "candidates": cands}
+            continue
+        multi = INPUTS[key].get("multi") and not INPUTS[key].get("pick")     # modules: one by default, never all
+        left = [c for c in cands if c not in removed]
+        paths = list(left) if (multi and left) else (left[:1] if len(left) == 1 else [])
+        rows[key] = {"paths": paths, "candidates": cands, "source": "脚本匹配" if paths else "", "removed": removed}
+    return rows
+
+
+def remove_path(row: dict[str, Any], path: str) -> dict[str, Any]:
+    """Take one file out of an input row (the × after it); remembered so that a rescan does not add it again."""
+    paths = [p for p in row.get("paths") or [] if p != path]
+    removed = list(dict.fromkeys((row.get("removed") or []) + [path]))
+    return {**row, "paths": paths, "removed": removed, "source": row.get("source", "") if paths else ""}
+
+
+# ------------------------------------------------------------------ gaps
+def _stage(kind: str, docs: tuple[str, ...]) -> str:
+    """适用阶段 of a row: the kind's own stage, or for joint design the stage(s) of the documents the row concerns."""
+    if kind != "joint":
+        return KIND_SWE[kind]
+    mine = [d for d in ("srs", "sad") if d in docs]
+    return "两阶段" if len(mine) == 2 else KIND_SWE[mine[0] if mine else "sad"]
+
+
+def module_list(task: dict[str, Any]) -> list[tuple[str, str]]:
+    """(module name, source folder) of a 软件详细设计 task, in the order chosen; the name is the folder's name."""
+    paths = ((task.get("inputs") or {}).get("modules") or {}).get("paths") or []
+    return [(Path(p).name, Path(p).as_posix()) for p in paths]
+
+
+def doc_prefix(task: dict[str, Any]) -> str:
+    """The SWDD file prefix: the one chosen, else the project's name, else the root folder's name."""
+    return safe_filename(task.get("prefix") or task.get("project") or Path(task.get("root") or "").name) or "SWDD"
+
+
+def swdd_md(task: dict[str, Any], module: str) -> Path:
+    """<输出目录>/<模块>/<前缀>_<模块>_Software_Detailed_Design_Document_EN.md (swdd-generator's naming)."""
+    return Path(out_dir(task, "swdd")) / module / f"{doc_prefix(task)}_{module}_Software_Detailed_Design_Document_EN.md"
+
+
+def gap_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows of the 输入缺口确认 page: every input row and decision of the task, with what was found and how it
+    will be handled. state: found / passed (joint SRS) / missing / several / required (missing and needed)."""
+    kind, inputs, decisions = task["kind"], task.get("inputs") or {}, task.get("decisions") or {}
+    required = set(required_inputs(kind, task.get("word", False), task.get("trace", False)))
+    rows = []
+    if kind == "joint":
+        rows.append({"key": "srs", "label": "软件需求规范 SRS", "stage": "SWE.2", "state": "passed",
+                     "choice": "provided", "text": "使用本次生成的 SRS", "required": True, "kind": "input"})
+    for key in shown_inputs(kind, task.get("trace", False)):
+        spec, row = INPUTS[key], inputs.get(key) or {}
+        paths = row.get("paths") or []
+        stage = _stage(kind, spec["docs"])
+        if paths:
+            state = "found"
+        elif len(row.get("candidates") or []) > 1:
+            state = "several"
+        else:
+            state = "required" if key in required else "missing"
+        dec = decisions.get(key) or {}
+        choice = "provided" if paths else (dec.get("choice") if dec.get("choice") in ("tbd", "na") else "tbd")
+        if not paths and (spec.get("missing_text") or (kind == "swdd" and key not in required)):
+            choice = "na"                               # optional, with a fixed consequence (SAD: no deviation check)
+        rows.append({"key": key, "label": spec["label"], "stage": stage, "state": state, "paths": paths,
+                     "candidates": row.get("candidates") or [], "source": row.get("source", ""),
+                     "choice": choice, "text": "" if paths else spec.get("missing_text", "不使用" if kind == "swdd" else ""),
+                     "required": key in required, "kind": "input"})
+    for key in decision_keys(kind, inputs):
+        spec, dec = DECISIONS[key], decisions.get(key) or {}
+        choice = dec.get("choice") or spec["default"]
+        text = dec.get("text", spec.get("default_text", "")) if choice == "decision" else dec.get("text", "")
+        rows.append({"key": key, "label": spec["label"], "stage": _stage(kind, spec["docs"]),
+                     "state": "decide" if not choice else "decision", "choice": choice, "text": text,
+                     "hint": spec.get("hint", ""), "examples": spec.get("examples", ()), "kind": "decision"})
+    return rows
+
+
+def problems_before_start(task: dict[str, Any]) -> list[str]:
+    """Why the task cannot be queued yet (the 确认并生成 button stays disabled)."""
+    out = []
+    for doc in docs_of(task["kind"]):
+        if not out_dir(task, doc):
+            out.append(f"没有选{DOC_NAME[doc]}的输出目录")
+    if task["kind"] == "swdd":
+        seen: dict[str, list[str]] = {}
+        for name, path in module_list(task):
+            seen.setdefault(name.lower(), []).append(path)
+        for paths in seen.values():                 # <输出目录>/<模块>/ would be written twice
+            if len(paths) > 1:
+                out.append(f"模块文件夹同名，SWDD 会写到同一个目录：{'、'.join(paths)}")
+    for r in gap_rows(task):
+        if r["kind"] == "input" and r["state"] == "required":
+            out.append(f"缺少必需输入：{r['label']}")
+        elif r["kind"] == "input" and r["state"] == "several" and r["key"] in required_inputs(
+                task["kind"], task.get("word", False), task.get("trace", False)):
+            out.append("请选择要生成详细设计的模块" if INPUTS[r["key"]].get("pick") else f"{r['label']} 有多个候选，请选定一个")
+        elif r["kind"] == "decision" and not r["choice"]:
+            out.append(f"请确认：{r['label']}")
+        elif r["kind"] == "decision" and r["choice"] == "decision" and not r["text"].strip():
+            out.append(f"请填写决策：{r['label']}")
+    for key, row in (task.get("inputs") or {}).items():
+        for p in row.get("paths") or []:
+            if not Path(p).exists():
+                out.append(f"{INPUTS.get(key, {}).get('label', key)} 的文件已不存在，请重新选择：{p}")
+    return out
+
+
+# ------------------------------------------------------------------ remembered scope decisions
+def scope_key(task: dict[str, Any]) -> str:
+    """Scope decisions are remembered per root folder (the page has no project choice, user decision 2026-12-19)."""
+    return f"dir:{Path(task.get('root') or '').as_posix().lower()}"
+
+
+def load_decisions(h: Home, key: str) -> dict[str, Any]:
+    try:
+        return (json.loads(h.design_decisions.read_text(encoding="utf-8")).get(key) or {})
+    except (OSError, ValueError):
+        return {}
+
+
+def save_decisions(h: Home, key: str, decisions: dict[str, Any]) -> None:
+    try:
+        data = json.loads(h.design_decisions.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data[key] = {k: {**v, "date": now_iso()[:10]} for k, v in decisions.items()}
+    h.design_decisions.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(h.design_decisions, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+# ------------------------------------------------------------------ store
+class DesignStore:
+    def __init__(self, h: Home):
+        self.h = h
+        self.dir = h.designs
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+
+    def path(self, did: str) -> Path:
+        return self.dir / f"{did}.json"
+
+    def load(self, did: str) -> dict[str, Any]:
+        with self._lock:
+            p = self.path(did)
+            if not p.exists():
+                raise KeyError(f"没有这个设计任务：{did}")
+            return _read(p)
+
+    def save(self, task: dict[str, Any]) -> None:
+        with self._lock:
+            task["updated_at"] = now_iso()
+            _atomic_write(self.path(task["id"]), json.dumps(task, ensure_ascii=False, indent=2))
+
+    def all(self) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [_read(p) for p in self.dir.iterdir() if ID_RE.match(p.name)]
+        return sorted(items, key=lambda t: int(t["id"][3:]))
+
+    def create(self, *, kind: str, title: str, project: str, root: str, output_dir: str = "", word: bool,
+               inputs: dict[str, Any], decisions: dict[str, Any] | None = None, actor: str = "human",
+               output_dirs: dict[str, str] | None = None, prefix: str = "", trace: bool = False) -> dict[str, Any]:
+        if kind not in KINDS:
+            raise ValueError(kind)
+        with self._lock:
+            nums = [int(m.group(1)) for p in self.dir.iterdir() if (m := ID_RE.match(p.name))]
+            did = f"DS-{(max(nums) + 1) if nums else 1:03d}"
+            task = {"id": did, "kind": kind, "title": title.strip() or Path(root).name, "project": project,
+                    "root": Path(root).as_posix() if root else "",
+                    "output_dirs": {d: Path((output_dirs or {}).get(d) or output_dir).as_posix()
+                                    for d in DOCS_OF[kind] if (output_dirs or {}).get(d) or output_dir},
+                    "word": bool(word), "trace": bool(trace), "inputs": inputs, "decisions": decisions or {},
+                    "status": "draft",
+                    **({"prefix": prefix.strip()} if kind == "swdd" else {}),
+                    "history": [], "runs": [], "results": {}, "created_at": now_iso()}
+            self.transition(task, "draft", actor, "检查输入缺口")
+            return task
+
+    def transition(self, task: dict[str, Any], to: str, actor: str, note: str = "") -> None:
+        with self._lock:
+            frm = task.get("status") if task.get("history") else None
+            task["status"] = to
+            task["history"].append({"time": now_iso(), "actor": actor, "from": frm, "to": to, "note": note})
+            self.save(task)
+
+
+class ActionError(Exception):
+    """A design task action that is not possible in its current state (shown to the user as is)."""
+
+
+# ------------------------------------------------------------------ tools for Word output
+def plantuml_shim(h: Home, cfg: dict[str, Any]) -> tuple[str | None, str]:
+    """A folder to put first on PATH so that `plantuml` runs (render_diagrams.py calls it by name), and a problem
+    text ("" when fine). Uses the plantuml command when there is one; else a jar (projects.yaml tools.plantuml_jar,
+    $PLANTUML_JAR, or a .jar listed on PATH) run with java through a plantuml.cmd written into <home>/tools."""
+    if shutil.which("plantuml"):
+        return None, ""
+    jar = (cfg.get("tools") or {}).get("plantuml_jar") or os.environ.get("PLANTUML_JAR", "")
+    if not jar:
+        jar = next((p for p in os.environ.get("PATH", "").split(os.pathsep)
+                    if p.lower().endswith(".jar") and "plantuml" in Path(p).name.lower() and Path(p).is_file()), "")
+    if not jar or not Path(jar).is_file():
+        return None, "找不到 PlantUML（没有 plantuml 命令，也没有在 projects.yaml 的 tools.plantuml_jar 里配置 jar）"
+    java = shutil.which("java")
+    if not java:
+        return None, "找到了 PlantUML 的 jar，但找不到 java"
+    d = h.root / "tools" / "bin"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "plantuml.cmd").write_text(f'@"{java}" -jar "{jar}" %*\r\n', encoding="utf-8")
+    return str(d), ""
+
+
+def doc_to_docx(src: Path, out_dir: Path) -> Path:
+    """A .doc template as .docx (python-docx reads only .docx): LibreOffice when installed, else Word."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dst = out_dir / (src.stem + ".docx")
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if soffice:
+        r = subprocess.run([soffice, "--headless", "--convert-to", "docx", "--outdir", str(out_dir), str(src)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        if dst.exists():
+            return dst
+        raise RuntimeError(f"LibreOffice 转换 .doc 失败：{(r.stderr or r.stdout)[-300:]}")
+    ps = ("$ErrorActionPreference='Stop'; $w = New-Object -ComObject Word.Application; $w.Visible = $false; "
+          "try { $d = $w.Documents.Open($env:SRC, $false, $true); $d.SaveAs2($env:DST, 16); $d.Close() } "
+          "finally { $w.Quit() }")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=300,
+                       env={**os.environ, "SRC": str(src), "DST": str(dst)})
+    if dst.exists():
+        return dst
+    raise RuntimeError("模板是 .doc，需要 Word 或 LibreOffice 转成 .docx："
+                       + ((r.stderr or r.stdout).strip()[-300:] or "转换失败"))
+
+
+def python_package(module: str) -> str:
+    """"" when the workbench's Python can import `module`, else why not. The skills' Word scripts run with this
+    interpreter; it once lacked python-docx, so Word output could only fail (cairosvg also needs the Cairo library)."""
+    try:
+        __import__(module)
+        return ""
+    except ImportError as e:
+        return f"缺少 Python 包（{e.name or module}）"
+    except OSError as e:                            # cairosvg: the package is there, libcairo is not
+        return f"{module} 找不到运行库：{str(e)[:120]}"
+
+
+PIP_NAME = {"docx": "python-docx", "PIL": "Pillow", "cairosvg": "cairosvg"}
+
+
+def tools_status(h: Home, cfg: dict[str, Any], kind: str = "") -> list[tuple[str, bool, str]]:
+    """(tool, usable, note) for Word output, for req doctor and the 新建设计 page. `kind` "" lists all of them."""
+    _, puml = plantuml_shim(h, cfg)
+    out = [("PlantUML", not puml, puml or "可以渲染 PlantUML 图（SAD、SWDD 的图）"),
+           ("Mermaid（mmdc）", bool(shutil.which("mmdc")), "可以渲染 Mermaid 图" if shutil.which("mmdc")
+            else "找不到 mmdc：npm install -g @mermaid-js/mermaid-cli")]
+    mods = ("docx", "PIL") + (("cairosvg",) if kind in ("", "swdd") else ())
+    for m in mods:
+        why = python_package(m)
+        out.append((PIP_NAME[m], not why, why + f"：重新运行安装脚本，或 pip install {PIP_NAME[m]}" if why
+                    else "可以使用"))
+    if kind != "swdd":
+        office = shutil.which("soffice") or shutil.which("libreoffice")
+        out.append((".doc 模板转换", True, "LibreOffice" if office else "用 Word 转换（没装 Word 时请把模板另存为 .docx）"))
+    return out
+
+
+def gen_tools_status(kind: str) -> list[tuple[str, bool, str]]:
+    """Tools the generation itself uses (not Word): cscope for 软件详细设计 (the skill finds callers with it)."""
+    if kind not in ("", "swdd"):
+        return []
+    from orchestrator import cscope_tool
+    ok, why = cscope_tool.check()
+    fix = "运行 req cscope 安装" if os.name == "nt" else "用系统包管理器安装 cscope"
+    return [("cscope", ok, f"可以分析函数调用关系（{why}）" if ok else f"{why}：agent 改用文本搜索找调用关系，"
+             f"函数对外 / 内部的划分可能不准；{fix}")]
+
+
+# ------------------------------------------------------------------ the flow
+RESULT_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["md_path", "summary", "tbd_count", "new_gaps", "gates", "notes"],
+    "properties": {
+        "md_path": {"type": "string"}, "summary": {"type": "string"}, "tbd_count": {"type": "integer"},
+        "new_gaps": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                                 "required": ["item", "impact"],
+                                                 "properties": {"item": {"type": "string"}, "impact": {"type": "string"}}}},
+        "gates": {"type": "string"}, "notes": {"type": "string"},
+    },
+}
+TBD_RE = re.compile(r"【TBD")
+SWDD_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["md_path", "summary", "units", "tbd_count", "deviations", "new_gaps", "notes"],
+    "properties": {
+        "md_path": {"type": "string"}, "summary": {"type": "string"}, "units": {"type": "integer"},
+        "tbd_count": {"type": "integer"}, "deviations": {"type": "array", "items": {"type": "string"}},
+        "new_gaps": RESULT_SCHEMA["properties"]["new_gaps"], "notes": {"type": "string"},
+    },
+}
+
+
+def out_names(task: dict[str, Any], doc: str) -> dict[str, str]:
+    stem = safe_filename(f"{task['title']}_{doc.upper()}") or doc.upper()
+    return {"md": f"{stem}.md", "docx": f"{stem}.docx", "images_dir": f"{doc}_images", "stem": stem,
+            "trace": f"{stem}_追溯矩阵.xlsx"}
+
+
+def trace_path(task: dict[str, Any], doc: str) -> Path:
+    """Where the 追溯矩阵 of a document goes: next to it; SWDD: one for all modules, in the SWDD output root."""
+    if doc == "swdd":
+        return Path(out_dir(task, "swdd")) / f"{doc_prefix(task)}_SWDD_追溯矩阵.xlsx"
+    return Path(out_dir(task, doc)) / out_names(task, doc)["trace"]
+
+
+def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
+    """design_job.json for one document: the confirmed inputs and decisions that concern it."""
+    inputs, decisions = task.get("inputs") or {}, task.get("decisions") or {}
+    job_inputs = []
+    for key in input_keys(task["kind"]):
+        if doc not in INPUTS[key]["docs"] or INPUTS[key].get("trace_only"):
+            continue
+        for p in (inputs.get(key) or {}).get("paths") or []:
+            job_inputs.append({"key": key, "label": INPUTS[key]["label"], "path": p,
+                               "source": (inputs.get(key) or {}).get("source") or "手动选择"})
+    if doc == "sad" and task["kind"] == "joint":
+        srs_md = ((task.get("results") or {}).get("srs") or {}).get("md", "")
+        job_inputs.insert(0, {"key": "srs", "label": INPUTS["srs"]["label"], "path": srs_md, "source": "步骤传递"})
+    job_decisions = []
+    for r in gap_rows(task):
+        if r["kind"] == "decision" and doc in DECISIONS[r["key"]]["docs"]:
+            job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]})
+        elif r["kind"] == "input" and r["key"] in INPUTS and doc in INPUTS[r["key"]]["docs"] and not r.get("paths") \
+                and not INPUTS[r["key"]].get("trace_only"):
+            job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"],
+                                  "text": "没有这份输入"})
+    names = out_names(task, doc)
+    return {"task": task["id"], "doc": doc, "title": task["title"], "inputs": job_inputs, "decisions": job_decisions,
+            "output": {"dir": out_dir(task, doc), "md": names["md"], "images_dir": names["images_dir"]}}
+
+
+def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
+    names = out_names(task, doc)
+    out_md = Path(out_dir(task, doc)) / names["md"]
+    extra = ("SAD 必须在结束前跑 trace_check.py --reverse 和 layer_check.py 门禁，`gates` 写两项各自的结果（通过，或未通过的原因）。"
+             if doc == "sad" else "`gates` 写空字符串。")
+    return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里生成{DOC_NAME[doc]}。\n\n"
+            f"使用 `{DOC_SKILL[doc]}` skill，按其中的「工作台调用模式（非交互，从零生成）」执行。\n"
+            f"- 任务文件：{job_path.as_posix()}。先读它：只用里面列出的输入，按 decisions 处理缺口，不要提问，"
+            "不要另找或替换输入文件。\n"
+            f"- 输出：{out_md.as_posix()}；从源文档抽出的图放在 {(Path(out_dir(task, doc)) / names['images_dir']).as_posix()}。\n"
+            "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n\n"
+            "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成了什么；"
+            "`tbd_count` 正文里【TBD】的条数；`new_gaps` 生成中新发现的缺口（`item` 缺什么，`impact` 影响哪一章），没有就给空数组；"
+            f"{extra}`notes` 其他需要人知道的事，没有就写空字符串。")
+
+
+def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path,
+                   path_map: dict[str, str] | None = None, left_out: list[str] | None = None) -> dict[str, Any]:
+    """design_job.json of one module of a 软件详细设计 task. `path_map`: links without spaces that stand for source
+    folders with spaces in cscope.files ({link: real folder}); `left_out`: sources cscope could not take."""
+    inputs = task.get("inputs") or {}
+    sad = next(iter((inputs.get("sad_doc") or {}).get("paths") or []), "")
+    md = swdd_md(task, module)
+    job_inputs = [{"key": "modules", "label": "模块源码", "path": source, "source": (inputs.get("modules") or {}).get("source") or "手动选择"}]
+    if sad:
+        job_inputs.append({"key": "sad_doc", "label": INPUTS["sad_doc"]["label"], "path": sad,
+                           "source": (inputs.get("sad_doc") or {}).get("source") or "手动选择"})
+    for p in (inputs.get("supplements") or {}).get("paths") or []:
+        job_inputs.append({"key": "supplements", "label": INPUTS["supplements"]["label"], "path": p, "source": "手动选择"})
+    return {"task": task["id"], "doc": "swdd", "title": task["title"], "project_root": task.get("root", ""),
+            "module": {"name": module, "path": source}, "prefix": doc_prefix(task),
+            "sad": sad, "existing": md.is_file(), "inputs": job_inputs, "decisions": [],
+            "cscope": {"files": (run_dir / "cscope.files").as_posix(), "db": (run_dir / "cscope.out").as_posix(),
+                       "path_map": path_map or {}, "left_out": left_out or []},
+            "output": {"dir": md.parent.as_posix(), "md": md.name, "images_dir": "img"}}
+
+
+def swdd_prompt(task: dict[str, Any], module: str, job_path: Path) -> str:
+    md = swdd_md(task, module)
+    return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里生成模块 {module} 的软件详细设计（SWDD）。\n\n"
+            "使用 `swdd-generator` skill，按其中的「工作台调用模式（设计任务，按模块生成）」执行。\n"
+            f"- 任务文件：{job_path.as_posix()}。先读它：模块、源码目录、文档前缀、SAD、cscope 文件位置都在里面；"
+            "不要提问，不要另找模块或输入文件。\n"
+            f"- 输出：{md.as_posix()}；图源放在同目录的 img/。这份文档已经存在时原地更新，未改动函数的编号不变。\n"
+            "- 只读源码：不要修改工程里的任何文件，只写输出目录；cscope 数据库建在任务文件指定的位置，不要写进工程目录。"
+            "cscope 结果里的路径如果以任务文件 `cscope.path_map` 的某个键开头，它就是对应的真实目录"
+            "（cscope 读不了带空格的路径，工作台换成了不带空格的链接），写进文档时用真实路径。\n"
+            "- 不渲染图、不生成 Word（工作台随后完成）。\n\n"
+            "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成或更新了什么；"
+            "`units` 文档里的单元数（External + Internal 函数）；`tbd_count` 正文里【TBD】的条数；"
+            "`deviations` 与 SAD 不一致的地方，每项写明 SAD 怎么说、代码实际怎样（没有 SAD 或没有偏差时给空数组）；"
+            "`new_gaps` 生成中发现的缺口（`item` 缺什么，`impact` 影响哪一章），没有就给空数组；"
+            "`notes` 其他需要人知道的事（如按默认值处理的地方），没有就写空字符串。")
+
+
+def doc_results(task: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """(document key, display name, result) of every generated document; 软件详细设计 has one per module."""
+    res = task.get("results") or {}
+    out = []
+    for d in docs_of(task["kind"]):
+        if d == "swdd":
+            out += [("swdd", f"SWDD · {m}", r) for m, r in ((res.get("swdd") or {}).get("modules") or {}).items()]
+        elif res.get(d):
+            out.append((d, DOC_NAME[d], res[d]))
+    return out
+
+
+def _json_in(text: str) -> dict[str, Any]:
+    """The JSON object a script printed (with --json), {} when there is none."""
+    i = (text or "").find("{")
+    try:
+        return json.JSONDecoder().raw_decode(text[i:])[0] if i >= 0 else {}
+    except ValueError:
+        return {}
+
+
+def trace_summary(doc: str, d: dict[str, Any]) -> dict[str, Any]:
+    """What the result page shows of a 追溯矩阵: the coverage lines, the untraced items and the warnings."""
+    lines, gaps = [], []
+    if doc == "srs":
+        s = d.get("system_requirements") or {}
+        lines.append(f"系统需求 {s.get('total', 0)} 条（软件不适用 {s.get('not_applicable', 0)} 条不计），"
+                     f"已追溯 {s.get('traced', 0)}，覆盖率 {s.get('coverage', 0)}%")
+        lines.append(f"软件需求 {d.get('software_requirements', 0)} 条，追溯到系统需求 {s.get('software_traced', 0)}，"
+                     f"覆盖率 {s.get('software_coverage', 0)}%")
+        a = d.get("system_architecture")
+        lines.append("系统架构：未提供" if not a else
+                     f"系统架构 {a.get('total', 0)} 项，已追溯 {a.get('traced', 0)}，覆盖率 {a.get('coverage', 0)}%")
+        gaps += [f"系统需求 {x} 未追溯到软件需求" for x in s.get("untraced", [])]
+        gaps += [f"软件需求 {x} 未追溯到系统需求" for x in s.get("software_untraced", [])]
+        if a:
+            gaps += [f"系统架构 {x} 未追溯到软件需求" for x in a.get("untraced", [])]
+    elif doc == "sad":
+        lines.append(f"软件需求 {d.get('software_requirements', 0)} 条，已分配到组件 {d.get('requirements_traced', 0)}，"
+                     f"覆盖率 {d.get('requirement_coverage', 0)}%")
+        lines.append(f"组件 {d.get('components', 0)} 个（使能组件 {len(d.get('enabling_components') or [])} 个不计），"
+                     f"已追溯 {d.get('components_traced', 0)}，覆盖率 {d.get('component_coverage', 0)}%")
+        gaps += [f"需求 {x} 未分配到组件" for x in d.get("requirements_untraced", [])]
+        gaps += [f"组件 {x} 未追溯到需求" for x in d.get("components_untraced", [])]
+    else:
+        lines.append(f"架构组件 {d.get('components', 0)} 个，已有详设 {d.get('components_traced', 0)}，"
+                     f"覆盖率 {d.get('component_coverage', 0)}%（模块：{'、'.join(d.get('modules') or [])}）")
+        lines.append(f"详设单元 {d.get('units', 0)} 个，已对应组件 {d.get('units_traced', 0)}，覆盖率 {d.get('unit_coverage', 0)}%")
+        gaps += [f"组件 {x} 尚无详设单元" for x in d.get("components_untraced", [])]
+        gaps += [f"单元 {x} 未对应到 SAD 组件" for x in d.get("units_untraced", [])]
+    return {"lines": lines, "gaps": gaps[:60], "gap_count": len(gaps), "warnings": (d.get("warnings") or [])[:20]}
+
+
+class ScriptRunner:
+    """Runs the skills' scripts (render, Word, gates); replaced by a fake in tests."""
+
+    def __init__(self, h: Home, cfg: dict[str, Any]):
+        self.h, self.cfg = h, cfg
+
+    def run(self, skill: str, script: str, args: list[str], path_first: str | None = None,
+            timeout: int = 900) -> tuple[int, str]:
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        if path_first:
+            env["PATH"] = path_first + os.pathsep + env.get("PATH", "")
+        try:
+            r = subprocess.run([sys.executable, "-X", "utf8", str(SKILLS / skill / "scripts" / script), *args],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+                               timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return 124, f"{script} 超过 {timeout} 秒没有结束"
+        return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+
+    def plantuml(self) -> tuple[str | None, str]:
+        return plantuml_shim(self.h, self.cfg)
+
+    def to_docx(self, src: Path, out_dir: Path) -> Path:
+        return doc_to_docx(src, out_dir)
+
+
+class DesignFlow:
+    """The design board's state machine. One processing slot with the development workflow: `others` tells
+    whether a development item holds it (set by scheduler.Scheduler / the web backend)."""
+
+    def __init__(self, store: DesignStore, cfg: dict[str, Any], *, runner: Callable | None = None,
+                 scripts: ScriptRunner | None = None, on_event: Callable | None = None):
+        self.store, self.cfg, self.h = store, cfg, store.h
+        self.runs = self.h.runs
+        self.runner = runner
+        self.scripts = scripts or ScriptRunner(self.h, cfg)
+        self.on_event = on_event
+        self.others: Callable[[], dict[str, Any] | None] | None = None
+
+    # ---------------------------------------------------------- queue
+    def active(self) -> dict[str, Any] | None:
+        busy = [t for t in self.store.all() if t["status"] in AUTO]
+        return busy[0] if busy else None
+
+    @staticmethod
+    def queue_key(task: dict[str, Any]) -> tuple:
+        return (0 if task.get("resume_to") else 1), task.get("queued_at", ""), int(task["id"][3:])
+
+    def next_queued(self) -> dict[str, Any] | None:
+        q = sorted((t for t in self.store.all() if t["status"] == "queued"), key=self.queue_key)
+        return q[0] if q else None
+
+    def start(self, task: dict[str, Any]) -> str:
+        to = task.pop("resume_to", None) or GEN[docs_of(task["kind"])[0]]
+        self.store.transition(task, to, "orchestrator", f"轮到该设计任务，开始{STATUS_LABEL[to]}")
+        return f"{task['id']}: queued -> {to}"
+
+    def tick(self) -> str | None:
+        task = self.active()
+        if task is None:
+            if self.others and self.others():
+                return None
+            nxt = self.next_queued()
+            return self.start(nxt) if nxt else None
+        before = task["status"]
+        self.step(task["id"])
+        return f"{task['id']}: {before} -> {self.store.load(task['id'])['status']}"
+
+    def _go(self, task: dict[str, Any], to: str, note: str) -> None:
+        """Into the queue; it starts when the slot is free (never next to a running development item)."""
+        if to != GEN[docs_of(task["kind"])[0]]:
+            task["resume_to"] = to
+        else:
+            task.pop("resume_to", None)
+        task["queued_at"] = now_iso()
+        self.store.transition(task, "queued", "human", note)
+
+    # ---------------------------------------------------------- one step
+    def step(self, did: str) -> None:
+        task = self.store.load(did)
+        step = task["status"]
+        if step not in AUTO:
+            raise ActionError(f"{did} 当前是「{STATUS_LABEL.get(step, step)}」，不是自动执行的步骤")
+        if self._stopped(task, step):
+            return
+        if step == "export":
+            self._export(task)
+            return
+        if step == "gen_swdd":
+            self._step_swdd(task)
+            return
+        doc = "srs" if step == "gen_srs" else "sad"
+        d = self.runs / did
+        d.mkdir(parents=True, exist_ok=True)
+        try:
+            Path(out_dir(task, doc)).mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._fail(task, step, f"不能创建输出目录 {out_dir(task, doc)}：{e}")
+            return
+        job_path = d / f"{doc}_job.json"
+        job_path.write_text(json.dumps(build_job(task, doc), ensure_ascii=False, indent=2), encoding="utf-8")
+        n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
+        started = now_iso()
+        res = self._call(task, step, doc, job_path, d / f"{step}.{n}")
+        task = self.store.load(did)                    # a person may have asked to stop meanwhile
+        task["runs"].append({"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+                             "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
+                             "cost_usd": res.cost_usd, "logs": res.logs})
+        if self._stopped(task, step, discard=True):
+            return
+        if not res.ok:
+            self._fail(task, step, f"{DOC_NAME[doc]}生成失败：{res.error_kind or ''} {res.error or ''}".strip())
+            return
+        data = res.data or {}
+        md = Path(data.get("md_path") or (Path(out_dir(task, doc)) / out_names(task, doc)["md"]))
+        if not md.is_file():
+            self._fail(task, step, f"agent 报告完成，但没有找到输出文件 {md.as_posix()}")
+            return
+        task.setdefault("results", {})[doc] = {
+            "md": md.as_posix(), "summary": data.get("summary", ""), "tbd": data.get("tbd_count", 0),
+            "new_gaps": data.get("new_gaps") or [], "agent_gates": data.get("gates", ""), "notes": data.get("notes", "")}
+        docs = docs_of(task["kind"])
+        nxt = GEN[docs[docs.index(doc) + 1]] if doc != docs[-1] else "export"
+        self.store.transition(task, nxt, "orchestrator", f"{DOC_NAME[doc]}已生成：{md.name}")
+
+    def _step_swdd(self, task: dict[str, Any]) -> None:
+        """One module per tick (each is one agent run, so a cancel or a failure stops between modules, and a retry
+        goes on with the modules that are not done)."""
+        did, step = task["id"], "gen_swdd"
+        mods = module_list(task)
+        done = ((task.get("results") or {}).get("swdd") or {}).get("modules") or {}
+        todo = [(n, p) for n, p in mods if n not in done]
+        if not todo:
+            self.store.transition(task, "export", "orchestrator", f"{len(mods)} 个模块的 SWDD 已生成")
+            return
+        name, source = todo[0]
+        d = self.runs / did
+        d.mkdir(parents=True, exist_ok=True)
+        md = swdd_md(task, name)
+        try:
+            md.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._fail(task, step, f"不能创建输出目录 {md.parent.as_posix()}：{e}")
+            return
+        from orchestrator import cscope_tool
+        links, path_map, left_out = d / "cs", {}, []
+        if task.get("root") and Path(task["root"]).is_dir():      # the agent builds cscope.out here, not in the project
+            files, path_map, left_out = cscope_tool.link_spaced_dirs(source_files(task["root"]), links)
+            (d / "cscope.files").write_text("\n".join(files) + "\n", encoding="utf-8")
+        job_path = d / f"swdd_{safe_filename(name) or 'module'}_job.json"
+        job_path.write_text(json.dumps(build_swdd_job(task, name, source, d, path_map, left_out), ensure_ascii=False,
+                                       indent=2), encoding="utf-8")
+        n = sum(1 for r in task["runs"] if r.get("step") == step and r.get("module") == name) + 1
+        started = now_iso()
+        try:
+            res = self._call(task, step, "swdd", job_path, d / f"{step}.{safe_filename(name) or 'module'}.{n}",
+                             prompt=swdd_prompt(task, name, job_path), schema=SWDD_SCHEMA, workdir=md.parent)
+        finally:
+            cscope_tool.unlink_dirs(links)        # the links only; never left behind for a later clean-up to follow
+        task = self.store.load(did)
+        task["runs"].append({"step": step, "module": name, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+                             "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
+                             "cost_usd": res.cost_usd, "logs": res.logs})
+        if self._stopped(task, step, discard=True):
+            return
+        if not res.ok:
+            self._fail(task, step, f"模块 {name} 的 SWDD 生成失败：{res.error_kind or ''} {res.error or ''}".strip())
+            return
+        data = res.data or {}
+        got = Path(data.get("md_path") or md)
+        if not got.is_file():
+            self._fail(task, step, f"模块 {name}：agent 报告完成，但没有找到输出文件 {got.as_posix()}")
+            return
+        task.setdefault("results", {}).setdefault("swdd", {}).setdefault("modules", {})[name] = {
+            "md": got.as_posix(), "source": source, "summary": data.get("summary", ""), "units": data.get("units", 0),
+            "tbd": data.get("tbd_count", 0), "deviations": data.get("deviations") or [],
+            "new_gaps": data.get("new_gaps") or [], "notes": data.get("notes", "")}
+        left = len(todo) - 1
+        if left:
+            self.store.transition(task, step, "orchestrator", f"模块 {name} 的 SWDD 已生成（{len(mods) - left}/{len(mods)}）")
+        else:
+            self.store.transition(task, "export", "orchestrator", f"模块 {name} 的 SWDD 已生成，{len(mods)} 个模块全部完成")
+
+    def _call(self, task: dict[str, Any], step: str, doc: str, job_path: Path, log_base: Path, *,
+              prompt: str = "", schema: dict[str, Any] | None = None, workdir: Path | None = None):
+        from orchestrator.agents import StepPolicy, run_agent, spec_from_config
+        runner = self.runner or run_agent
+        dirs = {Path(out_dir(task, d)).as_posix() for d in docs_of(task["kind"])} | {job_path.parent.as_posix()}
+        if doc == "swdd" and task.get("root"):        # callers of a module's functions are found in the whole project
+            dirs.add(Path(task["root"]).as_posix())
+        for row in (task.get("inputs") or {}).values():
+            for p in row.get("paths") or []:
+                dirs.add((Path(p) if Path(p).is_dir() else Path(p).parent).as_posix())
+        srs_md = ((task.get("results") or {}).get("srs") or {}).get("md")
+        if srs_md:
+            dirs.add(Path(srs_md).parent.as_posix())
+        policy = StepPolicy(allowed_tools=["Read", "Glob", "Grep", "Edit", "Write", "Skill",
+                                           "Bash(python *)", "Bash(python3 *)", "Bash(py *)"]
+                            + (["Bash(cscope *)"] if doc == "swdd" else []),
+                            disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"],
+                            codex_sandbox="workspace-write", add_dirs=sorted(dirs))
+        timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S)
+        return runner("agent1", spec_from_config(self.cfg, "agent1", step), prompt or gen_prompt(task, doc, job_path),
+                      workdir=workdir or Path(out_dir(task, doc)), timeout_s=timeout, schema=schema or RESULT_SCHEMA,
+                      log_base=log_base,
+                      policy=policy, rules=None, retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
+                      stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)
+
+    def _export(self, task: dict[str, Any]) -> None:
+        """Check the documents (TBD count, SAD gates) and write the Word versions."""
+        results = task.setdefault("results", {})
+        problems = []
+        path_first, puml_problem = (None, "")
+        if task.get("word"):
+            path_first, puml_problem = self.scripts.plantuml()
+        for doc in docs_of(task["kind"]):
+            if doc == "swdd":
+                problems += self._export_swdd(task, path_first, puml_problem)
+                continue
+            res = results.get(doc) or {}
+            md = Path(res.get("md", ""))
+            if not md.is_file():
+                problems.append(f"{DOC_NAME[doc]}的 Markdown 不见了：{md.as_posix()}")
+                continue
+            text = md.read_text(encoding="utf-8", errors="replace")
+            res["tbd"] = len(TBD_RE.findall(text))
+            if doc == "sad":
+                srs = (results.get("srs") or {}).get("md") or next(iter((task["inputs"].get("srs") or {}).get("paths") or []), "")
+                gates = []
+                if srs and Path(srs).suffix.lower() == ".md":
+                    code, out = self.scripts.run("sad-generator", "trace_check.py", ["--srs", srs, "--sad", str(md), "--reverse"])
+                    gates.append({"name": "双向追溯", "ok": code == 0, "output": out[-1500:]})
+                else:
+                    gates.append({"name": "双向追溯", "ok": None, "output": "SRS 不是 Markdown，没有运行追溯门禁"})
+                code, out = self.scripts.run("sad-generator", "layer_check.py", ["--sad", str(md)])
+                gates.append({"name": "分层自洽", "ok": code == 0, "output": out[-1500:]})
+                res["gates"] = gates
+            if not task.get("word"):
+                continue
+            names = out_names(task, doc)
+            folder = Path(out_dir(task, doc))
+            img = folder / names["images_dir"]
+            rendered = folder / f"{names['stem']}.rendered.md"
+            code, out = self.scripts.run(DOC_SKILL[doc], "render_diagrams.py",
+                                         [str(md), "--outdir", str(img), "--rendered-md", str(rendered)],
+                                         path_first=path_first)
+            warn = [x for x in out.splitlines() if "WARN" in x or "跳过" in x]
+            if puml_problem:
+                warn.insert(0, puml_problem)
+            if code != 0 or not rendered.is_file():
+                problems.append(f"{DOC_NAME[doc]}渲染图失败：{out[-400:]}")
+                continue
+            tpl_key = f"{doc}_template"
+            tpl = next(iter((task["inputs"].get(tpl_key) or {}).get("paths") or []), "")
+            if not tpl:
+                problems.append(f"没有选{INPUTS[tpl_key]['label']}，不能生成 Word")
+                continue
+            try:
+                if tpl.lower().endswith(".doc"):
+                    tpl = str(self.scripts.to_docx(Path(tpl), self.runs / task["id"] / "template"))
+            except Exception as e:
+                problems.append(f"{INPUTS[tpl_key]['label']}转换失败：{e}")
+                continue
+            docx = folder / names["docx"]
+            args = [str(rendered), "--template", tpl, "--out", str(docx)]
+            if doc == "srs":
+                args += ["--img", str(img)]
+            code, out = self.scripts.run(DOC_SKILL[doc], f"build_{doc}_docx.py", args)
+            if code != 0 or not docx.is_file():
+                problems.append(f"{DOC_NAME[doc]}生成 Word 失败：{out[-400:]}")
+                continue
+            res["docx"], res["render_warnings"] = docx.as_posix(), warn[:20]
+        if task.get("trace") and not problems:
+            problems += self._export_trace(task)
+        self.store.save(task)
+        if problems:
+            self._fail(task, "export", "；".join(problems))
+            return
+        done = "；".join(f"{DOC_NAME[d]}到 {out_dir(task, d)}" for d in docs_of(task["kind"]))
+        self.store.transition(task, "done", "orchestrator", f"已输出{done}")
+
+    def _export_trace(self, task: dict[str, Any]) -> list[str]:
+        """追溯矩阵 (.xlsx) of every document, from the Markdown, with the skills' build_trace_matrix.py and the chosen
+        template (056 / 044 / 042). Untraced items do not fail the task: they are listed with the result."""
+        problems, results, inputs = [], task.setdefault("results", {}), task.get("inputs") or {}
+        for doc in docs_of(task["kind"]):
+            key = f"{doc}_trace_template"
+            tpl = next(iter((inputs.get(key) or {}).get("paths") or []), "")
+            if not tpl:
+                problems.append(f"没有选{INPUTS[key]['label']}，不能生成追溯矩阵")
+                continue
+            xlsx = trace_path(task, doc)
+            if doc == "swdd":
+                res = results.setdefault("swdd", {})
+                args = ["--swdd-root", out_dir(task, "swdd")]
+                sad = next(iter((inputs.get("sad_doc") or {}).get("paths") or []), "")
+                if sad.lower().endswith(".md"):
+                    args += ["--sad", sad]
+            else:
+                res = results.get(doc) or {}
+                args = [res.get("md", "")] if doc == "srs" else ["--sad", res.get("md", "")]
+                if doc == "sad":
+                    srs = (results.get("srs") or {}).get("md") or next(iter((inputs.get("srs") or {}).get("paths") or []), "")
+                    if srs.lower().endswith(".md"):
+                        args += ["--srs", srs]
+            code, out = self.scripts.run(DOC_SKILL[doc], "build_trace_matrix.py",
+                                         args + ["--template", tpl, "--out", str(xlsx), "--json"])
+            data = _json_in(out)
+            if code != 0 or not xlsx.is_file():
+                problems.append(f"{DOC_NAME[doc]}的追溯矩阵生成失败：{data.get('error') or out[-300:]}")
+                continue
+            res["trace"] = {"xlsx": xlsx.as_posix(), **trace_summary(doc, data)}
+        return problems
+
+    def _export_swdd(self, task: dict[str, Any], path_first: str | None, puml_problem: str) -> list[str]:
+        """Per module: count the TBDs; for Word render the diagrams (extract_diagrams.py) and convert
+        (md_to_docx.py), both from swdd-generator. Returns the problems."""
+        problems = []
+        mods = ((task.get("results") or {}).get("swdd") or {}).get("modules") or {}
+        for name, _ in module_list(task):
+            res = mods.get(name) or {}
+            md = Path(res.get("md", ""))
+            if not res or not md.is_file():
+                problems.append(f"模块 {name} 的 SWDD 不见了：{md.as_posix() if res else '没有生成'}")
+                continue
+            res["tbd"] = len(TBD_RE.findall(md.read_text(encoding="utf-8", errors="replace")))
+            if not task.get("word"):
+                continue
+            swdd_root = md.parent.parent
+            code, out = self.scripts.run("swdd-generator", "extract_diagrams.py",
+                                         ["--swdd-root", str(swdd_root), "--module", md.parent.name], path_first=path_first)
+            warn = [x.strip() for x in out.splitlines() if "warning" in x.lower() or "skipped" in x.lower()]
+            if puml_problem:
+                warn.insert(0, puml_problem)
+            if code != 0:                           # without pictures the diagrams stay as code: still worth a Word file
+                warn.insert(0, f"出图失败：{out[-300:]}")
+            docx = md.with_suffix(".docx")
+            code, out = self.scripts.run("swdd-generator", "md_to_docx.py", ["--swdd-root", str(swdd_root), md.parent.name])
+            if code != 0 or not docx.is_file():
+                problems.append(f"模块 {name} 生成 Word 失败：{out[-400:]}")
+                continue
+            res["docx"], res["render_warnings"] = docx.as_posix(), warn[:20]
+        return problems
+
+    # ---------------------------------------------------------- endings
+    def _fail(self, task: dict[str, Any], step: str, reason: str) -> None:
+        task["failed_step"], task["fail_reason"] = step, reason
+        self.store.transition(task, "failed", "orchestrator", reason)
+
+    def _stopped(self, task: dict[str, Any], step: str, discard: bool = False) -> bool:
+        ctl = control.pending(self.runs, task["id"])
+        if not ctl:
+            return False
+        control.clear(self.runs, task["id"])
+        note = (ctl.get("note") or "") + ("；丢弃本步结果" if discard else "")
+        self.store.transition(task, "cancelled", "human", f"取消（在{STATUS_LABEL.get(step, step)}）{note}".rstrip("；"))
+        return True
+
+    # ---------------------------------------------------------- what a person does
+    def confirm(self, did: str, decisions: dict[str, Any], remember: bool = True) -> None:
+        task = self.store.load(did)
+        if task["status"] != "draft":
+            raise ActionError(f"{did} 不在待确认状态")
+        task["decisions"] = decisions
+        problems = problems_before_start(task)
+        if problems:
+            raise ActionError("；".join(problems))
+        task["results"] = {}                          # a new run (a done SWDD module would otherwise be skipped)
+        if remember:
+            save_decisions(self.h, scope_key(task), {k: v for k, v in decisions.items() if k in DECISIONS})
+        self._go(task, GEN[docs_of(task["kind"])[0]], "确认缺口处理方式，开始排队生成")
+
+    def retry(self, did: str) -> None:
+        task = self.store.load(did)
+        if task["status"] != "failed":
+            raise ActionError(f"{did} 不是生成失败状态")
+        step = task.get("failed_step") or GEN[docs_of(task["kind"])[0]]
+        problems = problems_before_start(task)
+        if problems:
+            raise ActionError("；".join(problems))
+        self._go(task, step, f"重试：从「{STATUS_LABEL.get(step, step)}」开始")
+
+    def cancel(self, did: str, note: str = "") -> str:
+        task = self.store.load(did)
+        if task["status"] in TERMINAL:
+            raise ActionError(f"{did} 已经结束")
+        if task["status"] in AUTO:
+            control.request(self.runs, did, "cancel", note)
+            control.kill_running(self.runs, did)
+            return "正在停止当前步骤，停下后任务取消"
+        self.store.transition(task, "cancelled", "human", ("取消；" + note).rstrip("；"))
+        return "已取消"
+
+    def update_draft(self, did: str, **changes: Any) -> dict[str, Any]:
+        task = self.store.load(did)
+        if task["status"] not in ("draft", "failed", "cancelled", "done"):
+            raise ActionError(f"{did} 正在排队或执行，不能修改配置")
+        task.update(changes)
+        if task["status"] != "draft":
+            self.store.transition(task, "draft", "human", "修改配置")
+        else:
+            self.store.save(task)
+        return task

@@ -97,3 +97,48 @@ class FakeExecutor:
 
     def needs_build_setup(self, req: dict[str, Any]) -> bool:
         return not self.build_ready
+
+
+def _fake_trace(job: dict) -> list[str]:
+    """The tables the 追溯矩阵 scripts read, one item each, so a fake run can export a matrix too."""
+    if job["doc"] == "srs":
+        return ["| 字段 | 值 |", "|---|---|", "| 需求ID | FAKE_SRS_APP_001 |", "| 标题 | 假需求 |",
+                "| 覆盖需求 | SR-01-001 |", "| 覆盖系统架构 | NA（未提供系统架构） |", "",
+                "| 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |", "|---|---|---|---|",
+                "| SR-01-001 | 假系统需求 | FAKE_SRS_APP_001 | ✅ |"]
+    if job["doc"] == "sad":
+        return ["| 组件ID | 组件名 | 层 | 实现需求 |", "|---|---|---|---|", "| C-APP | 假组件 | APP | FAKE_SRS_APP_001 |", "",
+                "| 需求 ID | 标题 | 实现组件ID | 状态 |", "|---|---|---|---|", "| FAKE_SRS_APP_001 | 假需求 | C-APP | ✅ |"]
+    if job["doc"] == "swdd":
+        m = job["module"]["name"]
+        return ["| Component ID | Unit ID | Unit name | External/Internal Function |", "|---|---|---|---|",
+                f"| {m} | {m}_unit_01 | {m}_Main | External |", "",
+                "| SAD Component ID | SAD Component Name | Unit ID | Unit Name |", "|---|---|---|---|",
+                f"| C-APP | 假组件 | {m}_unit_01 | {m}_Main |"]
+    return []
+
+
+def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, timeout_s: float, schema: dict[str, Any],
+                       log_base: Any, policy: Any = None, rules: Any = None, retries: int = 1, on_event: Any = None,
+                       stop_requested: Any = None) -> Any:
+    """A design step without an agent (`run --fake-agents`, page demos): reads the job named in the prompt and
+    writes a small Markdown document with one TBD where the job says."""
+    import json
+    import re
+    from pathlib import Path
+
+    from orchestrator.agents import AgentResult
+    job_path = Path(re.search(r"任务文件：(\S+?)。", prompt).group(1))
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    out = Path(job["output"]["dir"]) / job["output"]["md"]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tbd = [d for d in job["decisions"] if d["choice"] == "tbd"]
+    body = [f"# {job['title']} {job['doc'].upper()}（假）", "", "## 输入", *[f"- {i['label']}：{i['path']}" for i in job["inputs"]],
+            "", "## 待补充", *[f"- {d['label']}：【TBD-待补充：{d['label']}】" for d in tbd], "", *_fake_trace(job)]
+    out.write_text("\n".join(body) + "\n", encoding="utf-8")
+    data = {"md_path": out.as_posix(), "summary": f"（假）生成 {job['doc'].upper()}", "tbd_count": len(tbd),
+            "new_gaps": [], "gates": "（假）通过" if job["doc"] == "sad" else "", "notes": ""}
+    if job["doc"] == "swdd":                       # one module per run: SWDD_SCHEMA
+        data = {k: v for k, v in data.items() if k != "gates"}
+        data.update(summary=f"（假）生成模块 {job['module']['name']} 的 SWDD", units=1, deviations=[])
+    return AgentResult(ok=True, data=data, attempts=1, duration_s=1.0, logs=[])

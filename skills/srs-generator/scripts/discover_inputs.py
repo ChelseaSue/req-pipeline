@@ -21,6 +21,7 @@ import sys
 # OR its filename contains any keyword. Categories are checked in order; first match wins.
 CATEGORIES = [
     ("system_req",  (["系统需求"], ["系统需求", "system requirement", "system_req"])),
+    ("sys_arch",    (["系统架构"], ["系统架构", "system architecture"])),      # before hw_arch ("架构")
     ("srs_template",(["软件需求"], ["软件需求", "srs", "software requirement", "au-qr"])),
     ("product_req", (["产品需求"], ["产品需求", "product requirement"])),
     ("hsi",         (["hsi", "HSI"], ["hsi", "端口定义", "管脚", "pin", "接口定义"])),
@@ -35,6 +36,8 @@ CATEGORIES = [
 EXPECTED = {
     "system_req":  ("系统需求文档", "必需：SRS 的主输入"),
     "srs_template":("SRS 模板", "必需：最终 docx 的格式基底"),
+    "sys_arch":    ("系统架构文档", "可选：填各需求的「覆盖系统架构」和 056 追溯矩阵的系统架构两页"),
+    "srs_trace_template": ("056 软件需求追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
     "product_req": ("产品需求文档", "可选：补 2.1/2.2 产品定义与功能列表"),
     "hsi":         ("HSI 端口/管脚定义", "可选：补 3.2 HSI 与 3.6 信号映射"),
     "comm_matrix": ("通信矩阵 (CAN/LIN)", "可选：补 3.5 通讯管理、3.6 逐信号映射、COM 模块 I/O"),
@@ -45,10 +48,30 @@ EXPECTED = {
 
 DOC_EXTS = {".docx", ".doc", ".xlsx", ".xls", ".pdf", ".vsdx", ".md"}
 
+# Traceability-matrix templates (AU-QR-R&D-056 requirements / 044 architecture / 042 detailed design). Their names
+# hold 软件需求 / 软件架构 too, so the keyword categories would file them as the SRS or the SAD template; they are
+# picked out first. The one this skill fills becomes srs_trace_template; the other two are ignored.
+TRACE_KINDS = (("056", ("软件需求", "software requirement")), ("044", ("软件架构", "software architecture")),
+               ("042", ("详细设计", "detailed design")))
+
+
+def trace_template(name):
+    """'056' / '044' / '042' when the file name is a traceability-matrix template, else None."""
+    if not ("追溯" in name or "traceability" in name):
+        return None
+    for code, words in TRACE_KINDS:
+        if code in name or any(w in name for w in words):
+            return code
+    return None
+
+
 
 def classify(path):
     d = os.path.dirname(path).lower()
     name = os.path.basename(path).lower()
+    trace = trace_template(name)
+    if trace:
+        return "srs_trace_template" if trace == "056" else None
     for cat, (dir_kw, name_kw) in CATEGORIES:
         if any(k.lower() in d for k in dir_kw) or any(k.lower() in name for k in name_kw):
             return cat
@@ -67,6 +90,7 @@ def main():
         sys.exit(1)
 
     found = {cat: [] for cat, _ in CATEGORIES}
+    found["srs_trace_template"] = []
     for dirpath, _, files in os.walk(root):
         if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
             continue

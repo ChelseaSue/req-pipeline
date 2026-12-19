@@ -46,6 +46,7 @@ md 阶段只写源码不渲染；出 docx 时 `render_diagrams.py` 把每块渲�
 > **有 AUTOSAR 需求的项目不用本节骨架**，改按 `references/autosar-layering.md`：RTE 以上“产品应用 SWC /
 > 平台应用 SWC”两档，RTE 以下 BSW 栈 / OS 栈（AOAL）/ CDD 栈（Server + IF）/ MCAL（或 AMAL），横切 Library；
 > 主图用 `scripts/draw_autosar_arch.py` 出版面图，PlantUML 只写层间依赖块。
+> 多项目产品线需要画客户适配层、配置栏时，见 `references/product-line-config.md` 第 3 节；配置栏不要画成横跨所有层。
 
 层数、层名、有哪些层**完全由项目定**，下面是嵌入式 MCU 项目常见的一套，按需增删：
 

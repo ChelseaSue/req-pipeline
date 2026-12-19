@@ -53,6 +53,9 @@
 ### 3.4 Unit Verification Criteria
 ```
 
+- **§3.3 必须有 SAD 组件对应表**：`| SAD Component ID | SAD Component Name | Unit ID | Unit Name |`，
+  2.4.2 的每个单元一行，组件ID 和组件名照抄 SAD 组件定义表；没有 SAD 时组件两列写 `【TBD-待补充：SAD 组件】`。
+  042 追溯矩阵（`scripts/build_trace_matrix.py`）就读这张表；2.4.2 的 `Component ID` 列仍填模块名，不要改成 SAD 组件ID。
 - **禁止**：不得让文档从 `# 1 Overview` 开始（缺文档总标题）；不得把 `2.7.1/2.8.1` 写成 `###`；不得在 Mermaid/PlantUML 代码块前后遗漏对应的 `####` 函数章节标题。
 
 ---

@@ -101,10 +101,14 @@ cscope -dL -3 AINCU_bInclOutRange | awk '{print $1}' | sort -u
 | Linux | 原生 apt/dnf 安装 | `cscope -dL -N` |
 | macOS | Homebrew 安装 | `cscope -dL -N` |
 | Windows + WSL | 在 WSL 中安装并运行 | `wsl cscope -dL -N`（从 PowerShell 调用）或直接进入 WSL |
-| Windows + MSYS2/Git Bash | `pacman -S cscope` | `cscope -dL -N` |
-| Windows 原生 | Chocolatey 或 sourceforge 二进制 | `cscope.exe -dL -N` |
+| Windows 原生（推荐） | MSYS2 的 cscope.exe + Git for Windows 的运行库，装了 req-pipeline 时运行 `req cscope`；步骤见 SETUP.md 第 6 节 | `cscope -dL -N` |
+| Windows + MSYS2 shell | `pacman -S cscope` | `cscope -dL -N` |
 
-**路径空格**：Windows 项目路径若含空格，必须将 `cscope.files` 中的路径用双引号包裹。
+**路径空格**：cscope 15.9 能建库，但读不回来（报 `File does not have expected format`），给路径加引号也没用，Linux 上也一样。
+做法是给带空格的目录建一个不带空格的链接（Windows `mklink /J`，Linux `ln -s`），`cscope.files` 里通过链接列文件。
+
+**Windows 原生的两点差别**：要设环境变量 `TMPDIR`（`req cscope` 会设好），否则报找不到 `/tmp`；
+在 PowerShell / cmd 里 `-q` 会提示 `ignoring -q option`（倒排索引要用 `/bin/sh` 和 `sort`），查询照常，只是大工程慢一些。
 
 **数据库时效性**：每次源码变更后必须重新 `cscope -bqk`，否则查询返回过时结果。建议在 SWDD 生成开始前强制重建一次。
 

@@ -1,4 +1,4 @@
-"""Native "choose a folder / file" dialogs for the 软件开发工作台.
+"""Native "choose a folder / file" dialogs for the 软件研发工作台.
 
 The page server runs on the user's own machine (it only listens on 127.0.0.1), so the dialog is opened by the
 server process and shows up on the same desktop as the app window. Unlike a browser file input, it returns the

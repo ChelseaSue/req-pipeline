@@ -1,4 +1,4 @@
-"""软件开发工作台: web pages for entering requirements and bugs, uploading requirement sheets, project settings,
+"""软件研发工作台: web pages for entering requirements and bugs, uploading requirement sheets, project settings,
 and following progress.
 
 `Backend` holds all logic (testable without a browser); the pages (web_pages.py, UI v4) only build widgets.
@@ -92,7 +92,9 @@ class Backend:
         crashed silently and BUG-001 sat in 排队中 with no hint)."""
         from orchestrator.lock import InstanceLock
         from orchestrator.machine import AUTO_STEPS, QUEUED
+        from orchestrator.design import AUTO as DESIGN_AUTO
         waiting = [r["id"] for r in self.store().all() if r["status"] == QUEUED or r["status"] in AUTO_STEPS]
+        waiting += [t["id"] for t in self.design_store().all() if t["status"] == "queued" or t["status"] in DESIGN_AUTO]
         if not waiting or InstanceLock.holder(self.home.lock):
             return ""
         flag = self.home.runs / "kick.flag"           # just kicked: the loop is starting up
@@ -128,9 +130,20 @@ class Backend:
         from orchestrator.executor import RealExecutor
         from orchestrator.machine import Workflow, auto_approve_minutes
         cfg = self.cfg()
-        return Workflow(self.store(), RealExecutor(cfg, self.home.runs), cfg.get("max_failures", 3),
-                        runs_dir=self.home.runs, project_fp=projects.project_fp_reader(self.home.config),
-                        auto_approve_minutes=auto_approve_minutes(cfg))
+        wf = Workflow(self.store(), RealExecutor(cfg, self.home.runs), cfg.get("max_failures", 3),
+                      runs_dir=self.home.runs, project_fp=projects.project_fp_reader(self.home.config),
+                      auto_approve_minutes=auto_approve_minutes(cfg))
+        wf.others = self.design_flow().active          # design tasks share the processing slot
+        return wf
+
+    def design_store(self):
+        from orchestrator.design import DesignStore
+        return DesignStore(self.home)
+
+    def design_flow(self):
+        from orchestrator.design import DesignFlow
+        flow = DesignFlow(self.design_store(), self.cfg())
+        return flow
 
     def loop_running(self) -> bool:
         from orchestrator.lock import InstanceLock
@@ -345,15 +358,24 @@ class Backend:
         raise ActionError(f"未知操作 {action}")
 
     def attention(self, include_dismissed: bool = False) -> list[dict[str, str]]:
-        """Items waiting for a person (待审核 / 需要人工处理 / 未推送), oldest first, for the list page banner. Reminders
-        a person dismissed (忽略) are left out until the item needs attention again (see attention_key)."""
+        """Items waiting for a person, oldest first, for the 任务列表 banner: development items (待审核 / 需要人工处理 /
+        待验收 / 未推送) and design tasks (待确认 / 生成失败). Reminders a person dismissed (忽略) are left out until the
+        item needs attention again (see attention_key). `label` counts them, `url` opens them."""
+        from orchestrator import design as dz
+        from orchestrator import webdata as wd
         dismissed = set(self.ui_state().get("attention_dismissed") or [])
         items = [{"id": r["id"], "title": r["title"], "status": r["status"],
                   "text": STATUS_TEXT.get(r["status"], r["status"]) + ("（未推送）" if r.get("push_pending") else ""),
-                  "key": self.attention_key(r)}
+                  "label": "未推送" if r["status"] == "done" else wd.label(r["status"]), "url": f"/req/{r['id']}",
+                  "time": r.get("created_at", ""), "key": self.attention_key(r)}
                  for r in self.store().all()
                  if r["status"] in ("pending_approval", "blocked", "pending_acceptance")
                  or (r["status"] == "done" and r.get("push_pending"))]
+        items += [{"id": t["id"], "title": t["title"], "status": t["status"], "text": dz.STATUS_LABEL[t["status"]],
+                   "label": dz.STATUS_LABEL[t["status"]], "url": f"/design/{t['id']}", "time": t.get("created_at", ""),
+                   "key": self.attention_key(t)}
+                  for t in self.design_store().all() if t["status"] in ("draft", "failed")]
+        items.sort(key=lambda it: it["time"])
         return items if include_dismissed else [it for it in items if it["key"] not in dismissed]
 
     @staticmethod
@@ -383,7 +405,7 @@ class Backend:
             self.set_ui_state(unsaved_repo=view["repo"])
 
     def default_project(self) -> str | None:
-        """The project new tasks go into ("录入使用的工程", set on the 项目信息 page); before one is set, the last one
+        """The project new tasks go into (「当前工程」 in the top bar of every page); before one is set, the last one
         used, else the first registered."""
         names = list(self.cfg()["projects"])
         state = self.ui_state()
@@ -402,17 +424,46 @@ class Backend:
         return agent_names(self.cfg())
 
     def task_rows(self) -> list[dict[str, Any]]:
-        """Every item for the 任务列表, newest first; the page filters by tab / search / project / kind / status."""
+        """Every task of every board for the shared 任务列表 (user request 2026-12-19: the boards share one processing
+        slot, so one list shows who holds it and who comes next): processing first, then the queue in the order the
+        scheduler starts it (`queue_no`), then the rest newest first. The page filters by tab / board / search /
+        project / kind / status."""
+        from orchestrator import design as dz
         from orchestrator import webdata as wd
+        from orchestrator.machine import AUTO_STEPS
+        from orchestrator.scheduler import queue_order
+        from orchestrator.web_design import progress_text
+        reqs, tasks = self.store().all(), self.design_store().all()
+        order = {rid: i + 1 for i, rid in enumerate(queue_order(reqs, tasks))}
+        registered = [(n, p.get("repo")) for n, p in self.cfg()["projects"].items() if p.get("repo")]
+
+        def project_of(t: dict[str, Any]) -> str:
+            """A design task's 工程: the registered project whose folder is its root, else the root folder's name."""
+            root = t.get("root") or ""
+            hit = next((n for n, repo in registered if root and projects.same_path(repo, root)), "")
+            return t.get("project") or hit or Path(root).name
         rows = []
-        for r in reversed(self.store().all()):
+        for r in reqs:
             c = r["counters"]
-            rows.append({"id": r["id"], "title": r["title"], "kind": KIND_LABEL[kind_of(r)], "raw_kind": kind_of(r),
-                         "source_req_id": r.get("source_req_id", ""), "project": r["project"],
+            rows.append({"id": r["id"], "title": r["title"], "board": "dev", "kind": KIND_LABEL[kind_of(r)],
+                         "raw_kind": kind_of(r), "source_req_id": r.get("source_req_id", ""), "project": r["project"],
                          "status": r["status"], "status_text": wd.status_text(r), "tone": wd.tone(r),
                          "push_pending": bool(r.get("push_pending")), "history": wd.is_history(r),
-                         "fails": f"{c.get('build_fail', 0)} / {c.get('unit_verify_fail', 0)}",
-                         "updated": wd.short_time(r.get("updated_at", ""))})
+                         "fails": f"{c.get('build_fail', 0)} / {c.get('unit_verify_fail', 0)}", "note": "",
+                         "updated": wd.short_time(r.get("updated_at", "")), "created": r.get("created_at", ""),
+                         "running": r["status"] in AUTO_STEPS, "queue_no": order.get(r["id"]), "url": f"/req/{r['id']}"})
+        for t in tasks:
+            rows.append({"id": t["id"], "title": t["title"], "board": "design", "kind": dz.KIND_TITLE[t["kind"]],
+                         "raw_kind": t["kind"], "source_req_id": "",
+                         "project": project_of(t),
+                         "status": t["status"], "status_text": dz.STATUS_LABEL.get(t["status"], t["status"]),
+                         "tone": dz.STATUS_TONE.get(t["status"], "grey"), "push_pending": False,
+                         "history": t["status"] in dz.TERMINAL, "fails": "—",
+                         "note": progress_text(t) if t["status"] in ("draft", "failed") + dz.AUTO else "",
+                         "updated": wd.short_time(t.get("updated_at", "")), "created": t.get("created_at", ""),
+                         "running": t["status"] in dz.AUTO, "queue_no": order.get(t["id"]), "url": f"/design/{t['id']}"})
+        rows.sort(key=lambda x: x["created"], reverse=True)
+        rows.sort(key=lambda x: (0 if x["running"] else 1 if x["queue_no"] else 2, x["queue_no"] or 0))   # stable
         return rows
 
     def activity(self, rid: str) -> list[dict[str, str]]:
@@ -792,9 +843,9 @@ def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = Fal
     register_pages(backend)
     app.on_startup(lambda: threading.Thread(target=watch_auto_approve, args=(backend,), daemon=True).start())
     if wait_free and not launcher.wait_port_free(port, wait_free):
-        raise RuntimeError(f"端口 {port} 在 {wait_free:.0f} 秒内没有空出来：旧的软件开发工作台还在运行")
+        raise RuntimeError(f"端口 {port} 在 {wait_free:.0f} 秒内没有空出来：旧的软件研发工作台还在运行")
     backend.token = launcher.new_token(home, port)
     if open_window:
         app.on_startup(lambda: launcher.open_app(port))
-    ui.run(host="127.0.0.1", port=port, title="软件开发工作台", reload=False, show=False, language="zh-CN",
+    ui.run(host="127.0.0.1", port=port, title="软件研发工作台", reload=False, show=False, language="zh-CN",
            show_welcome_message=False, favicon="📋")

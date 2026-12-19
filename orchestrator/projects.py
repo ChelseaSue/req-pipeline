@@ -624,6 +624,6 @@ def save_project(home: Home, name: str, entry: dict[str, Any]) -> Path:
     if path.exists():                    # set by hand in the file, not on the page (lesson 38): keep them
         old = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         data.update({k: old[k] for k in ("push", "remote") if k in old and k not in data})
-    path.write_text("# Registered from the web page (软件开发工作台 · 项目信息). Same keys as an entry under projects: in projects.yaml.\n"
+    path.write_text("# Registered from the web page (软件研发工作台 · 项目信息). Same keys as an entry under projects: in projects.yaml.\n"
                     + yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
     return path

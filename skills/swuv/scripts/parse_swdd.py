@@ -85,8 +85,8 @@ def parse_overview(md: str) -> tuple[list[dict], str]:
     units, component = [], ''
     for tbl in parse_tables(md):
         head = [h.lower() for h in tbl[0]]
-        if not any('unit id' in h for h in head):
-            continue
+        if not any('unit id' in h for h in head) or any('sad component' in h for h in head):
+            continue                      # the 3.3 table (SAD component <-> unit) also has a Unit ID column
         idx = {}
         for i, h in enumerate(head):
             if 'component id' in h:

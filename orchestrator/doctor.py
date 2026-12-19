@@ -127,7 +127,7 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
     add("可选", "pandoc", OK if pandoc else WARN, pandoc or "未安装（Word 转 Markdown 用内置转换器）",
         "" if pandoc else "需要更好的 Word 转换效果时：pip install pypandoc_binary")
     edge = launcher._edge()
-    add("可选", "Microsoft Edge", OK if edge else WARN, edge or "未找到（软件开发工作台改用默认浏览器打开）")
+    add("可选", "Microsoft Edge", OK if edge else WARN, edge or "未找到（软件研发工作台改用默认浏览器打开）")
 
     # ---- working directory and projects
     if not h.config.exists():
@@ -136,12 +136,12 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
         add("工作目录", "projects.yaml", OK, str(h.config))
         projects_cfg = cfg.get("projects") or {}
         if not projects_cfg:
-            add("工作目录", "工程", WARN, "还没有登记工程", "打开软件开发工作台 → 项目信息 → 选择目录")
+            add("工作目录", "工程", WARN, "还没有登记工程", "打开软件研发工作台 → 项目信息 → 选择目录")
         from orchestrator.projects import validate_project
         for name, entry in projects_cfg.items():
             problems = validate_project(entry)
             add("工作目录", f"工程 {name}", FAIL if problems else OK, "；".join(problems) or entry.get("repo", ""),
-                "在软件开发工作台的项目信息页修改，或编辑 projects.yaml" if problems else "")
+                "在软件研发工作台的项目信息页修改，或编辑 projects.yaml" if problems else "")
 
     # ---- skills
     from orchestrator import skills_sync
@@ -154,9 +154,17 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
     state, detail = _entry_state(entry)
     add("skills", "req-pipeline skill 入口", state, detail, "" if state == OK else "运行 req setup")
 
+    # ---- 设计板块: Word output (rendering diagrams, .doc templates); Markdown works without these
+    from orchestrator.design import gen_tools_status, tools_status
+    for tool, ok, note in tools_status(h, cfg or {}):
+        add("设计板块（Word 输出）", tool, OK if ok else WARN, note,
+            "" if ok else "只影响设计板块的 Word 输出，Markdown 不受影响")
+    for tool, ok, note in gen_tools_status(""):
+        add("设计板块（软件详细设计）", tool, OK if ok else WARN, note, "")
+
     # ---- desktop shortcut
-    lnk = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop" / "软件开发工作台.lnk"
-    add("软件开发工作台", "桌面快捷方式", OK if lnk.exists() else WARN, str(lnk) if lnk.exists() else "未创建",
+    lnk = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop" / "软件研发工作台.lnk"
+    add("软件研发工作台", "桌面快捷方式", OK if lnk.exists() else WARN, str(lnk) if lnk.exists() else "未创建",
         "" if lnk.exists() else "运行 req shortcut")
     return items
 

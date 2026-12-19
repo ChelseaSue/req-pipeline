@@ -89,13 +89,13 @@ def test_setup_installs_skills_entry_and_working_directory(tmp_path, monkeypatch
         h.root.mkdir()
         h.config.write_text(yaml.safe_dump({"projects": {}, "agents": {"agent1": {"cli": "claude"},
                                                                        "agent2": {"cli": "claude"}}}), encoding="utf-8")
-        lines = setup.run(h, shortcut=False)
+        lines = setup.run(h, shortcut=False, cscope=False)
         assert h.config.exists() and "已存在，未改动" in lines[0] and "只安装 Claude 的 skills" in lines[1]
         for skill in ("srs-generator", "sad-generator", "swdd-generator", "swuv"):
             assert (user / ".claude" / "skills" / skill / "SKILL.md").exists()
         assert not (user / ".codex").exists()                                     # Codex not used, not installed
         assert entry.resolve() == CODE_ROOT.resolve() and (entry / "SKILL.md").exists()
-        again = setup.run(h, shortcut=False)
+        again = setup.run(h, shortcut=False, cscope=False)
         assert "已存在，未改动" in again[0] and any("skill 入口已就绪" in x for x in again)
         assert all("已一致" in x for x in again if x.startswith("skills"))
     finally:

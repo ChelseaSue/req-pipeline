@@ -44,8 +44,9 @@ def test_review_data_shows_both_proposals_reviews_and_suggestion(backend, tmp_pa
     r["design"]["A"]["file"] = str(tmp_path / "A.md")
     backend.store().save(r)
     assert backend.proposal_text(rid, "A").startswith("# 方案 A")
-    assert [{k: v for k, v in it.items() if k != "key"} for it in backend.attention()] == \
-        [{"id": rid, "title": "t", "status": "pending_approval", "text": "待审核"}]
+    shown = ("id", "title", "status", "text", "label", "url")      # the shared 任务列表 counts by label, opens url
+    assert [{k: it[k] for k in shown} for it in backend.attention()] == \
+        [{"id": rid, "title": "t", "status": "pending_approval", "text": "待审核", "label": "待审核", "url": f"/req/{rid}"}]
 
 
 def test_approve_selects_proposal_keeps_comment_and_kicks(backend):

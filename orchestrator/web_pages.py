@@ -1,4 +1,4 @@
-"""软件开发工作台 pages, UI v4 (req-pipeline-ui-design-v4): 任务列表 · 新建任务 · 任务详情 · 项目信息 · 数据统计.
+"""软件研发工作台 pages, UI v4 (req-pipeline-ui-design-v4): 任务列表 · 新建任务 · 任务详情 · 项目信息 · 数据统计.
 
 Only widgets live here; what is shown comes from web.Backend, webdata (item -> display data) and stats.
 Routes: /  任务列表 · /new 新建任务（单条录入 | 批量导入）· /upload -> /new?tab=batch · /req/<id> 任务详情 ·
@@ -25,14 +25,25 @@ from orchestrator.store import (KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT
                                 normalize_skip, skip_text)
 from orchestrator.web_style import CSS, PRIMARY
 
-NAV = (("任务列表", "/"), ("新建任务", "/new"), ("项目信息", "/project"), ("数据统计", "/stats"))
+# The four blocks in the side bar (UI v5); a block without a target is not built yet and shows greyed out
+# 任务列表 is shared by every board (user request 2026-12-19: they share one processing slot, so one list shows
+# who holds it and who comes next); the blocks keep their own pages (new task, statistics, documents)
+BLOCKS = (("dev", "开发", "code", "/new"), ("design", "设计", "account_tree", "/design/new"), ("verify", "验证", "task_alt", ""),
+          ("integrate", "集成", "merge_type", ""))
+# the pages of each block, as tabs at the top; a page not listed here (task details) belongs to the block of its tab
+BLOCK_TABS = {"tasks": (("任务列表", "/"),),
+              "dev": (("新建任务", "/new"), ("数据统计", "/stats")),
+              "design": (("新建设计", "/design/new"), ("设计文档", "/design/docs")),
+              "project": (("项目信息", "/project"),)}
+BOARD_TEXT = {"dev": "开发", "design": "设计"}
 # fields shown outside "其他…属性" on the entry form and in 修改任务信息 (the rest is folded away)
 PRIMARY_FIELDS = {"requirement": ("type", "nfr_category", "function_module"),
                   "bug": ()}
 OPEN_TEXTAREAS = {"requirement": ("description", "verification_criteria"),
                   "bug": ("description", "expected", "steps", "verification_criteria")}
 CURRENT_STATUS = {"": "全部状态", "running": "执行中", "new": "排队中", "pending_approval": "待审核",
-                  "paused": "已暂停", "blocked": "阻塞", "pending_acceptance": "待验收"}
+                  "paused": "已暂停", "blocked": "阻塞", "pending_acceptance": "待验收",
+                  "draft": "待确认（设计）", "failed": "生成失败（设计）"}
 HISTORY_STATUS = {"": "全部状态", "done": "已完成", "push_pending": "未推送", "rejected": "已拒绝",
                   "cancelled": "已取消", "unrelated": "与软件无关"}
 PAGE_SIZE = 20
@@ -76,23 +87,85 @@ def register_pages(backend: Any) -> None:
 
     # ================================================================== building blocks
     def frame(title: str, active: str) -> None:
-        ui.page_title(f"{title} · 软件开发工作台")
+        """Every page: the side bar with the four blocks and 项目信息, the top bar with the block's pages, the update
+        notice and 当前工程 (the project new tasks go into)."""
+        ui.page_title(f"{title} · 软件研发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
-        with ui.header().classes("wb-header items-center px-16 no-wrap"):
-            with ui.row().classes("wb-brand items-center no-wrap"):
-                with ui.element("div").classes("wb-logo"):
-                    ui.icon("bar_chart").classes("text-2xl")
-                ui.label("软件开发工作台")
-            with ui.row().classes("wb-nav items-center gap-2 no-wrap"):
-                for text, target in NAV:
+        block = next((b for b, tabs in BLOCK_TABS.items() if any(t == active for _, t in tabs)), "tasks")
+        # no value: open on wide screens, folded behind the ☰ button below 900 px
+        with ui.left_drawer(fixed=True).props("width=224 breakpoint=900 bordered").classes(
+                "wb-side") as drawer:
+            with ui.column().classes("w-full h-full no-wrap gap-0"):
+                with ui.row().classes("wb-brand items-center no-wrap"):
+                    with ui.element("div").classes("wb-logo"):
+                        ui.icon("bar_chart").classes("text-xl")
+                    ui.label("软件研发工作台")
+                with ui.column().classes("w-full gap-1 wb-blocks"):
+                    side_item("任务列表", "format_list_bulleted", "/", block == "tasks")
+                    ui.element("div").classes("wb-side-sep")
+                    for key, text, icon, target in BLOCKS:
+                        side_item(text, icon, target, key == block)
+                ui.space()
+                with ui.column().classes("w-full gap-1 wb-blocks wb-side-foot"):
+                    side_item("项目信息", "tune", "/project", block == "project")
+        # after the drawer, which sets its own view: the side bar runs the full height, the top bar starts beside it
+        ui.context.client.layout.props('view="lHh Lpr lFf"')
+        with ui.header().classes("wb-header items-center no-wrap"):
+            ui.button(icon="menu", on_click=drawer.toggle).props("flat round").classes("wb-menu-btn")
+            with ui.row().classes("wb-nav items-center no-wrap gap-0"):
+                for text, target in BLOCK_TABS[block]:
                     ui.link(text, target).classes("active" if target == active else "")
             ui.space()
             update_notice()
-            with ui.button("菜单").classes("wb-outline wb-menu-btn").props("unelevated"):
-                with ui.menu():
-                    for text, target in NAV:
-                        ui.menu_item(text, on_click=lambda _=None, t=target: ui.navigate.to(t))
+            current_project(active)
+
+    def side_item(text: str, icon: str, target: str, on: bool) -> None:
+        if not target:                          # a block that is not built yet
+            with ui.row().classes("wb-block off items-center no-wrap"):
+                ui.icon(icon).classes("text-2xl")
+                ui.label(text)
+                ui.tooltip("建设中，后续版本提供")
+            return
+        with ui.link(target=target).classes("wb-block items-center no-wrap" + (" on" if on else "")):
+            ui.icon(icon).classes("text-2xl")
+            ui.label(text)
+
+    def current_project(active: str) -> None:
+        """当前工程: the project new tasks go into (it was 录入使用的工程 on the 项目信息 page). Changing it on 新建任务
+        reloads the form for the new project, after saying that what was typed there is lost."""
+        names = list(backend.cfg()["projects"])
+        with ui.row().classes("items-center gap-3 no-wrap wb-current"):
+            ui.label("当前工程").classes("wb-muted wb-hide-narrow")
+            if not names:
+                btn("登记工程", lambda: ui.navigate.to("/project?new=1"), "soft")
+                return
+            now = backend.default_project()
+
+            def switch(name: str) -> None:
+                backend.set_entry_project(name)
+                if active == "/new":
+                    ui.navigate.reload()
+                else:
+                    ui.notify(f"当前工程改为 {name}：新任务将录入到这个工程", type="positive")
+
+            def changed(e: Any) -> None:
+                if not e.value or e.value == backend.default_project():
+                    return
+                if active != "/new":
+                    switch(e.value)
+                    return
+                with ui.dialog() as dlg, ui.card().classes("wb-card gap-4").style("max-width:640px;width:92vw"):
+                    ui.label(f"切换到工程 {e.value}").classes("wb-h2 text-2xl")
+                    ui.label("新建任务页会按新工程重新加载，这里还没提交的输入会丢失。").classes("wb-pre")
+                    with ui.row().classes("w-full justify-end gap-3"):
+                        btn("返回", lambda: (dlg.close(), sel.set_value(now)))
+                        btn("切换", lambda: (dlg.close(), switch(e.value)), "primary")
+                dlg.props("persistent")
+                dlg.open()
+
+            sel = ui.select({n: n for n in names}, value=now, on_change=changed).props("outlined dense").classes(
+                "wb-current-select")
 
     def update_notice() -> None:
         """程序已更新 · 重启服务 in the header while the code on disk differs from the code this server runs."""
@@ -108,7 +181,7 @@ def register_pages(backend: Any) -> None:
 
     def ask_restart(holder: Any) -> None:
         with holder:
-            confirm_dialog("重启软件开发工作台", [
+            confirm_dialog("重启软件研发工作台", [
                 "程序代码已更新，重启网页服务后新版本才生效。",
                 "重启需要几秒：所有打开的工作台窗口会断开，随后自动刷新；其他窗口里还没提交的输入会丢失。",
                 "后台处理不受影响：正在执行的步骤照常做完，之后自动换用新代码继续。"], "确认重启",
@@ -119,7 +192,7 @@ def register_pages(backend: Any) -> None:
         with holder:
             with ui.dialog().props("persistent") as wait, ui.card().classes("wb-card items-center gap-3 p-8"):
                 ui.spinner(size="xl")
-                ui.label("正在重启软件开发工作台…").classes("wb-h2 text-2xl")
+                ui.label("正在重启软件研发工作台…").classes("wb-h2 text-2xl")
                 ui.label("先检查新代码能否正常加载，新版本启动后页面自动刷新。").classes("wb-muted")
             wait.open()
         problem = await run.io_bound(backend.restart_server)     # loading the new code takes a few seconds
@@ -128,7 +201,7 @@ def register_pages(backend: Any) -> None:
                 wait.close()
                 with ui.dialog() as dlg, ui.card().classes("wb-card gap-3").style("max-width:860px;width:92vw"):
                     ui.label("没有重启").classes("wb-h2 text-2xl")
-                    ui.label("软件开发工作台继续使用当前版本。修正后再点「重启服务」。").classes("wb-muted")
+                    ui.label("软件研发工作台继续使用当前版本。修正后再点「重启服务」。").classes("wb-muted")
                     ui.label(problem).classes("wb-pre text-red-700")
                     btn("关闭", dlg.close)
                 dlg.open()
@@ -144,7 +217,7 @@ def register_pages(backend: Any) -> None:
                       if (t.includes('{expected}')) {{ location.reload(); return; }}
                     }} catch (e) {{}}
                   }}
-                  alert('软件开发工作台 90 秒内没有重新启动，请看工作目录 runs/serve.log');
+                  alert('软件研发工作台 90 秒内没有重新启动，请看工作目录 runs/serve.log');
                 }})();""")
 
     @contextmanager
@@ -407,10 +480,17 @@ def register_pages(backend: Any) -> None:
     # ================================================================== 任务列表
     @ui.page("/")
     def list_page(tab: str = "current", q: str = "", project: str = "", kind: str = "", status: str = "",
-                  page_no: int = 1) -> None:
+                  page_no: int = 1, board: str = "") -> None:
+        """The 任务列表 of every board: processing first, then the queue in the order it runs, then the rest."""
         frame("任务列表", "/")
         st = {"tab": tab if tab in ("current", "history") else "current", "q": q, "project": project,
-              "kind": kind, "status": status, "page": max(1, page_no)}
+              "board": board if board in BOARD_TEXT else "", "kind": kind, "status": status, "page": max(1, page_no)}
+
+        def kinds() -> dict[str, str]:
+            from orchestrator.design import KIND_TITLE
+            dev = {"requirement": "需求", "bug": "问题"}
+            return {"": "全部类型", **({} if st["board"] == "design" else dev),
+                    **({} if st["board"] == "dev" else dict(KIND_TITLE))}
 
         def remember() -> None:              # the filters live in the address, so 返回 brings them back
             ui.navigate.history.replace("/?" + urlencode({k if k != "page" else "page_no": v
@@ -426,22 +506,30 @@ def register_pages(backend: Any) -> None:
                     continue
                 if st["project"] and r["project"] != st["project"]:
                     continue
+                if st["board"] and r["board"] != st["board"]:
+                    continue
                 if st["kind"] and r["raw_kind"] != st["kind"]:
                     continue
                 s = st["status"]
-                if s == "running" and (r["status"] in ("new", "pending_approval", "paused", "blocked", "pending_acceptance")):
+                if s == "running" and not r["running"]:
+                    continue
+                if s == "new" and not r["queue_no"]:          # 排队中: development "new", design "queued"
                     continue
                 if s == "push_pending" and not r["push_pending"]:
                     continue
-                if s not in ("", "running", "push_pending") and r["status"] != s:
+                if s not in ("", "running", "new", "push_pending") and r["status"] != s:
                     continue
                 out.append(r)
             return out
 
         with page():
-            with ui.row().classes("w-full items-center"):
-                ui.label("任务列表").classes("wb-title")
+            with ui.row().classes("w-full items-center gap-3"):
+                with ui.column().classes("gap-1"):
+                    ui.label("任务列表").classes("wb-title")
+                    ui.label("开发、设计任务共用一个处理位置，同一时间只处理一个；排队的按实际执行顺序标出第几位。"
+                             ).classes("wb-muted")
                 ui.space()
+                btn("新建设计", lambda: ui.navigate.to("/design/new"))
                 btn("新建任务", lambda: ui.navigate.to("/new"), "primary")
             stall_banner()
             with card("gap-5"):
@@ -451,20 +539,30 @@ def register_pages(backend: Any) -> None:
                     refresh()
                 tabs({"current": "当前任务", "history": "历史任务"}, st["tab"], set_tab)
                 with ui.element("div").classes("w-full").style(
-                        "display:grid;grid-template-columns:2fr 1.1fr .9fr 1fr;gap:16px 24px") as filters:
+                        "display:grid;grid-template-columns:2fr .8fr 1.1fr 1fr 1fr;gap:16px 24px") as filters:
                     filters.classes("wb-grid-filters")
                     with labeled("搜索"):
                         ui.input(placeholder="搜索任务编号、来源 ID 或标题", value=st["q"],
                                  on_change=lambda e: (st.update(q=e.value or "", page=1), refresh())
                                  ).props("outlined dense clearable").classes("w-full")
+
+                    def set_board(v: str) -> None:
+                        st.update(board=v or "", page=1)
+                        if st["kind"] not in kinds():
+                            st["kind"] = ""
+                        kind_sel.set_options(kinds(), value=st["kind"])
+                        refresh()
+                    with labeled("板块"):
+                        ui.select({"": "全部板块", **BOARD_TEXT}, value=st["board"], on_change=lambda e: set_board(e.value)
+                                  ).props("outlined dense").classes("w-full")
                     with labeled("工程"):
                         ui.select({"": "全部工程", **{n: n for n in backend.cfg()["projects"]}}, value=st["project"],
                                   on_change=lambda e: (st.update(project=e.value or "", page=1), refresh())
                                   ).props("outlined dense").classes("w-full")
                     with labeled("类型"):
-                        ui.select({"": "全部类型", "requirement": "需求", "bug": "问题"}, value=st["kind"],
-                                  on_change=lambda e: (st.update(kind=e.value or "", page=1), refresh())
-                                  ).props("outlined dense").classes("w-full")
+                        kind_sel = ui.select(kinds(), value=st["kind"] if st["kind"] in kinds() else "",
+                                             on_change=lambda e: (st.update(kind=e.value or "", page=1), refresh())
+                                             ).props("outlined dense").classes("w-full")
                     with labeled("状态"):
                         status_sel = ui.select(CURRENT_STATUS if st["tab"] == "current" else HISTORY_STATUS,
                                                value=st["status"],
@@ -476,18 +574,19 @@ def register_pages(backend: Any) -> None:
                 def todo() -> None:
                     if st["tab"] != "current":
                         return
-                    items = backend.attention()
+                    items = [it for it in backend.attention()      # the board chosen in the filter only
+                             if not st["board"] or it["url"].startswith("/design/") == (st["board"] == "design")]
                     if not items:
                         return
-                    counts = {"待审核": 0, "阻塞": 0, "待验收": 0, "未推送": 0}
-                    for it in items:
-                        counts["未推送" if it["status"] == "done" else wd.label(it["status"])] += 1
+                    counts: dict[str, int] = {}
+                    for it in items:                        # 待审核 / 阻塞 / 待验收 / 未推送 / 待确认 / 生成失败
+                        counts[it["label"]] = counts.get(it["label"], 0) + 1
                     first = items[0]                        # oldest first: 处理 opens it, the banner then moves on
                     what = "、".join(f"{k} {n} 项" for k, n in counts.items() if n)
                     hint = (f"{what}；先处理 {first['id']} {first['title']}" if len(items) > 1
                             else f"{first['id']} {first['title']}（{what.split(' ')[0]}）")
                     with banner(f"{len(items)} 项需要人工处理", hint, "amber"):
-                        btn("处理", lambda: ui.navigate.to(f"/req/{first['id']}"), "primary")
+                        btn("处理", lambda: ui.navigate.to(first["url"]), "primary")
                         btn("忽略", dismiss_todo).tooltip("这次不再提醒；任务之后又需要处理时会重新提醒")
 
                 def dismiss_todo() -> None:              # defined before todo() first draws the banner (lesson 41)
@@ -505,25 +604,33 @@ def register_pages(backend: Any) -> None:
                     with ui.element("div").classes("w-full overflow-auto"):
                         with ui.element("table").classes("wb-table"):
                             with ui.element("tr"):
-                                for h in ("编号", "标题", "类型", "工程", "状态 / 当前阶段", "编译 / 单元验证失败", "更新时间"):
+                                for h in ("编号", "标题", "板块", "类型", "工程", "状态 / 当前阶段", "编译 / 单元验证失败", "更新时间"):
                                     with ui.element("th"):
                                         ui.label(h)
                             for r in shown:
                                 with ui.element("tr").classes("clickable").on(
-                                        "click", lambda _=None, i=r["id"]: ui.navigate.to(f"/req/{i}")):
+                                        "click", lambda _=None, u=r["url"]: ui.navigate.to(u)):
                                     with ui.element("td"):
                                         ui.label(r["id"]).classes("id")
                                     with ui.element("td"):
                                         ui.label(r["title"])
                                     with ui.element("td"):
+                                        ui.label(BOARD_TEXT[r["board"]]).classes("wb-nowrap")
+                                    with ui.element("td"):
                                         ui.label(r["kind"])
                                     with ui.element("td"):
                                         ui.label(r["project"])
                                     with ui.element("td"):
-                                        with ui.row().classes("gap-2 no-wrap"):
+                                        with ui.row().classes("gap-2 no-wrap items-center"):
                                             chip(r["status_text"], "green" if r["status"] == "done" else r["tone"])
                                             if r["push_pending"]:
                                                 chip("未推送", "amber")
+                                            if r["queue_no"]:
+                                                ui.label(f"第 {r['queue_no']} 位").classes("wb-small wb-nowrap")
+                                            elif r["running"]:
+                                                ui.label("处理中").classes("wb-small wb-nowrap text-primary")
+                                        if r["note"]:
+                                            ui.label(r["note"]).classes("wb-small")
                                     with ui.element("td"):
                                         ui.label(r["fails"])
                                     with ui.element("td"):
@@ -565,7 +672,7 @@ def register_pages(backend: Any) -> None:
                      lambda v: ui.navigate.to(f"/new?tab={v}&kind={kind}"))
                 if not project or problems:
                     with banner("未设置工程" if not project else f"工程 {project} 不可用",
-                                "在顶部「项目信息」登记工程，并设为「录入使用的工程」后再新建任务。" if not project
+                                "在左下角「项目信息」登记工程，并在右上角「当前工程」里选中它，再新建任务。" if not project
                                 else "；".join(problems), "amber"):
                         btn("项目信息", lambda: ui.navigate.to("/project"))
                 if tab == "single":
@@ -1449,19 +1556,12 @@ def register_pages(backend: Any) -> None:
                 save_top = btn("保存项目信息", lambda: save(), "primary")
             problems_box = ui.column().classes("w-full wb-box")
             with card():
-                with ui.row().classes("w-full items-center gap-8 wb-cols"):
-                    with ui.row().classes("items-center gap-3 no-wrap").style("flex:1.3"):
-                        ui.label("查看或编辑工程").classes("wb-inline-label")
-                        ui.select({n: n for n in registered}, value=name if name in registered else None,
-                                  on_change=lambda e: ui.navigate.to(f"/project?name={e.value}") if e.value != name else None
-                                  ).props("outlined dense").classes("grow")
-                        btn("新增工程", lambda: ui.navigate.to("/project?new=1"))
-                    with ui.row().classes("items-center gap-3 no-wrap").style("flex:1"):
-                        ui.label("录入使用的工程").classes("wb-inline-label")
-                        ui.select({n: n for n in registered}, value=backend.default_project(),
-                                  on_change=lambda e: (backend.set_entry_project(e.value),
-                                                       ui.notify(f"新任务将录入到工程 {e.value}", type="positive"))
-                                  ).props("outlined dense").classes("grow")
+                with ui.row().classes("w-full items-center gap-3 no-wrap"):     # 当前工程 is in the top bar
+                    ui.label("查看或编辑工程").classes("wb-inline-label")
+                    ui.select({n: n for n in registered}, value=name if name in registered else None,
+                              on_change=lambda e: ui.navigate.to(f"/project?name={e.value}") if e.value != name else None
+                              ).props("outlined dense").classes("grow").style("max-width:520px")
+                    btn("新增工程", lambda: ui.navigate.to("/project?new=1"))
             notice = ui.column().classes("w-full gap-3 wb-box")
             with card("gap-4"):
                 ui.label("工程与分支").classes("wb-h2 text-2xl")
@@ -1580,7 +1680,7 @@ def register_pages(backend: Any) -> None:
                     banner(f"工程 {v['registered']} 写在 projects.yaml 里", "页面只展示、不修改，请直接编辑该文件。", "blue")
                 elif not v["registered"]:
                     with banner("这个工程还没有登记", "检查下面识别出的信息（可以修改），然后点「保存项目信息」，"
-                                "保存后才能设为录入使用的工程。", "amber"):
+                                "保存后才能在右上角「当前工程」里选它。", "amber"):
                         btn("保存项目信息", lambda: save(), "primary")
             save_top.set_enabled(not v["readonly"])
             with box:
@@ -2163,6 +2263,14 @@ def register_pages(backend: Any) -> None:
                         ui.label(stats.duration_text(t["waits"][key]))
                 btn("口径与数据覆盖 ›", lambda: coverage_dialog(None), "link")
 
+    # ================================================================== 设计板块 (web_design.py)
+    from types import SimpleNamespace
+
+    from orchestrator.web_design import register_design_pages
+    register_design_pages(backend, SimpleNamespace(
+        frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, tabs=tabs,
+        confirm_dialog=confirm_dialog, error_box=error_box, dialog_head=dialog_head, native_pick=native_pick,
+        stall_banner=stall_banner))
 
 def _hm(iso: str) -> str:
     try:

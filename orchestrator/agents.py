@@ -203,7 +203,8 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
         cmd += _codex_args(spec, policy, workdir, schema_path, out_path)
         stdin_text = f"## 规则\n{rules}\n\n## 任务\n{prompt}" if rules else prompt
 
-    popen_kw: dict[str, Any] = {"env": {**os.environ, **(spec.env or {})}}
+    from orchestrator.cscope_tool import tool_env            # TMPDIR + PATH for the Windows cscope (swdd-generator)
+    popen_kw: dict[str, Any] = {"env": tool_env({**os.environ, **(spec.env or {})})}
     if os.name == "nt":
         popen_kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:

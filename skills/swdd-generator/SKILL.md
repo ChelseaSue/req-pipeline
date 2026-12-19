@@ -1,6 +1,6 @@
 ---
 name: swdd-generator
-description: 软件详细设计文档（SWDD）生成工具。用于根据嵌入式模块源代码自动生成符合ASPICE/ISO26262标准的软件详细设计文档。当用户需要：(1)生成软件详细设计文档 (2)创建模块设计文档 (3)编写函数接口设计 (4)生成静态图/时序图/流程图 (5)编写External/Internal函数设计 时使用此skill。支持自动生成Mermaid图表、PlantUML序列图、函数原型表格、变量定义表格等标准格式。本skill会严格遵守用户提供的参考文档格式要求。另有增量更新模式：调用方指定模块时不搜索、不提问，已有SWDD原地更新（未改动函数编号不变），只出Markdown，并与SAD核对设计偏差。
+description: 软件详细设计文档（SWDD）生成工具。用于根据嵌入式模块源代码自动生成符合ASPICE/ISO26262标准的软件详细设计文档。当用户需要：(1)生成软件详细设计文档 (2)创建模块设计文档 (3)编写函数接口设计 (4)生成静态图/时序图/流程图 (5)编写External/Internal函数设计 时使用此skill。支持自动生成Mermaid图表、PlantUML序列图、函数原型表格、变量定义表格等标准格式。本skill会严格遵守用户提供的参考文档格式要求。另有增量更新模式：调用方指定模块时不搜索、不提问，已有SWDD原地更新（未改动函数编号不变），只出Markdown，并与SAD核对设计偏差。另有工作台调用模式：软件研发工作台的设计任务按 design_job.json 为单个模块非交互地生成或更新SWDD。可按 AU-QR-R&D-042 模板输出 SAD 组件↔详设单元的追溯矩阵（xlsx）。
 ---
 
 # SWDD Generator Skill
@@ -41,6 +41,10 @@ find . -maxdepth 6 -type d -name "{模块名}" \
 | `{模块名}` | 用户输入，保持不变 | `AINCU` / `ADIAP` |
 
 `{文档前缀}` 极少需要与 `{项目根}` 不同；若项目有自定义约定，由用户在开始时明确指示覆盖默认值。
+
+**模块名只取目录名**：`{模块名}` 就是 `{模块路径}` 的最后一级目录名（大小写保持原样），输出目录 `swdd/{模块名}/`、
+文件名、`{模块名}_unit_NN`、图片名都用它。**不以文件名作为模块名**：目录下的 `.c` / `.h` 文件（如 `bl_desc.c`、
+`bl_desc_adapter.c`）都属于这一个模块，不按文件名拆成或命名为模块；需要按文件分组时只作为步骤 5 的子组件，在文档内分组。
 
 ### 步骤 3 — 源文件枚举（不对文件名做任何假设）
 
@@ -110,7 +114,7 @@ cscope -dL -3 函数名 | awk '{print $1}' | sort -u
   - 改动的函数：按现行源码重画流程图、重新编号分支、更新函数属性表（Branch No 等）；
   - 新增的函数：按 External / Internal 追加到 2.7 / 2.8 末尾，Unit ID 顺延；
   - 删除的函数：按"删除函数后必须全局重编号"处理，并在变更摘要里列出；
-  - 2.3 文件表、2.4 静态图与总览表、2.5 数据设计、2.6 动态行为、3.3 追溯同步更新。
+  - 2.3 文件表、2.4 静态图与总览表、2.5 数据设计、2.6 动态行为、3.3 追溯同步更新（§3.3 对应表与 2.4.2 的单元逐一对应）。
 
   没有 SWDD 时按常规流程生成整份文档，上面前三条仍然适用。
 - **强制规范和流程图规则照常适用**：下游 `swuv` 以流程图的分支编号为锚点派生用例，编号规则出错，单元验证就会被打回。
@@ -123,6 +127,37 @@ cscope -dL -3 函数名 | awk '{print $1}' | sort -u
 说明这是更新 SAD 时已经采纳的调整，**不算设计偏差**，作为"说明"单独列出即可。
 
 **完成后**：给出变更摘要：各模块的 SWDD 路径；新增、修改、删除的单元；设计偏差清单（没有就写"无"）。
+
+---
+
+## 工作台调用模式（设计任务，按模块生成）
+
+**适用**：软件研发工作台「设计 → 软件详细设计」任务。工作台每次只给**一个模块**，提示里给出任务文件 `design_job.json` 的路径。
+与增量更新模式的规则相同（不搜索、不提问、只出 Markdown 和图源、已有 SWDD 原地更新、强制规范照常适用），区别如下：
+
+- **先读任务文件**：
+  - `module.name` / `module.path`：模块名和源码目录（绝对路径），不要再按 §0 步骤 1 搜索；
+    `module.name` 就是源码目录名，文档里的模块名一律用它，不要从文件名另取；
+  - `project_root`：工程根目录，用来找调用者（External / Internal 划分）；
+  - `prefix`：文档前缀；
+  - `output.dir` + `output.md`：输出文件，图源放在 `output.dir/img/`；
+  - `existing`：为 true 时这份 SWDD 已经存在，按增量更新模式原地更新，未改动函数的章节、Unit ID 和分支编号不变；
+  - `sad`：SAD 路径，空字符串表示没有 SAD，不做设计偏差核对，也不要新建 SAD；
+  - `inputs` 里 `key` 为 `supplements` 的是补充资料（如参考样例），只作参考。
+- **只读源码**：不得修改 `project_root` 下的任何文件，只写 `output.dir`。
+- **cscope 数据库不写进工程**：源文件清单已在 `cscope.files`，用
+  `cscope -bqk -i <cscope.files> -f <cscope.db>` 建库，用 `cscope -d -f <cscope.db> -L3 <函数名>` 查调用者。
+  cscope 读不了带空格的路径，工作台已把这类目录换成不带空格的链接：结果里的路径以 `cscope.path_map` 的某个键开头时，
+  换回对应的真实目录再写进文档；`cscope.left_out` 里的文件（文件名本身带空格）不在库里，要用 Grep / Read 补查。
+  在 PowerShell 里运行时 `-q` 可能提示 `ignoring -q option`，不影响查询。
+  cscope 不可用时改用 Grep 搜索调用关系，并在结果的 `notes` 里说明。
+- **多个 `.c` 的模块**：按 SAD 的组件划分处理；没有 SAD 或 SAD 没有区分子组件时视为单组件，不询问。
+- **推不出的信息标 TBD**：源码里得不到的内容（如 ASIL 等级、3.3 追溯的需求编号、标定参数的来源）写 `【TBD-待补充：…】`，
+  在结果的 `new_gaps` 里逐条列出，不要编造。
+- **§3.3 对应表**：`sad` 不为空时，每个单元填它所属 SAD 组件的组件ID 和组件名（取自 SAD 组件定义表，ID 原样照抄）；
+  `sad` 为空时组件两列写 `【TBD-待补充：SAD 组件】`。工作台按全部模块的 §3.3 表生成 042 追溯矩阵。
+- **不渲染图、不转 Word**：工作台随后用本 skill 的 `scripts/extract_diagrams.py` 和 `scripts/md_to_docx.py` 完成。
+- **结果**按提示要求的 JSON 返回：输出路径、摘要、单元数、TBD 条数、与 SAD 的设计偏差（每项写明 SAD 怎么说、代码实际怎样）、新缺口和说明。
 
 ---
 
@@ -1037,6 +1072,11 @@ The coding specification adopts the "Coding Specification for Handwritten Code (
 ```
 Establish bidirectional traceability relationships between software architecture elements and software detailed design units through Rectify. The above linking relationships are implemented through model/code names and IDs of software detailed design units.
 
+| SAD Component ID | SAD Component Name | Unit ID | Unit Name |
+|------------------|--------------------|---------|-----------|
+| {SAD 组件ID} | {SAD 组件名} | {模块名}_unit_01 | {函数1} |
+| {SAD 组件ID} | {SAD 组件名} | {模块名}_unit_02 | {函数2} |
+
 **Consistency Requirements:**
 - Linking relationships: The links described in the above traceability relationships are available and correct
 - Version matching: The versions of reviewed software requirements specifications, architecture design specifications, detailed design specifications, models, and code are correct and match
@@ -1655,6 +1695,7 @@ MD文档中的表格必须符合标准Markdown格式：
 |------|------|------|
 | `md_to_docx.py` | MD → DOCX 转换（自动多级标题编号、嵌入 PNG 图片） | `python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd [模块名]` |
 | `extract_diagrams.py` | 从 MD 提取 mermaid/plantuml 并渲染 PNG | `python ~/.claude/skills/swdd-generator/scripts/extract_diagrams.py --swdd-root ./swdd --module 模块名` |
+| `build_trace_matrix.py` | 按 AU-QR-R&D-042 模板输出追溯矩阵 xlsx（SAD 组件 ↔ 详设单元，正向 + 反向 + 覆盖率），读全部模块的 2.4.2 和 3.3 表 | `python ~/.claude/skills/swdd-generator/scripts/build_trace_matrix.py --swdd-root ./swdd --sad <sad.md> --template <042模板.xlsx> --out <软件详细设计追溯矩阵.xlsx>` |
 
 ### 外部工具依赖
 

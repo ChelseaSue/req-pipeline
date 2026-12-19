@@ -7,4 +7,7 @@ nicegui==4.1.0      # web page (workbench)
 openpyxl==3.1.5     # uploaded requirement sheets
 mammoth==1.9.0      # Word (.docx) SRS/SAD -> Markdown (built-in converter)
 markdownify==0.14.1 # HTML -> Markdown for the above
+python-docx>=1.1    # design board Word output: the skills' build_*_docx.py / md_to_docx.py run with this Python
+Pillow>=10.0        # same (images in the Word files)
+cairosvg>=2.7       # SWDD Word output: extract_diagrams.py turns SVG diagrams into PNG (needs the Cairo library)
 # optional, better Word conversion when installed: pypandoc_binary==1.15 (bundles pandoc, ~38 MB)

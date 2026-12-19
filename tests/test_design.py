@@ -1,0 +1,516 @@
+"""设计板块 (user request 2026-12-18): DS-xxx tasks generating SRS / SAD, sharing the processing slot with development."""
+import json
+from pathlib import Path
+
+import pytest
+
+from orchestrator import control
+from orchestrator.agents import AgentResult
+from orchestrator.config import Home
+from orchestrator.design import (DesignFlow, DesignStore, ActionError, gap_rows, load_decisions, merge_scan,
+                                 plantuml_shim, problems_before_start, scan)
+from orchestrator.fake import FakeExecutor, fake_design_runner
+from orchestrator.machine import Workflow
+from orchestrator.scheduler import Scheduler
+from orchestrator.store import Store
+
+
+def project_dir(tmp_path: Path) -> Path:
+    root = tmp_path / "proj"
+    for rel in ("系统需求/SYS-001 系统功能需求.docx", "软件需求/AU-QR-R&D-027 软件需求规范模板.docx",
+                "软件架构/AU-QR-R&D-032 软件架构设计.doc", "通信矩阵/CAN_Matrix.xlsx", "HSI/端口定义.xlsx",
+                "src/main.c"):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    return root
+
+
+class FakeScripts:
+    def __init__(self, gates_ok=True):
+        self.calls, self.gates_ok = [], gates_ok
+
+    def run(self, skill, script, args, path_first=None, timeout=900):
+        self.calls.append((skill, script, args, path_first))
+        if script in ("trace_check.py", "layer_check.py"):
+            return (0 if self.gates_ok else 1), ("PASS" if self.gates_ok else "未覆盖需求 2 条")
+        if script == "render_diagrams.py":
+            Path(args[args.index("--rendered-md") + 1]).write_text("rendered", encoding="utf-8")
+            return 0, ""
+        if script.startswith("build_"):
+            Path(args[args.index("--out") + 1]).write_bytes(b"docx")
+            return 0, ""
+        return 0, ""
+
+    def plantuml(self):
+        return "C:/shim", ""
+
+    def to_docx(self, src, out_dir):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        p = out_dir / (src.stem + ".docx")
+        p.write_bytes(b"docx")
+        self.calls.append(("convert", src.name))
+        return p
+
+
+@pytest.fixture
+def env(tmp_path):
+    h = Home(tmp_path / "home")
+    h.root.mkdir(parents=True)
+    root = project_dir(tmp_path)
+    store = DesignStore(h)
+    scripts = FakeScripts()
+    flow = DesignFlow(store, {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}}}, runner=fake_design_runner,
+                      scripts=scripts)
+    return h, root, store, flow, scripts
+
+
+def make_task(store, root, kind="joint", word=False, out=None):
+    found = scan(kind, root)
+    assert not found["error"], found["error"]
+    inputs = merge_scan({}, found["inputs"])
+    return store.create(kind=kind, title="诊断服务", project="", root=str(root),
+                        output_dir=str(out or root / "design"), word=word, inputs=inputs)
+
+
+def run_all(flow, limit=20):
+    for _ in range(limit):
+        if not flow.tick():
+            return
+
+
+def test_scan_finds_inputs_with_the_skills_scripts_and_keeps_hand_picked_files(env, tmp_path):
+    h, root, store, flow, _ = env
+    found = scan("joint", root)
+    ins = found["inputs"]
+    assert ins["system_req"] == [(root / "系统需求/SYS-001 系统功能需求.docx").as_posix()]
+    assert ins["sad_template"] == [(root / "软件架构/AU-QR-R&D-032 软件架构设计.doc").as_posix()]
+    assert ins["code_root"] == [(root / "src").as_posix()]              # a folder, from the main.c marker
+    assert ins["comm_matrix"] and ins["hsi"]
+    manual = {"system_req": {"paths": ["D:/other/SYS.docx"], "candidates": [], "source": "手动选择"}}
+    rows = merge_scan(manual, ins)
+    assert rows["system_req"]["paths"] == ["D:/other/SYS.docx"] and rows["system_req"]["source"] == "手动选择"
+    assert rows["sad_template"]["source"] == "脚本匹配"
+    two = merge_scan({}, {**ins, "system_req": ["a.docx", "b.docx"]})
+    assert two["system_req"]["paths"] == [] and two["system_req"]["candidates"] == ["a.docx", "b.docx"]   # no guessing
+    assert "目录不存在" in scan("srs", tmp_path / "nope")["error"]
+
+
+def test_gaps_block_start_until_required_inputs_and_decisions_are_there(env):
+    h, root, store, flow, _ = env
+    task = make_task(store, root, kind="sad")                  # SAD needs an SRS: there is none in the project
+    rows = {r["key"]: r for r in gap_rows(task)}
+    assert rows["srs"]["state"] == "required"
+    assert rows["autosar"]["choice"] == ""                     # a decision nobody made yet
+    assert rows["brownfield"]["text"] == "只重构架构不改功能"     # appears because a code root was found
+    probs = problems_before_start(task)
+    assert any("软件需求规范" in p for p in probs) and any("AUTOSAR" in p for p in probs)
+    with pytest.raises(ActionError):
+        flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "采用 AUTOSAR Classic"}})
+    word = make_task(store, root, kind="srs", word=True)
+    word["inputs"]["srs_template"] = {"paths": [], "candidates": [], "source": ""}
+    assert any("027" in p for p in problems_before_start(word))   # Word needs the template
+
+
+def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env):
+    h, root, store, flow, scripts = env
+    task = make_task(store, root)
+    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "采用 AUTOSAR Classic"},
+                              "hara": {"choice": "na", "text": ""}})
+    assert store.load(task["id"])["status"] == "queued"
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t["history"][-1]
+    assert [h["to"] for h in t["history"]] == ["draft", "queued", "gen_srs", "gen_sad", "export", "done"]
+    srs, sad = Path(t["results"]["srs"]["md"]), Path(t["results"]["sad"]["md"])
+    assert srs.parent == root / "design" and srs.is_file() and sad.is_file()
+    job = json.loads((h.runs / t["id"] / "sad_job.json").read_text(encoding="utf-8"))
+    assert job["inputs"][0] == {"key": "srs", "label": "软件需求规范 SRS", "path": srs.as_posix(), "source": "步骤传递"}
+    assert {"key": "autosar", "label": "架构平台（是否采用 AUTOSAR）", "choice": "decision",
+            "text": "采用 AUTOSAR Classic"} in job["decisions"]
+    assert [g["name"] for g in t["results"]["sad"]["gates"]] == ["双向追溯", "分层自洽"]
+    assert all(g["ok"] for g in t["results"]["sad"]["gates"])
+    assert t["results"]["sad"]["tbd"] >= 1                     # counted from the document itself
+    assert load_decisions(h, "dir:" + root.as_posix().lower())["autosar"]["text"] == "采用 AUTOSAR Classic"
+    assert not any(c[1] == "render_diagrams.py" for c in scripts.calls)   # no Word asked
+
+
+def test_word_output_converts_a_doc_template_and_renders_with_the_plantuml_shim(env):
+    h, root, store, flow, scripts = env
+    task = make_task(store, root, kind="joint", word=True)
+    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t.get("fail_reason")
+    assert Path(t["results"]["srs"]["docx"]).is_file() and Path(t["results"]["sad"]["docx"]).is_file()
+    assert ("convert", "AU-QR-R&D-032 软件架构设计.doc") in scripts.calls      # .doc -> .docx first
+    renders = [c for c in scripts.calls if c[1] == "render_diagrams.py"]
+    assert renders and all(c[3] == "C:/shim" for c in renders)
+
+
+def test_a_failed_step_is_retried_from_that_step_and_cancel_stops_it(env):
+    h, root, store, flow, _ = env
+    calls = []
+
+    def flaky(agent, spec, prompt, **kw):
+        calls.append(prompt)
+        if "gen_sad" in str(kw["log_base"]) and len(calls) == 2:
+            return AgentResult(ok=False, error_kind="timeout", error="超时")
+        return fake_design_runner(agent, spec, prompt, **kw)
+    flow.runner = flaky
+    task = make_task(store, root)
+    flow.confirm(task["id"], {"autosar": {"choice": "na", "text": ""}})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "failed" and t["failed_step"] == "gen_sad" and "超时" in t["fail_reason"]
+    flow.retry(task["id"])
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done" and len(calls) == 3              # the SRS was not generated again
+    other = make_task(store, root, kind="srs")
+    flow.confirm(other["id"], {})
+    assert flow.cancel(other["id"]) == "已取消" and store.load(other["id"])["status"] == "cancelled"
+    third = make_task(store, root, kind="srs")
+    flow.confirm(third["id"], {})
+    flow.tick()                                                   # queued -> gen_srs
+    control.request(h.runs, third["id"], "cancel", "不要了")
+    flow.tick()
+    assert store.load(third["id"])["status"] == "cancelled"
+
+
+def test_design_and_development_share_one_processing_slot(env, tmp_path):
+    h, root, dstore, flow, _ = env
+    s = Store(h.requirements, h.events)
+    wf = Workflow(s, FakeExecutor(), 3, runs_dir=h.runs)
+    sched = Scheduler(wf, flow)
+    task = make_task(dstore, root, kind="srs")
+    flow.confirm(task["id"], {})                                   # queued first
+    t = dstore.load(task["id"])
+    t["queued_at"] = "2000-01-01T00:00:00+08:00"                  # (both in the same second otherwise)
+    dstore.save(t)
+    req = s.create(title="长按", description="d", acceptance_criteria=["c"], project="demo")
+    assert sched.tick() == f"{task['id']}: queued -> gen_srs"     # the earlier one starts
+    assert wf.tick() is None and s.load(req["id"])["status"] == "new"   # development waits while design runs
+    while dstore.load(task["id"])["status"] != "done":
+        sched.tick()
+    assert sched.tick() == f"{req['id']}: new -> design_a"
+    second = make_task(dstore, root, kind="srs")
+    flow.confirm(second["id"], {})
+    assert flow.tick() is None and dstore.load(second["id"])["status"] == "queued"   # and the other way round
+
+
+def test_plantuml_jar_runs_through_a_shim(tmp_path, monkeypatch):
+    h = Home(tmp_path / "home")
+    jar = tmp_path / "plantuml-mit-1.2025.8.jar"
+    jar.write_bytes(b"jar")
+    monkeypatch.setattr("orchestrator.design.shutil.which", lambda n: "C:/java/bin/java.exe" if n == "java" else None)
+    d, problem = plantuml_shim(h, {"tools": {"plantuml_jar": str(jar)}})
+    assert problem == "" and (Path(d) / "plantuml.cmd").read_text(encoding="utf-8").startswith('@"C:/java/bin/java.exe" -jar')
+    monkeypatch.setenv("PATH", str(jar))
+    assert plantuml_shim(h, {})[1] == ""                           # a jar listed on PATH counts too
+    monkeypatch.setenv("PATH", "")
+    assert "找不到 PlantUML" in plantuml_shim(h, {})[1]
+
+
+def test_a_removed_file_stays_out_after_a_rescan_and_sad_drafts_are_no_block_diagrams(tmp_path):
+    """User request 2026-12-19: an × after each file takes it out; the scan filed every "…架构…" document (SAD drafts
+    in 软件架构/) as a hardware block diagram."""
+    from orchestrator.design import remove_path
+    root = project_dir(tmp_path)
+    for rel in ("软件架构/整机_统一分层架构设计_V0.5.md", "硬件架构/系统框图.vsdx"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"x")
+    found = scan("srs", root)["inputs"]
+    assert found["hw_arch"] == [(root / "硬件架构/系统框图.vsdx").as_posix()]
+    rows = merge_scan({}, found)
+    hsi = rows["hsi"]["paths"][0]
+    rows["hsi"] = remove_path(rows["hsi"], hsi)
+    assert rows["hsi"]["paths"] == [] and rows["hsi"]["source"] == ""
+    again = merge_scan(rows, scan("srs", root)["inputs"])
+    assert again["hsi"]["paths"] == [] and hsi in again["hsi"]["candidates"]     # not added back
+
+
+def test_joint_design_writes_each_document_to_its_own_folder(env):
+    """User rule 2026-12-19: SRS to <project>/aspice/swe.1, SAD to <project>/aspice/swe.2 by default."""
+    from orchestrator.design import default_out, out_dir
+    h, root, store, flow, _ = env
+    assert default_out("D:/fw", "srs") == "D:/fw/aspice/swe.1" and default_out("D:/fw", "sad") == "D:/fw/aspice/swe.2"
+    inputs = merge_scan({}, scan("joint", root)["inputs"])
+    task = store.create(kind="joint", title="诊断", project="", root=str(root), word=False, inputs=inputs,
+                        output_dirs={d: default_out(root, d) for d in ("srs", "sad")})
+    flow.confirm(task["id"], {"autosar": {"choice": "na", "text": ""}})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t.get("fail_reason")
+    assert Path(t["results"]["srs"]["md"]).parent == root / "aspice" / "swe.1"
+    assert Path(t["results"]["sad"]["md"]).parent == root / "aspice" / "swe.2"
+    assert out_dir({"output_dir": "D:/old"}, "sad") == "D:/old"          # tasks from before keep their one folder
+
+
+# ---------------------------------------------------------------- 软件详细设计 (user request 2026-12-19)
+def swdd_project(tmp_path: Path) -> Path:
+    root = tmp_path / "fw"
+    for rel in ("Source/ModA/moda.c", "Source/ModA/moda.h", "Source/ModB/modb.c", "Source/main.c",
+                "unit_test/ModA/test_moda.c", "Debug/gen.c", "aspice/swe.2/fw_SAD.md", "aspice/swe.2/fw_SAD.rendered.md"):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("int x;\n", encoding="utf-8")
+    return root
+
+
+class SwddScripts(FakeScripts):
+    def run(self, skill, script, args, path_first=None, timeout=900):
+        self.calls.append((skill, script, args, path_first))
+        if script == "md_to_docx.py":
+            folder = Path(args[1]) / args[2]
+            for md in folder.glob("*.md"):
+                md.with_suffix(".docx").write_bytes(b"docx")
+        return 0, ""
+
+
+def swdd_task(store, root, modules, word=False, prefix="fw"):
+    from orchestrator.design import default_out
+    rows = merge_scan({}, scan("swdd", root)["inputs"])
+    rows["modules"] = {**rows["modules"], "paths": [(root / m).as_posix() for m in modules], "source": "手动选择"}
+    return store.create(kind="swdd", title="fw软件详细设计", project="fw", root=str(root), word=word, inputs=rows,
+                        output_dirs={"swdd": default_out(root, "swdd")}, prefix=prefix)
+
+
+def test_swdd_scan_lists_the_modules_and_the_sad_and_picks_no_module_by_itself(tmp_path):
+    root = swdd_project(tmp_path)
+    found = scan("swdd", root)
+    assert not found["error"]
+    ins = found["inputs"]
+    assert ins["modules"] == [(root / "Source/ModA").as_posix(), (root / "Source/ModB").as_posix()]   # not unit_test/Debug
+    assert ins["sad_doc"] == [(root / "aspice/swe.2/fw_SAD.md").as_posix()]
+    rows = merge_scan({}, ins)
+    assert rows["modules"]["paths"] == [] and rows["sad_doc"]["paths"] == ins["sad_doc"]   # each module is an agent run
+    (root / "App/Ctrl").mkdir(parents=True)
+    (root / "App/Ctrl/ctrl.c").write_text("int c;\n", encoding="utf-8")
+    own = scan("swdd", root, {"repo": str(root), "module_roots": ["App"]})["inputs"]["modules"]
+    assert own == [(root / "App/Ctrl").as_posix()]                               # the project's setting wins
+    other = scan("swdd", root, {"repo": str(tmp_path / "elsewhere"), "module_roots": ["App"]})["inputs"]["modules"]
+    assert (root / "Source/ModA").as_posix() in other                            # only for the project's own folder
+    store = DesignStore(Home(tmp_path / "home"))
+    task = store.create(kind="swdd", title="t", project="", root=str(root), word=False, inputs=rows,
+                        output_dirs={"swdd": str(root / "aspice/swe.3")})
+    assert "请选择要生成详细设计的模块" in problems_before_start(task)
+
+
+def test_swdd_generates_one_document_per_module_into_swe3(tmp_path):
+    h = Home(tmp_path / "home")
+    root = swdd_project(tmp_path)
+    store = DesignStore(h)
+    calls = []
+
+    def runner(agent, spec, prompt, **kw):
+        calls.append((prompt, kw))
+        return fake_design_runner(agent, spec, prompt, **kw)
+    flow = DesignFlow(store, {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}}}, runner=runner,
+                      scripts=SwddScripts())
+    task = swdd_task(store, root, ["Source/ModA", "Source/ModB"])
+    rows = {r["key"]: r for r in gap_rows(task)}
+    assert rows["modules"]["state"] == "found" and rows["supplements"]["text"] == "不使用"
+    assert not problems_before_start(task)
+    flow.confirm(task["id"], {})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t.get("fail_reason")
+    assert [x["to"] for x in t["history"]] == ["draft", "queued", "gen_swdd", "gen_swdd", "export", "done"]
+    for m in ("ModA", "ModB"):
+        md = root / "aspice/swe.3" / m / f"fw_{m}_Software_Detailed_Design_Document_EN.md"
+        assert t["results"]["swdd"]["modules"][m]["md"] == md.as_posix() and md.is_file()
+    job = json.loads((h.runs / t["id"] / "swdd_ModA_job.json").read_text(encoding="utf-8"))
+    assert job["module"] == {"name": "ModA", "path": (root / "Source/ModA").as_posix()} and job["prefix"] == "fw"
+    assert job["sad"] == (root / "aspice/swe.2/fw_SAD.md").as_posix() and job["existing"] is False
+    assert job["cscope"]["db"].startswith((h.runs / t["id"]).as_posix())         # not in the project
+    files = (h.runs / t["id"] / "cscope.files").read_text(encoding="utf-8").split()
+    assert (root / "Source/ModA/moda.c").as_posix() in files and not any("unit_test" in f for f in files)
+    prompt, kw = calls[0]
+    assert "swdd-generator" in prompt and "工作台调用模式" in prompt
+    assert kw["workdir"] == root / "aspice/swe.3/ModA" and root.as_posix() in kw["policy"].add_dirs
+    assert "Bash(cscope *)" in kw["policy"].allowed_tools
+
+
+def test_swdd_sources_in_folders_with_spaces_reach_cscope_through_links(tmp_path):
+    """Lesson 70: cscope cannot read back a database whose file paths contain a space; the links live only while the
+    agent runs (a later clean-up of the run folder must never follow them into the project)."""
+    h = Home(tmp_path / "home")
+    root = swdd_project(tmp_path)
+    (root / "Source/ModA/Sub Dir").mkdir()
+    (root / "Source/ModA/Sub Dir/deep.c").write_text("int d;\n", encoding="utf-8")
+    store = DesignStore(h)
+    seen = {}
+
+    def runner(agent, spec, prompt, **kw):
+        job = json.loads(Path(prompt.split("任务文件：")[1].split("。")[0]).read_text(encoding="utf-8"))
+        files = Path(job["cscope"]["files"]).read_text(encoding="utf-8").split("\n")
+        seen.update(job=job, files=files, reachable=all(Path(f).is_file() for f in files if f))
+        return fake_design_runner(agent, spec, prompt, **kw)
+    flow = DesignFlow(store, {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}}}, runner=runner,
+                      scripts=SwddScripts())
+    task = swdd_task(store, root, ["Source/ModA"])
+    flow.confirm(task["id"], {})
+    run_all(flow)
+    assert store.load(task["id"])["status"] == "done"
+    links = h.runs / task["id"] / "cs"
+    assert seen["job"]["cscope"]["path_map"] == {(links / "d1").as_posix(): (root / "Source/ModA/Sub Dir").as_posix()}
+    assert not any(" " in f for f in seen["files"]) and seen["reachable"]
+    assert (links / "d1" / "deep.c").as_posix() in seen["files"]
+    assert not links.exists() and (root / "Source/ModA/Sub Dir/deep.c").is_file()
+
+
+def test_swdd_retry_goes_on_with_the_modules_not_done_and_word_uses_the_skill_scripts(tmp_path):
+    h = Home(tmp_path / "home")
+    root = swdd_project(tmp_path)
+    store = DesignStore(h)
+    scripts = SwddScripts()
+    seen = []
+
+    def flaky(agent, spec, prompt, **kw):
+        seen.append(Path(kw["workdir"]).name)
+        if Path(kw["workdir"]).name == "ModB" and seen.count("ModB") == 1:
+            return AgentResult(ok=False, error_kind="timeout", error="超时")
+        return fake_design_runner(agent, spec, prompt, **kw)
+    flow = DesignFlow(store, {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}}}, runner=flaky, scripts=scripts)
+    task = swdd_task(store, root, ["Source/ModA", "Source/ModB"], word=True)
+    flow.confirm(task["id"], {})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "failed" and t["failed_step"] == "gen_swdd" and "ModB" in t["fail_reason"]
+    flow.retry(task["id"])
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t.get("fail_reason")
+    assert seen == ["ModA", "ModB", "ModB"]                                       # ModA was not generated again
+    used = [(c[1], c[2][-1]) for c in scripts.calls]
+    assert ("extract_diagrams.py", "ModA") in used and ("md_to_docx.py", "ModB") in used
+    assert all(c[3] == "C:/shim" for c in scripts.calls if c[1] == "extract_diagrams.py")
+    assert Path(t["results"]["swdd"]["modules"]["ModA"]["docx"]).is_file()
+    again = flow.update_draft(task["id"])                                          # 重新生成 starts from scratch
+    flow.confirm(again["id"], {})
+    assert store.load(task["id"])["results"] == {}
+
+
+def test_swdd_modules_with_the_same_folder_name_are_refused(tmp_path):
+    root = swdd_project(tmp_path)
+    (root / "Other/ModA").mkdir(parents=True)
+    (root / "Other/ModA/x.c").write_text("int y;\n", encoding="utf-8")
+    task = swdd_task(DesignStore(Home(tmp_path / "home")), root, ["Source/ModA", "Other/ModA"])
+    assert any("同名" in p for p in problems_before_start(task))
+
+
+def test_swdd_diagrams_are_named_after_the_module_directory_not_the_file_name(tmp_path):
+    """User rule 2026-12-19: the module name is the directory name only. extract_diagrams.py used to take the last
+    all-uppercase segment of the file name, so module "Diag" with prefix "BBS_K311_APP" became "APP"."""
+    import importlib.util
+    from orchestrator.design import SKILLS
+    spec = importlib.util.spec_from_file_location("extract_diagrams", SKILLS / "swdd-generator/scripts/extract_diagrams.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    md = tmp_path / "swdd" / "Diag" / "BBS_K311_APP_Diag_Software_Detailed_Design_Document_EN.md"
+    md.parent.mkdir(parents=True)
+    md.write_text("#### 2.4.1 Static Diagram Picture\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n"
+                  "### 2.6 Dynamic Behavior\n\n```plantuml\n@startuml\nA -> B : f()\n@enduml\n```\n", encoding="utf-8")
+    assert mod.module_name_from_md(md) == "Diag"
+    assert [name for _, name, _ in mod.extract_blocks(md)] == ["Diag_Static_Diagram", "Diag_Dynamic_Behavior"]
+
+
+def test_the_shared_task_list_shows_the_queue_in_the_order_the_scheduler_runs_it(env, tmp_path):
+    """User request 2026-12-19: one 任务列表 for every board; queued tasks carry their place (第 N 位), computed with
+    the scheduler's own rule: returning first, then time, a development item first on a tie."""
+    from orchestrator.scheduler import queue_order
+    h, root, dstore, flow, _ = env
+    s = Store(h.requirements, h.events)
+    wf = Workflow(s, FakeExecutor(), 3, runs_dir=h.runs)
+    sched = Scheduler(wf, flow)
+    old = s.create(title="早", description="d", acceptance_criteria=["c"], project="demo")
+    task = make_task(dstore, root, kind="srs")
+    flow.confirm(task["id"], {})
+    t = dstore.load(task["id"])
+    t["queued_at"] = "2000-01-01T00:00:00+08:00"                  # queued before the development item was created
+    dstore.save(t)
+    new = s.create(title="晚", description="d", acceptance_criteria=["c"], project="demo")
+    order = queue_order(s.all(), dstore.all())
+    assert order == [task["id"], old["id"], new["id"]]
+    assert sched.tick() == f"{task['id']}: queued -> gen_srs"     # the list's first place is the one that starts
+
+    from orchestrator.web import Backend
+    h.config.write_text("projects: {}\n", encoding="utf-8")
+    rows = Backend(h).task_rows()
+    assert [r["id"] for r in rows][:3] == [task["id"], old["id"], new["id"]]   # processing, then 第 1 / 2 位
+    assert rows[0]["running"] and rows[0]["url"] == f"/design/{task['id']}" and rows[0]["board"] == "design"
+    assert [r["queue_no"] for r in rows[1:3]] == [1, 2] and rows[1]["url"] == f"/req/{old['id']}"
+
+
+# ------------------------------------------------------------------ 追溯矩阵 (lesson 72)
+class TraceScripts(FakeScripts):
+    """Fake render / Word, but the real build_trace_matrix.py of the skills."""
+    def run(self, skill, script, args, path_first=None, timeout=900):
+        if script == "build_trace_matrix.py":
+            from orchestrator.design import ScriptRunner
+            self.calls.append((skill, script, args, path_first))
+            return ScriptRunner(None, {}).run(skill, script, args)
+        return super().run(skill, script, args, path_first, timeout)
+
+
+def test_joint_design_writes_both_trace_matrices_when_asked(tmp_path):
+    from tests.test_trace_matrix import template
+    h = Home(tmp_path / "home")
+    h.root.mkdir(parents=True)
+    root = project_dir(tmp_path)
+    template(root / "AU-QR-R&D-056-软件需求追溯矩阵Software Requirement Traceability Matrix.xlsx",
+             ["与系统需求正向", "与系统需求反向", "与系统架构正向", "与系统架构反向"])
+    template(root / "AU-QR-R&D-044-软件架构设计追溯矩阵Software Architecture Design Traceability Matrix.xlsx",
+             ["正向Forward", "反向Backward"])
+    store = DesignStore(h)
+    flow = DesignFlow(store, {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}}}, runner=fake_design_runner,
+                      scripts=TraceScripts())
+    inputs = merge_scan({}, scan("joint", root)["inputs"])
+    assert inputs["srs_trace_template"]["paths"][0].endswith("056-软件需求追溯矩阵Software Requirement Traceability Matrix.xlsx")
+    assert inputs["sad_trace_template"]["paths"][0].endswith("044-软件架构设计追溯矩阵Software Architecture Design Traceability Matrix.xlsx")
+    plain = store.create(kind="joint", title="诊断服务", project="", root=str(root), output_dir=str(root / "d"),
+                         word=False, inputs=inputs)
+    assert not {"srs_trace_template", "sad_trace_template"} & {r["key"] for r in gap_rows(plain)}   # not asked: hidden
+    task = store.create(kind="joint", title="诊断服务", project="", root=str(root), output_dir=str(root / "d"),
+                        word=False, trace=True, inputs={**inputs, "sad_trace_template": {"paths": [], "candidates": []}})
+    assert any("044" in p for p in problems_before_start(task))           # asked: the template is required
+    task["inputs"]["sad_trace_template"] = inputs["sad_trace_template"]
+    store.save(task)
+    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t.get("fail_reason")
+    srs_tr, sad_tr = t["results"]["srs"]["trace"], t["results"]["sad"]["trace"]
+    assert Path(srs_tr["xlsx"]) == root / "d" / "诊断服务_SRS_追溯矩阵.xlsx" and Path(srs_tr["xlsx"]).is_file()
+    assert srs_tr["lines"][0].startswith("系统需求 1 条") and srs_tr["gap_count"] == 0
+    assert sad_tr["lines"][0] == "软件需求 1 条，已分配到组件 1，覆盖率 100.0%" and Path(sad_tr["xlsx"]).is_file()
+    sad_call = next(c for c in flow.scripts.calls if c[1] == "build_trace_matrix.py" and c[0] == "sad-generator")
+    assert sad_call[2][sad_call[2].index("--srs") + 1] == t["results"]["srs"]["md"]      # the SRS of this task
+    job = json.loads((h.runs / t["id"] / "srs_job.json").read_text(encoding="utf-8"))
+    assert not any("trace" in i["key"] for i in job["inputs"] + job["decisions"])    # the agent never sees them
+
+
+def test_swdd_trace_matrix_covers_the_whole_output_folder(tmp_path):
+    from tests.test_trace_matrix import template
+    h = Home(tmp_path / "home")
+    root = swdd_project(tmp_path)
+    template(root / "AU-QR-R&D-042-软件详细设计追溯矩阵Software Detailed Design Traceability Matrix.xlsx",
+             ["正向Forward", "反向Backward"])
+    (root / "aspice/swe.2/fw_SAD.md").write_text(
+        "| 组件ID | 组件名 | 实现需求 |\n|---|---|---|\n| C-APP | 应用 | X_SRS_A_001 |\n| C-COM | 通信 | X_SRS_A_002 |\n",
+        encoding="utf-8")
+    store = DesignStore(h)
+    flow = DesignFlow(store, {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}}}, runner=fake_design_runner,
+                      scripts=type("S", (TraceScripts, SwddScripts), {})())
+    task = swdd_task(store, root, ["Source/ModA"])
+    assert task["inputs"]["swdd_trace_template"]["paths"]                 # found under the root by the scan
+    task["trace"] = True
+    store.save(task)
+    flow.confirm(task["id"], {})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t.get("fail_reason")
+    tr = t["results"]["swdd"]["trace"]
+    assert Path(tr["xlsx"]) == root / "aspice/swe.3/fw_SWDD_追溯矩阵.xlsx" and Path(tr["xlsx"]).is_file()
+    assert tr["lines"][0].startswith("架构组件 2 个，已有详设 1") and "组件 C-COM 尚无详设单元" in tr["gaps"]

@@ -9,33 +9,42 @@ layer_check.py reads); this figure is the human-readable layout view.
 
 Layer names are AUTOSAR-standard and fixed here. Everything project-specific — SWC names, BSW modules,
 device drivers, phase/sourcing tags, which items are additions relative to a platform team's design
-(`star`) — comes from the config. Optional parts (ASIL column, CDD stack, AMAL, OS adapter) are simply
-omitted from the config when the project does not have them; the layout reflows.
+(`star`) — comes from the config. Optional parts (ASIL column, customer-adaptation tier, config columns,
+CDD stack, AMAL, OS adapter) are simply omitted from the config when the project does not have them; the
+layout reflows.
 
 Usage:
   python3 draw_autosar_arch.py <arch.json> --out <figure.png>
   python3 draw_autosar_arch.py --example > arch.json      # dump an example config to start from
 
-Module entries are ["Name", "one-line description"] or ["Name", "description", true] (true = star).
+Module entries are ["Name", "one-line description"], plus an optional third element:
+  true  = star, an addition relative to the platform team's design (red dashed, ★)
+  "new" = added/changed relative to the previous version of this document (teal dashed, ◆)
+
+Product-line options: `customer` (tier beside the platform tier), `config_upper` / `config_lower`
+(configuration column split at the RTE), `zones` (application / basic software brackets on the left).
 """
 import argparse
 import json
 import sys
 
 EXAMPLE = {
-    "_comment": "示例配置（某车载冷暖箱项目）。名称仅为示例，必须按本项目输入替换。",
-    "rule": "规则：SWC 只经 RTE 访问下层；产品 SWC → 平台 SWC 单向；RTE 只访问 IoHwAb 与 CDD Server；"
-            "CDD 器件驱动只被 CDD Server / IoHwAb 使用；MCAL ‖ OS 平级",
-    "product": {"title": "产品应用 SWC · 冰箱专有（QM）", "tag": "换产品 = 替换本档", "cols": 7,
-                "modules": [["Chb_Cmd", "指令解析仲裁"], ["Chb_Mode", "工作模式"], ["Chb_TempCtrl", "温度控制"],
-                            ["Chb_Timer", "定时工作"], ["Chb_AcLink", "空调联动"], ["Chb_ChildLock", "儿童锁"],
-                            ["Chb_Status", "状态上报"], ["Chb_Refrig", "压缩机+冷凝风扇"], ["Chb_Heat", "加热膜"],
-                            ["Chb_Defrost", "除霜"], ["Chb_Light", "照明"], ["Chb_Door", "门控/弹出"],
-                            ["Chb_FaultPolicy", "故障码/组合降级"], ["Chb_EngMode", "工程模式"]]},
-    "platform": {"title": "平台应用 SWC · 跨产品复用（QM）", "tag": "参数由产品配置注入", "cols": 8, "star": True,
-                 "modules": [["Plt_PwrMon", "电压监控"], ["Plt_TempSense", "NTC 温度"], ["Plt_DigIn", "数字输入去抖"],
-                             ["Plt_LoadAct", "负载执行器/诊断"], ["Plt_BdcMotor", "有刷电机"], ["Plt_BldcMotor", "BLDC 电机"],
-                             ["Plt_FaultAgg", "故障聚合/循环上报"], ["Plt_DiagApp", "通用 DID/安全访问"]]},
+    "_comment": "示例配置，名称全是占位名，必须按本项目输入替换；用不到的键直接删掉"
+                "（asil / customer / config_upper / config_lower / zones / cdd / mcal.right 等都可省略）。",
+    "title": "<产品线名称> 分层软件架构",
+    "rule": "规则：SWC 只经 RTE 访问下层；产品 SWC → 平台 SWC 单向；产品应用与客户适配互不依赖；"
+            "RTE 访问硬件只经 IoHwAb 与 CDD Server；MCAL ‖ OS 平级",
+    "zones": {"upper": "应用软件", "lower": "底层软件"},
+    "product": {"title": "产品应用 SWC · 产品专有（QM）", "tag": "换产品 = 替换本档", "cols": 4,
+                "modules": [["Prd_Cmd", "指令仲裁"], ["Prd_Mode", "工作模式"], ["Prd_FuncA", "业务功能 A"],
+                            ["Prd_FuncB", "业务功能 B"], ["Prd_FuncC", "业务功能 C"], ["Prd_FaultPolicy", "组合降级策略"],
+                            ["Prd_Status", "状态汇总"], ["Prd_EngMode", "工程模式"]]},
+    "platform": {"title": "平台应用 SWC · 跨产品复用（QM）", "tag": "参数由配置注入", "cols": 4,
+                 "modules": [["Plt_PwrMon", "电压监控"], ["Plt_Sense", "模拟量采集"], ["Plt_DigIn", "数字输入去抖"],
+                             ["Plt_LoadAct", "负载+强制控制"], ["Plt_Motor", "电机"], ["Plt_FaultAgg", "故障聚合+抑制"],
+                             ["Plt_DiagApp", "通用诊断"], ["Plt_ModeMgr", "系统模式"]]},
+    "customer": {"title": "客户适配 SWC", "cols": 1,
+                 "modules": [["Cst_ComAdapt", "信号 / 故障码映射", "new"], ["Cst_DiagAdapt", "DID / DTC / 安全算法", "new"]]},
     "asil": {"title": "ASIL 分区",
              "text": "按产品 HARA 启用\n\n需 OS-Application\n+ MPU 分区\n\n跨分区通信用 E2E\n\n本项目：不涉及"},
     "rte": "RTE　（S/R · C/S 端口 · Com 信号映射 · 服务端口 · Runnable→任务映射 · SchM）",
@@ -46,34 +55,39 @@ EXAMPLE = {
             "iohwab": {"title": "IoHwAb · 平台自研", "star": True, "cols": 2,
                        "modules": [["IoHwAb_Ain", "模拟输入"], ["IoHwAb_Dio", "数字 IO"], ["IoHwAb_Power", "板级电源"],
                                    ["IoHwAb_PwrStage", "功率通道→CDD"]]},
-            "ecual": {"cols": 2, "modules": [["LinIf LinTp", "LinTrcv 收发器", True], ["CanIf CanTp", "CAN 产品变体"],
+            "ecual": {"cols": 2, "modules": [["LinIf LinTp", "LIN 变体"], ["CanIf CanTp", "CAN 变体"],
                                               ["MemIf Fee", "存储抽象"], ["CryIf  WdgIf", "加密 / 看门狗"]]}},
     "os": {"title": "OS 栈", "tag": "",
            "adapter": ["AOAL", "AUTOSAR OS 接口适配\n二期 · 平台自研"],
-           "kernels": [["FreeRTOS", "一期"], ["Autosar\nOS", "二期"], ["HTOS", "二期"]]},
+           "kernels": [["FreeRTOS", "一期"], ["Autosar\nOS", "二期"], ["自研 OS", "二期"]]},
     "cdd": {"title": "CDD 栈", "tag": "一期 · 自研",
-            "server": [["CDD Server", "CddSrv_Bldc\n（RTE 可见的电机服务）"]],
+            "server": [["CDD Server", "CddSrv_Motor\n（RTE 可见的电机服务）"]],
             "drivers": {"title": "CDD IF · 器件驱动 / 算法", "cols": 2,
-                        "modules": [["CDD_CompFoc", "压缩机 FOC"], ["CDD_SA52918", "电机/加热预驱"],
-                                    ["CDD_SA52128", "八路半桥"], ["CDD_WS7010", "用途待确认"],
-                                    ["CDD_Logger", "调试日志"], ["CDD_SIT1145", "CAN SBC·变体"]]}},
-    "mcal": {"left": {"title": "AUTOSAR MCAL · 云途 YTM32B1MD1", "tag": "一期 · 外购",
-                      "content": ["Mcu Port Dio Adc Pwm Gpt Spi Lin Uart Trg Wdg Fls Crypto", ""]},
+                        "modules": [["CDD_MotorAlg", "电机算法核"], ["CDD_DevA", "多路功率驱动"],
+                                    ["CDD_DevB", "电机预驱"], ["CDD_Sbc", "系统基础芯片"]]}},
+    "mcal": {"left": {"title": "AUTOSAR MCAL · <MCU 型号>", "tag": "一期 · 外购",
+                      "content": ["Mcu Port Dio Adc Pwm Gpt Spi Can Lin Uart Wdg Fls Crypto", ""]},
              "right": {"title": "AMAL", "tag": "二期 · 无 AUTOSAR MCAL 的芯片",
                        "content": ["SDK / DriverLibrary", "厂商提供（外购）"]}},
-    "library": {"title": "Library / 配置", "tag": "任意层可用",
-                "modules": [["E2E / CRC", "端到端保护 / 校验"], ["Queue / Std_Types", "队列 / 公共类型"],
-                            ["Prd_Cfg（ARXML）", "产品配置\nSWC 组合 / 信号映射\nBswM 规则 / Dem·FiM 表\nNvM·DID 表 / 标定参数"],
-                            ["Brd_Cfg（ARXML）", "板级配置\nMCAL 配置\nIoHwAb 通道映射"]]},
+    "config_upper": {"title": "应用配置", "tag": "配置工具",
+                     "modules": [["产品功能包", "功能开关 · 算法变体\n阈值 / 时间\n故障→功能抑制矩阵"],
+                                 ["客户包", "信号映射 · 取值表\n故障码 / DTC / DID\n版本标识"]]},
+    "config_lower": {"title": "硬件配置", "tag": "配置工具",
+                     "modules": [["板级包", "逻辑负载→器件通道\n采样换算表\n硬件版本差异"],
+                                 ["对象包", "电机等电参数\n曲线 · 算法库版本"]]},
+    "library": {"title": "公共库 Library", "tag": "无需配置",
+                "modules": [["E2E / CRC", "端到端保护 / 校验"], ["Queue / Std_Types", "队列 / 公共类型"]]},
     "star_legend": "★ 相对基础软件平台方案的补充",
+    "new_legend": "◆ 相对上一版新增或修改",
 }
 
 K = {  # fill, border
     "prd": ("#FFF1DE", "#E08A1E"), "plt": ("#E6F0FF", "#3B6FC4"), "rte": ("#FFE88A", "#C9A400"),
     "std": ("#E6F6EC", "#2E8B57"), "cdd": ("#F1EAFB", "#7B52B5"), "ven": ("#EFEFEF", "#777777"),
-    "xc": ("#FFF9DB", "#B89B12"), "w": ("#FFFFFF", "#999999"), "region": ("#FBFBF7", "#2E8B57"),
+    "xc": ("#FFF9DB", "#B89B12"), "cst": ("#FDE8EE", "#C2416B"), "w": ("#FFFFFF", "#999999"), "region": ("#FBFBF7", "#2E8B57"),
 }
 STAR = "#D9363E"
+NEW = "#0B8A8A"
 
 
 def draw(cfg, out):
@@ -98,11 +112,14 @@ def draw(cfg, out):
 
     def mod(x, y, w, h, it, size=8.6):
         name, sub = it[0], (it[1] if len(it) > 1 else "")
-        star = len(it) > 2 and bool(it[2])
+        flag = it[2] if len(it) > 2 else None
+        new = flag == "new"
+        star = bool(flag) and not new
         rect(x, y, w, h, "w", lw=0.9, r=0.05)
-        if star:
-            rect(x - 0.03, y - 0.03, w + 0.06, h + 0.06, "w", lw=1.4, r=0.06, ls=(0, (3, 2)), ec=STAR, fc="none")
-            name = "★ " + name
+        if star or new:
+            rect(x - 0.03, y - 0.03, w + 0.06, h + 0.06, "w", lw=1.4, r=0.06, ls=(0, (3, 2)),
+                 ec=NEW if new else STAR, fc="none")
+            name = ("◆ " if new else "★ ") + name
         if sub:
             t(x + w / 2, y + h * 0.64, name, size, "bold")
             t(x + w / 2, y + h * 0.28, sub, size - 1.2, color="#555555")
@@ -134,11 +151,20 @@ def draw(cfg, out):
 
     lib = cfg.get("library")
     X0 = 2.1
-    X1 = 14.7 if lib else 17.8
+    cfg_up, cfg_low = cfg.get("config_upper"), cfg.get("config_lower")
+    has_cfg = bool(cfg_up or cfg_low)
+    XC0, XC1 = 15.0, 17.8                          # Library column
+    if has_cfg:                                    # config column takes that place, Library becomes a strip
+        XG1 = 17.15 if lib else 17.8
+        XG0 = XG1 - 2.6
+        X1 = XG0 - 0.2
+        XC0 = 17.3
+    else:
+        X1 = 14.7 if lib else 17.8
     W = X1 - X0
-    XC0, XC1 = 15.0, 17.8
 
     prd, plat, asil = cfg.get("product"), cfg.get("platform"), cfg.get("asil")
+    cust = cfg.get("customer") if plat else None
     yA, hA = 10.62, 2.05
     yP, hP = 8.78, 1.7
     yR, hR = 8.15, 0.48
@@ -157,6 +183,13 @@ def draw(cfg, out):
         t(1.0, y + (0.13 if b else 0), a, 11, "bold", STAR if red else "#333333")
         if b:
             t(1.0, y - 0.2, b, 8.5, color="#777777")
+    zones = cfg.get("zones")
+    if zones:
+        for z0, z1, s in ((yP, yA + hA, zones.get("upper", "应用软件")), (yM, yB1, zones.get("lower", "底层软件"))):
+            ax.plot([0.12, 0.0, 0.0, 0.12], [z1, z1, z0, z0], color="#555555", lw=1.3)
+            ax.text(-0.28, (z0 + z1) / 2, s, fontsize=13, fontweight="bold", color="#444444",
+                    ha="center", va="center", rotation=90)
+        ax.set_xlim(-0.6, 18)
     ax.plot([1.85, 1.75, 1.75, 1.85], [yB1 - 0.03, yB1 - 0.03, yB0 + 0.02, yB0 + 0.02], color="#555555", lw=1.2)
     t(1.62, (yB0 + yB1) / 2, "BSW", 10, "bold", "#555555", ha="right")
 
@@ -176,12 +209,18 @@ def draw(cfg, out):
         frame(X0, yA, swc_w, hA, "prd", prd["title"], prd.get("tag", ""), prd.get("star", False))
         grid(X0, yA, swc_w, hA - 0.38, prd["modules"], prd.get("cols", 7))
     if plat:
-        frame(X0, yP, swc_w, hP, "plt", plat["title"], plat.get("tag", ""), plat.get("star", False))
-        grid(X0, yP, swc_w, hP - 0.38, plat["modules"], plat.get("cols", 8))
+        plat_w = swc_w * 0.72 if cust else swc_w
+        frame(X0, yP, plat_w, hP, "plt", plat["title"], plat.get("tag", ""), plat.get("star", False))
+        grid(X0, yP, plat_w, hP - 0.38, plat["modules"], plat.get("cols", 8))
+        if cust:
+            cx, cw = X0 + plat_w + 0.12, swc_w - plat_w - 0.12
+            frame(cx, yP, cw, hP, "cst", cust["title"], cust.get("tag", ""), cust.get("star", False))
+            grid(cx, yP, cw, hP - 0.38, cust["modules"], cust.get("cols", 1))
 
     # RTE
-    rect(X0, yR, W, hR, "rte", lw=1.6, r=0.06)
-    t(X0 + W / 2, yR + hR / 2, cfg.get("rte", "RTE"), 10.5, "bold", "#6B5600")
+    rte_w = (XG1 - X0) if has_cfg else W           # RTE bar also splits the config column
+    rect(X0, yR, rte_w, hR, "rte", lw=1.6, r=0.06)
+    t(X0 + rte_w / 2, yR + hR / 2, cfg.get("rte", "RTE"), 10.5, "bold", "#6B5600")
 
     # BSW region: BSW stack | OS stack | CDD stack
     rect(X0, yB0, W, yB1 - yB0, "region", lw=1.8, r=0.1)
@@ -249,8 +288,21 @@ def draw(cfg, out):
               right.get("star", False), lw=1.6)
         mod(X0 + mw + 0.24, yM + 0.12, W - mw - 0.36, hM - 0.5, right.get("content", ["", ""]), size=9)
 
-    # Library column
-    if lib:
+    # configuration column, split at the RTE
+    for part, c0, c1 in ((cfg_up, yP, 10.62 + 2.05), (cfg_low, yM, yB1)):
+        if part:
+            frame(XG0, c0, XG1 - XG0, c1 - c0, "xc", part.get("title", "配置"), part.get("tag", ""))
+            grid(XG0, c0, XG1 - XG0, c1 - c0 - 0.38, part.get("modules", []), 1, size=9.5)
+
+    # Library column (a narrow strip when the config column is present)
+    if lib and has_cfg:
+        top = 10.62 + 2.05
+        rect(XC0, yM, XC1 - XC0, top - yM, "xc", lw=1.8, r=0.1)
+        names = " · ".join(str(m[0]).replace("\n", " ") for m in lib.get("modules", []))
+        s = lib.get("title", "Library") + (f"（{lib['tag']}）" if lib.get("tag") else "") + ("　" + names if names else "")
+        ax.text((XC0 + XC1) / 2, (yM + top) / 2, s, fontsize=9.5, fontweight="bold", color=K["xc"][1],
+                ha="center", va="center", rotation=90)
+    elif lib:
         top = 10.62 + 2.05
         frame(XC0, yM, XC1 - XC0, top - yM, "xc", lib.get("title", "Library"), lib.get("tag", ""))
         grid(XC0, yM + 0.05, XC1 - XC0, top - yM - 0.45, lib.get("modules", []), 1, size=9)
@@ -259,12 +311,27 @@ def draw(cfg, out):
     ly = 0.18
     items = [("prd", "产品专有"), ("plt", "平台自研·跨产品复用"), ("std", "AUTOSAR 标准 BSW"), ("cdd", "CDD 器件相关"),
              ("ven", "芯片厂商 / OS"), ("xc", "横切")]
+    if has_cfg:
+        items[-1] = ("xc", "配置 / 公共库")
+    if cust:
+        items.insert(2, ("cst", "客户适配"))
     for i, (k, s) in enumerate(items):
         rect(X0 + i * 1.95, ly, 0.3, 0.22, k, lw=1.0, r=0.03)
         t(X0 + i * 1.95 + 0.38, ly + 0.11, s, 8.4, ha="left")
-    if cfg.get("star_legend"):
-        rect(X0 + 6 * 1.95, ly, 0.3, 0.22, "w", lw=1.4, r=0.03, ls=(0, (3, 2)), ec=STAR)
-        t(X0 + 6 * 1.95 + 0.38, ly + 0.11, cfg["star_legend"], 8.4, ha="left", color=STAR)
+    marks = [(cfg.get("star_legend"), STAR), (cfg.get("new_legend"), NEW)]
+    marks = [m for m in marks if m[0]]
+    for n, (s, c) in enumerate(marks):
+        if len(items) == 6 and len(marks) == 1:    # single mark fits on the first legend row
+            mx, my = X0 + 6 * 1.95, ly
+        else:
+            mx, my = X0 + n * 3.9, ly - 0.36
+        rect(mx, my, 0.3, 0.22, "w", lw=1.4, r=0.03, ls=(0, (3, 2)), ec=c)
+        t(mx + 0.38, my + 0.11, s, 8.4, ha="left", color=c)
+    if len(items) != 6 or len(marks) > 1:
+        ax.set_ylim(-0.3, 13.4)
+    if cfg.get("title"):
+        t(X0, 13.2 if not cfg.get("rule") else 13.55, cfg["title"], 14, "bold", ha="left")
+        ax.set_ylim(ax.get_ylim()[0], 13.8)
     if cfg.get("rule"):
         t(17.8, 13.2, cfg["rule"], 8.6, ha="right", color="#555555")
 

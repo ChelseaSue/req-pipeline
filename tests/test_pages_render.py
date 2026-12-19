@@ -68,6 +68,55 @@ def items(h: Home) -> list[str]:
     return ids
 
 
+def design_items(h: Home, repo: Path) -> list[str]:
+    """Design tasks (设计板块) in every state."""
+    from orchestrator.design import DesignStore
+    s = DesignStore(h)
+    md = repo / "design" / "x_SRS.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("# SRS\n【TBD-待补充：NVM】\n", encoding="utf-8")
+    ids = []
+    for kind, status, extra in (
+            ("srs", "draft", {}), ("sad", "draft", {}), ("joint", "queued", {}), ("joint", "gen_sad", {}),
+            ("srs", "done", {"trace": True, "results": {"srs": {
+                "trace": {"xlsx": md.with_suffix(".xlsx").as_posix(), "lines": ["系统需求 3 条，已追溯 2，覆盖率 66.7%"],
+                          "gaps": ["系统需求 SR-01-003 未追溯到软件需求"], "gap_count": 1, "warnings": ["引用了清单里没有的 SR-9"]},
+                "md": md.as_posix(), "docx": "", "tbd": 1, "summary": "生成了",
+                                                 "new_gaps": [{"item": "通信矩阵", "impact": "3.5"}]}}}),
+            ("sad", "done", {"results": {"sad": {"md": md.as_posix(), "tbd": 0, "gates": [
+                {"name": "双向追溯", "ok": False, "output": "未覆盖 2 条"}, {"name": "分层自洽", "ok": True, "output": ""}]}}}),
+            ("joint", "failed", {"failed_step": "export", "fail_reason": "模板转换失败"}), ("srs", "cancelled", {})):
+        t = s.create(kind=kind, title=f"{kind}-{status}", project="demo", root=str(repo),
+                     output_dir=(repo / "design").as_posix(), word=False, inputs={})
+        t.update(extra)
+        if status != "draft":
+            s.transition(t, status, "orchestrator", f"to {status}")
+        ids.append(t["id"])
+    # 软件详细设计: modules instead of documents, one result per module
+    mods = {"paths": [(repo / "Source/ModA").as_posix(), (repo / "Source/ModB").as_posix()],
+            "candidates": [], "source": "手动选择"}
+    sad = {"paths": [md.as_posix()], "candidates": [], "source": "脚本匹配"}
+    for status, inputs, extra in (
+            ("draft", {"modules": {"paths": [], "candidates": mods["paths"], "source": ""}}, {}),
+            ("draft", {"modules": mods, "sad_doc": sad}, {}),
+            ("gen_swdd", {"modules": mods}, {"results": {"swdd": {"modules": {"ModA": {"md": md.as_posix(), "tbd": 0}}}}}),
+            ("done", {"modules": mods, "sad_doc": sad}, {"results": {"swdd": {"modules": {
+                "ModA": {"md": md.as_posix(), "docx": md.as_posix(), "tbd": 1, "units": 5, "deviations": [],
+                         "summary": "生成了", "new_gaps": [{"item": "ASIL", "impact": "2.4.2"}], "notes": ""},
+                "ModB": {"md": md.as_posix(), "tbd": 0, "units": 2, "deviations": ["SAD 写接口 A，代码是 B"],
+                         "summary": "", "new_gaps": [], "notes": "cscope 不可用"}},
+                "trace": {"xlsx": md.with_suffix(".xlsx").as_posix(), "lines": ["架构组件 2 个，已有详设 2，覆盖率 100.0%"],
+                          "gaps": [], "gap_count": 0, "warnings": []}}}}),
+            ("failed", {"modules": mods}, {"failed_step": "gen_swdd", "fail_reason": "模块 ModB 的 SWDD 生成失败：超时"})):
+        t = s.create(kind="swdd", title=f"swdd-{status}", project="demo", root=str(repo), word=False, inputs=inputs,
+                     output_dirs={"swdd": (repo / "aspice/swe.3").as_posix()}, prefix="demo")
+        t.update(extra)
+        if status != "draft":
+            s.transition(t, status, "orchestrator", f"to {status}")
+        ids.append(t["id"])
+    return ids
+
+
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
     home = tmp_path_factory.mktemp("pages") / "home"
@@ -77,7 +126,7 @@ def server(tmp_path_factory):
     h.config.write_text(yaml.safe_dump({"projects": {"demo": {"repo": str(repo), "target_branch": "main"}},
                                         "agents": {"agent1": {"cli": "claude"}, "agent2": {"cli": "codex"}}}),
                         encoding="utf-8")
-    ids = items(h)
+    ids = items(h) + design_items(h, repo)
     port = free_port()
     log = home / "serve-test.log"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST", "NICEGUI"))}   # else NiceGUI's test mode
@@ -104,12 +153,15 @@ def server(tmp_path_factory):
 
 
 PAGES = ["/", "/?tab=history", "/?tab=current&status=blocked", "/new", "/new?kind=bug", "/new?tab=batch",
-         "/new?tab=batch&kind=bug", "/project", "/stats", "/stats?tab=single"]
+         "/new?tab=batch&kind=bug", "/project", "/stats", "/stats?tab=single",
+         "/design", "/design?status=draft&days=", "/design/new", "/design/new/srs", "/design/new/sad",
+         "/design/new/joint", "/design/new/joint?from=DS-001", "/design/new/srs?from=DS-001&edit=1", "/design/docs",
+         "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design/docs?doc=swdd", "/design?kind=swdd"]
 
 
 def test_every_page_builds(server):
     base, ids, log = server
-    urls = PAGES + [f"/req/{rid}" for rid in ids]
+    urls = PAGES + [f"/design/{rid}" if rid.startswith("DS-") else f"/req/{rid}" for rid in ids]
     bad = []
     for u in urls:
         code, body = get(base + u)
@@ -118,3 +170,30 @@ def test_every_page_builds(server):
     text = log.read_text(encoding="utf-8", errors="replace")
     assert not bad, "\n".join(bad) + "\n" + text[-4000:]
     assert "Traceback" not in text, text[-4000:]
+
+
+def test_every_page_has_the_four_blocks_and_the_current_project(server):
+    """UI v5 frame (2026-12-18): side bar 开发 / 设计 / 验证 / 集成 + 项目信息; 当前工程 in the top bar replaces
+    「录入使用的工程」 on the 项目信息 page; the blocks not built yet are greyed out, not links."""
+    base, ids, _ = server
+    for u in ("/", "/new", "/project", "/stats", f"/req/{ids[0]}"):
+        code, body = get(base + u)
+        assert code == 200, u
+        for text in ("任务列表", "开发", "设计", "验证", "集成", "项目信息", "当前工程", "建设中，后续版本提供"):
+            assert text in body, (u, text)
+    assert "录入使用的工程" not in get(base + "/project")[1]
+
+
+def test_one_task_list_for_every_board(server):
+    """User request 2026-12-19: the boards share one processing slot, so 任务列表 is one list in the side bar with
+    development items and design tasks; /design (the old design list) leads there."""
+    base, ids, _ = server
+    dev = [i for i in ids if not i.startswith("DS-")]
+    design = [i for i in ids if i.startswith("DS-")]
+    body = get(base + "/")[1]
+    for text in ("任务列表", "板块", "新建设计", dev[0], design[2]):         # DS-003: a queued joint design
+        assert text in body, text
+    only = get(base + "/?board=design")[1]
+    assert design[2] in only and not any(f'"{i}"' in only for i in dev)
+    code, landed = get(base + "/design?kind=swdd")                       # followed to /?board=design&kind=swdd
+    assert code == 200 and "任务列表" in landed and "swdd-gen_swdd" in landed and "joint-queued" not in landed

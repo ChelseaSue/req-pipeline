@@ -70,7 +70,7 @@ def message(req: dict[str, Any], to: str, note: str, auto_minutes: int = 0) -> s
             lines.append(auto["reason"])
     elif to == AUTO:
         lines.append(note[:300])
-        lines.append(f"已开始开发；不同意可以在软件开发工作台详情页暂停后处理，或在 Claude Code 里说「暂停 {req['id']}」")
+        lines.append(f"已开始开发；不同意可以在软件研发工作台详情页暂停后处理，或在 Claude Code 里说「暂停 {req['id']}」")
     elif to == "blocked":
         lines.append(f"原因：{(req.get('block_reason') or note)[:300]}")
         lines.append(f"处理：在 Claude Code 里问「{req['id']} 为什么卡住」，再决定恢复或放弃")
@@ -78,7 +78,7 @@ def message(req: dict[str, Any], to: str, note: str, auto_minutes: int = 0) -> s
         lines.append(_delivered(req))
         if req.get("push_pending"):
             lines.append(f"未推送到远程：{(req.get('push_problem') or '')[:200]}")
-        lines.append(f"验收：在软件开发工作台详情页「验收通过」或「退回重新分析」，或在 Claude Code 里说「{req['id']} 验收通过」"
+        lines.append(f"验收：在软件研发工作台详情页「验收通过」或「退回重新分析」，或在 Claude Code 里说「{req['id']} 验收通过」"
                      f"「{req['id']} 验收不通过，问题：……」")
     elif to == "done" and note.startswith("验收通过"):
         lines.append(note[:300])
@@ -86,7 +86,7 @@ def message(req: dict[str, Any], to: str, note: str, auto_minutes: int = 0) -> s
         lines.append(_delivered(req))
         if req.get("push_pending"):
             lines.append(f"未推送到远程：{(req.get('push_problem') or '')[:200]}")
-            lines.append(f"处理：能连上远程后，在软件开发工作台详情页点「重新推送」，或在 Claude Code 里说「重新推送 {req['id']}」")
+            lines.append(f"处理：能连上远程后，在软件研发工作台详情页点「重新推送」，或在 Claude Code 里说「重新推送 {req['id']}」")
     else:
         lines.append(note[:300])
     return "\n".join(lines)
