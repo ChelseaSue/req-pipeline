@@ -266,13 +266,13 @@ def test_one_task_list_for_every_board(server):
     assert "/design/docs" not in get(base + "/design/new")[1]           # no such tab on the design board any more
 
 
-def test_the_submit_button_is_in_the_bar_that_stays_on_screen(server):
+def test_the_submit_button_is_at_the_bottom_right(server):
     """User decisions 2026-12-19: each 新建设计 tab is submitted and queued in one step (no 检查输入缺口 → 确认并生成);
-    提交并入队 is in the sticky bar and at the bottom and, while it cannot be used, says how many things are left. A
-    draft from before only leads back to its configuration."""
+    while it cannot be used it says how many things are left. 2026-12-20: only at the bottom right, like the
+    development pages, not in the sticky bar any more. A draft from before only leads back to its configuration."""
     base, ids, _ = server
     body = get(base + "/design/new/srs")[1]
-    assert body.count("提交并入队") >= 2 and "项待处理" in body                # the bar and the bottom
+    assert body.count("提交并入队") == 1 and "项待处理" in body                # once, at the bottom
     assert "检查输入缺口" not in body and "确认并生成" not in body
     draft = next(i for i in ids if i.startswith("DS-"))                    # the first design task: a draft, no inputs
     body = get(base + f"/design/{draft}")[1]
@@ -307,14 +307,14 @@ def test_new_design_offers_three_kinds(server):
 
 def test_the_verification_board_has_three_tabs_and_submits_in_one_step(server):
     """User request 2026-12-19: 验证 opens like 设计 — 软件单元测试 / 软件集成测试 / 软件合格性测试 tabs in the bar that
-    stays on screen, each queued with one 提交并入队; 合格性测试 is a placeholder."""
+    stays on screen, each queued with one 提交并入队 (at the bottom right, 2026-12-20); 合格性测试 is a placeholder."""
     base, ids, _ = server
     body = get(base + "/")[1]
     assert "/verify/new" in body and "新建验证" in body                    # the side bar block is a link now
     body = get(base + "/verify/new")[1]                                    # followed to /verify/new/ut
     for text in ("软件单元测试", "软件集成测试", "软件合格性测试", "模块与详细设计", "提交并入队", "项待处理"):
         assert text in body, text
-    assert body.count("提交并入队") >= 2
+    assert body.count("提交并入队") == 1                                  # at the bottom right only (2026-12-20)
     body = get(base + "/verify/new/it")[1]
     for text in ("软件架构设计 SAD", "SWE.5 模板目录", "目标机 map", "组件与源码目录", "回归测试", "被测软件版本"):
         assert text in body, text

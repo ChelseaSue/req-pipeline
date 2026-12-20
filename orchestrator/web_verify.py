@@ -650,8 +650,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                             ui.tab(k, vz.KIND_TITLE[k])
                 ui.space()
                 if kind != "qt":
-                    w.btn("脚本扫描目录", do_scan, icon="search")
-                actions()
+                    w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
             if kind == "qt":
                 qt_page()
                 return
@@ -689,11 +688,11 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 if missing:
                     w.banner("缺少测试工具", "、".join(missing) + "。agent 运行时会失败，请先安装。", "amber")
                 ui.separator()
-                with ui.row().classes("w-full items-center gap-3"):
-                    ui.label(("提交后按顺序给每个模块跑一次 agent；判定按整个模块。测试失败不算任务失败，结论记「未通过」并列出缺陷。")
-                             if kind == "ut" else
-                             "提交后 agent 按 swit 的流程跑到出交付物和发布门禁；转 SWE.6 的用例判 NA，不计入通过率。"
-                             ).classes("wb-muted grow")
+                ui.label(("提交后按顺序给每个模块跑一次 agent；判定按整个模块。测试失败不算任务失败，结论记「未通过」并列出缺陷。")
+                         if kind == "ut" else
+                         "提交后 agent 按 swit 的流程跑到出交付物和发布门禁；转 SWE.6 的用例判 NA，不计入通过率。"
+                         ).classes("wb-muted")
+                with ui.row().classes("w-full justify-end items-center gap-3"):      # like the development pages
                     if base:
                         w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(f"/verify/{base['id']}"))
                     actions()

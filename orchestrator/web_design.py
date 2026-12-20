@@ -504,8 +504,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         for k in dz.CREATABLE:
                             ui.tab(k, dz.KIND_TITLE[k])     # no "SWE.x · /skill" beside them (user request 2026-12-19)
                 ui.space()
-                w.btn("脚本扫描目录", do_scan, icon="search")
-                actions()
+                w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
             with w.card("gap-5"):
                 with w.labeled("项目根目录（从这里识别模块和 SAD）" if kind == "swdd" else "项目根目录（脚本从这里开始识别输入文件）"):
                     with ui.row().classes("w-full items-center gap-3 no-wrap").style("max-width:900px"):
@@ -568,14 +567,14 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     if not ok_:
                         w.banner(f"缺少 {t_}", n_, "amber")
                 ui.separator()
-                with ui.row().classes("w-full items-center gap-3"):
-                    ui.label(("Word 选了详细设计模板时套用模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵需要追溯矩阵模板，"
-                              "覆盖输出目录下的全部模块。"
-                              "提交后按顺序为每个模块生成一份 SWDD，输出目录里已有的原地更新。") if kind == "swdd"
-                             else "Word 选了公司模板时套用模板的封面、修订页和样式（提交前核对模板版本），不选按内置版式生成；"
-                                  "追溯矩阵需要对应的追溯矩阵模板。"
-                                  "提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
-                             ).classes("wb-muted grow")
+                ui.label(("Word 选了详细设计模板时套用模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵需要追溯矩阵模板，"
+                          "覆盖输出目录下的全部模块。"
+                          "提交后按顺序为每个模块生成一份 SWDD，输出目录里已有的原地更新。") if kind == "swdd"
+                         else "Word 选了公司模板时套用模板的封面、修订页和样式（提交前核对模板版本），不选按内置版式生成；"
+                              "追溯矩阵需要对应的追溯矩阵模板。"
+                              "提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
+                         ).classes("wb-muted")
+                with ui.row().classes("w-full justify-end items-center gap-3"):      # like the development pages
                     if base:
                         w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(back_to))
                     actions()
