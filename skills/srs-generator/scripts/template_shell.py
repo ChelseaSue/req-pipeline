@@ -2,14 +2,16 @@
 """Word output on a company template ("套壳", user decision 2026-12-19): the template's cover, revision pages, table of
 contents, header / footer and styles are kept, its example body is replaced by the generated document.
 
-Each skill is aligned with one version of its form — SRS with AU-QR-R&D-027 V3.1, SAD with 032 V2.1, SWDD with 037
-V1.4 — and the template's chapters are checked against that before anything is written: another version gets a clear
-"not adapted yet" (exit code 3 from the build scripts) instead of a document whose chapters do not match the form.
+Each skill is aligned with one version of its form — SRS with 软件需求规格说明书 V3.1, SAD with 软件架构设计规格说明书
+V2.1, SWDD with 软件详细设计规格说明书 V1.4 — and the template's chapters are checked against that before anything is
+written: another version gets a clear "not adapted yet" (exit code 3 from the build scripts) instead of a document whose
+chapters do not match the form. The forms are named by their documents, not by their company numbers (they change).
 
 Shared by srs-generator, sad-generator and swdd-generator; the three copies must stay identical (a test checks it).
 The templates themselves are never shipped with the skills (company documents).
 
-    python template_shell.py --check srs <template.doc|.docx>     # {"ok": ..., "problems": [...]} as JSON
+    python template_shell.py --check srs <template.doc|.docx> [<cache dir for a converted .doc>]
+                                                                   # {"ok": ..., "problems": [...]} as JSON
 """
 from __future__ import annotations
 
@@ -33,11 +35,11 @@ from docx.text.paragraph import Paragraph
 
 # the forms the skills are aligned with: their level-1 chapters, in order (a keyword of each)
 FORMS = {
-    "srs": {"form": "AU-QR-R&D-027 V3.1", "chapters": ("引言", "产品总览", "软件总体", "功能需求", "非功能需求",
-                                                       "非易失性存储器", "行业要求")},
-    "sad": {"form": "AU-QR-R&D-032 V2.1", "chapters": ("引言", "术语和缩写", "系统描述", "设计约束", "实时分析",
-                                                       "备选方案", "架构设计", "软件组件", "时序管理")},
-    "swdd": {"form": "AU-QR-R&D-037 V1.4", "chapters": ("概述", "组件设计", "附录")},
+    "srs": {"form": "软件需求规格说明书 V3.1", "chapters": ("引言", "产品总览", "软件总体", "功能需求", "非功能需求",
+                                                           "非易失性存储器", "行业要求")},
+    "sad": {"form": "软件架构设计规格说明书 V2.1", "chapters": ("引言", "术语和缩写", "系统描述", "设计约束", "实时分析",
+                                                             "备选方案", "架构设计", "软件组件", "时序管理")},
+    "swdd": {"form": "软件详细设计规格说明书 V1.4", "chapters": ("概述", "组件设计", "附录")},
 }
 # front-matter pages that are not chapters even though they sit at outline level 1
 NOT_CHAPTERS = ("目录", "contents", "说明页", "instructions")
@@ -118,9 +120,9 @@ def check(doc: docx.Document, kind: str) -> list[str]:
             f"「{want[k]}」；模板里的一级章节：{'、'.join(t[:16] for t in found[:12]) or '（没有识别到）'}"]
 
 
-def check_file(kind: str, template: str | Path) -> list[str]:
+def check_file(kind: str, template: str | Path, workdir: str | Path | None = None) -> list[str]:
     try:
-        return check(docx.Document(str(to_docx(template))), kind)
+        return check(docx.Document(str(to_docx(template, workdir))), kind)
     except ShellError as e:
         return [str(e)]
     except Exception as e:                       # a broken or password-protected file
@@ -350,8 +352,8 @@ def body_style(doc: docx.Document, name: str, fallback: str = "Normal"):
 
 
 def main() -> int:
-    if len(sys.argv) == 4 and sys.argv[1] == "--check":
-        problems = check_file(sys.argv[2], sys.argv[3])
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "--check":
+        problems = check_file(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
         print(json.dumps({"ok": not problems, "form": FORMS[sys.argv[2]]["form"], "problems": problems},
                          ensure_ascii=False))
         return 0 if not problems else 3

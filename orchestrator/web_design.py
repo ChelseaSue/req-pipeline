@@ -569,7 +569,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         w.banner(f"缺少 {t_}", n_, "amber")
                 ui.separator()
                 with ui.row().classes("w-full items-center gap-3"):
-                    ui.label(("Word 选了 037 模板时套用模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵需要 042 模板，"
+                    ui.label(("Word 选了详细设计模板时套用模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵需要追溯矩阵模板，"
                               "覆盖输出目录下的全部模块。"
                               "提交后按顺序为每个模块生成一份 SWDD，输出目录里已有的原地更新。") if kind == "swdd"
                              else "Word 选了公司模板时套用模板的封面、修订页和样式（提交前核对模板版本），不选按内置版式生成；"

@@ -1,7 +1,7 @@
 """Shared helpers for the swit scripts (stdlib only).
 
 Everything project-specific lives in swit_project.json; this module only knows how to
-load it, find templates by document number and read/write JSON consistently.
+load it, find templates by their document names (doc_names.py) and read/write JSON consistently.
 """
 from __future__ import annotations
 
@@ -119,18 +119,35 @@ class Project:
 
     # ---- templates
     def template(self, key: str) -> Path:
-        """Locate a template by its document-number glob (e.g. 'AU-QR-R&D-052*').
+        """Locate a template in templates.dir by the document's name (软件集成测试用例 / Software Integration
+        Test Cases ...; doc_names.py), not by its company form number, which changes between releases.
 
-        Highest version wins when several revisions sit in the folder.
+        templates.files.<key> names the file when the folder holds several of a kind (a person chooses: no guessing
+        between versions); templates.patterns.<key> (a glob) is still honoured for older project files.
         """
         tdir = self.resolve(self.get('templates.dir'))
+        if not tdir:
+            raise KeyError('templates.dir not configured')
+        chosen = self.get(f'templates.files.{key}')
+        if chosen:
+            p = Path(chosen) if Path(chosen).is_absolute() else tdir / chosen
+            if not p.is_file():
+                raise FileNotFoundError(f'templates.files.{key}: {p} not found')
+            return p
         pattern = self.get(f'templates.patterns.{key}')
-        if not tdir or not pattern:
-            raise KeyError(f'templates.dir / templates.patterns.{key} not configured')
-        hits = [Path(h) for h in glob.glob(str(tdir / pattern)) if not Path(h).name.startswith('~$')]
+        if pattern:
+            hits = [Path(h) for h in glob.glob(str(tdir / pattern)) if not Path(h).name.startswith('~$')]
+        else:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from doc_names import kind_of
+            kind = f'it_{key}'
+            hits = sorted(p for p in tdir.iterdir() if p.is_file() and kind_of(p.name) == kind) if tdir.is_dir() else []
         if not hits:
-            raise FileNotFoundError(f'no template matching {pattern} in {tdir}')
-        return sorted(hits, key=_version_key)[-1]
+            raise FileNotFoundError(f'no {key} template in {tdir}')
+        if len(hits) > 1:
+            raise ValueError(f'several {key} templates in {tdir}: ' + ', '.join(p.name for p in hits)
+                             + f' — name the one to use in templates.files.{key}')
+        return hits[0]
 
     # ---- language
     def lang(self) -> str:
@@ -143,13 +160,6 @@ class Project:
         if lang == 'bilingual':
             return f'{zh} {en}'
         return en
-
-
-def _version_key(p: Path):
-    m = re.search(r'V(\d+)(?:\.(\d+))?(?:\.(\d+))?', p.name, re.I)
-    if not m:
-        return (0, 0, 0, p.stat().st_mtime)
-    return tuple(int(x or 0) for x in m.groups()) + (p.stat().st_mtime,)
 
 
 def pick(row: dict, *keys: str, default: str = '') -> str:

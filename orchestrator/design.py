@@ -60,6 +60,8 @@ INPUTS: dict[str, dict[str, Any]] = {
     "system_req": {"label": "系统需求", "docs": ("srs",), "required": ("srs",), "cats": {"srs": "system_req"},
                    "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx")},
     # missing_text: an optional row whose absence has one fixed consequence (no TBD / 本期不涉及 to choose)
+    # labels name the document, not the company form number (user, 2026-12-20: the numbers mean nothing and change;
+    # the company templates are recognised by their names too, doc_names.py)
     "srs": {"label": "软件需求规范 SRS", "docs": ("sad",), "required": ("sad",), "cats": {"sad": "srs"},
             "exts": (".md", ".docx"), "exclude": ("模板", "template")},
     "code_root": {"label": "已有源码目录", "docs": ("sad",), "required": (), "cats": {"sad": "code_root"}, "dir": True,
@@ -90,30 +92,27 @@ INPUTS: dict[str, dict[str, Any]] = {
                  "hint": "用于需求的「覆盖系统架构」和追溯矩阵的系统架构两页，没有可以不选"},
     # 追溯矩阵 templates: shown and required only when the matrix is asked for; never handed to the agent (the
     # workbench fills them from the Markdown afterwards)
-    "srs_trace_template": {"label": "056 软件需求追溯矩阵模板", "docs": ("srs",), "required": (), "trace_only": True,
+    "srs_trace_template": {"label": "软件需求追溯矩阵模板", "docs": ("srs",), "required": (), "trace_only": True,
                            "cats": {"srs": "srs_trace_template"}, "exts": (".xlsx",)},
-    "sad_trace_template": {"label": "044 软件架构追溯矩阵模板", "docs": ("sad",), "required": (), "trace_only": True,
+    "sad_trace_template": {"label": "软件架构追溯矩阵模板", "docs": ("sad",), "required": (), "trace_only": True,
                            "cats": {"sad": "sad_trace_template"}, "exts": (".xlsx",)},
-    "swdd_trace_template": {"label": "042 软件详细设计追溯矩阵模板", "docs": ("swdd",), "required": (), "trace_only": True,
+    "swdd_trace_template": {"label": "软件详细设计追溯矩阵模板", "docs": ("swdd",), "required": (), "trace_only": True,
                             "cats": {}, "exts": (".xlsx",)},
     # the company forms the Word files are built on ("对齐定版模板 + 套壳", user decision 2026-12-19): each skill is
     # aligned with one version (form); shown only when Word is asked for, optional (none: the skill's built-in layout),
     # never handed to the agent
-    "srs_template": {"label": "027 软件需求规格说明书模板", "docs": ("srs",), "required": (), "word_only": True,
+    "srs_template": {"label": "软件需求规格说明书模板", "docs": ("srs",), "required": (), "word_only": True,
                      "form": "srs", "cats": {"srs": "srs_template"}, "exts": (".docx", ".doc"),
-                     "exclude": ("032", "037", "架构", "architecture", "追溯", "trace"),
-                     "missing_text": "按内置版式生成", "hint": "AU-QR-R&D-027 V3.1：保留模板的封面、修订页、目录和样式"},
-    "sad_template": {"label": "032 软件架构设计规格说明书模板", "docs": ("sad",), "required": (), "word_only": True,
+                     "missing_text": "按内置版式生成", "hint": "适配 V3.1 版：保留模板的封面、修订页、目录和样式"},
+    "sad_template": {"label": "软件架构设计规格说明书模板", "docs": ("sad",), "required": (), "word_only": True,
                      "form": "sad", "cats": {"sad": "sad_template"}, "exts": (".docx", ".doc"),
-                     "exclude": ("027", "037", "需求", "requirement", "追溯", "trace"),
-                     "missing_text": "按内置版式生成", "hint": "AU-QR-R&D-032 V2.1：保留模板的封面、修订页、目录和样式"},
-    "swdd_template": {"label": "037 软件详细设计规格说明书模板", "docs": ("swdd",), "required": (), "word_only": True,
+                     "missing_text": "按内置版式生成", "hint": "适配 V2.1 版：保留模板的封面、修订页、目录和样式"},
+    "swdd_template": {"label": "软件详细设计规格说明书模板", "docs": ("swdd",), "required": (), "word_only": True,
                       "form": "swdd", "cats": {}, "exts": (".docx", ".doc"),
-                      "missing_text": "按内置版式生成", "hint": "AU-QR-R&D-037 V1.4：保留模板的封面、修订页、目录和样式，正文结构不变"},
+                      "missing_text": "按内置版式生成", "hint": "适配 V1.4 版：保留模板的封面、修订页、目录和样式，正文结构不变"},
 }
 TEMPLATE_KEY = {"srs": "srs_template", "sad": "sad_template", "swdd": "swdd_template"}
 FORM_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-generator"}
-TRACE_CODE = {"srs": "056", "sad": "044", "swdd": "042"}
 # ------------------------------------------------------------------ gaps that are decisions, not files
 # (from the skills' references/input-checklist.md); default: what happens when nobody changes it
 DECISIONS: dict[str, dict[str, Any]] = {
@@ -196,11 +195,26 @@ def shown_inputs(kind: str, trace: bool, word: bool = False) -> list[str]:
             and (word or not INPUTS[k].get("word_only"))]
 
 
-def template_code(name: str) -> str:
-    """'027' / '032' / '037' when a file name is one of the forms the Word files are built on."""
-    import re as _re
-    m = _re.search(r"Q[RW]-R&D-0*(27|32|37)(?!\d)", name, _re.I)
-    return m.group(1).zfill(3) if m else ""
+def doc_names():
+    """The skills' rules for recognising a company document by its name (doc_names.py, shared with the skills so the
+    workbench and a skill used on its own find the same files). Form numbers are not used (user, 2026-12-20)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("doc_names", SKILLS / "srs-generator" / "scripts" / "doc_names.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def pick_forms(found: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Several files recognised as one company form (two versions side by side): the ones whose chapters match the
+    version the skill is aligned with; when that leaves one, it is chosen, else a person picks (user, 2026-12-20)."""
+    for doc, key in TEMPLATE_KEY.items():
+        paths = found.get(key) or []
+        if len(paths) > 1:
+            usable = [p for p in paths if not check_template(doc, p)]
+            if usable:
+                found[key] = usable
+    return found
 
 
 def remembered_templates(h: Home) -> dict[str, str]:
@@ -226,8 +240,12 @@ def check_template(form: str, path: str) -> list[str]:
     """Problems that keep `path` from being the shell of a `form` ("srs" / "sad" / "swdd") document: the skill's
     template_shell.py checks its chapters against the version the skill is aligned with."""
     script = SKILLS / FORM_SKILL[form] / "scripts" / "template_shell.py"
-    try:
-        r = subprocess.run([sys.executable, "-X", "utf8", str(script), "--check", form, path], capture_output=True,
+    import hashlib
+    import tempfile
+    cache = Path(tempfile.gettempdir()) / "req_pipeline_templates" / hashlib.sha1(path.encode("utf-8")).hexdigest()[:12]
+    try:                                         # cache: a .doc is converted once, not on every scan and submit
+        r = subprocess.run([sys.executable, "-X", "utf8", str(script), "--check", form, path, str(cache)],
+                           capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=300,
                            env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     except subprocess.TimeoutExpired:
@@ -236,18 +254,6 @@ def check_template(form: str, path: str) -> list[str]:
     if "ok" not in data:
         return [f"检查模板失败：{(r.stderr or r.stdout).strip()[-300:]}"]
     return data.get("problems") or []
-
-
-def trace_template_code(name: str) -> str:
-    """'056' / '044' / '042' when a file name is a traceability-matrix template (same rule as the skills' scripts)."""
-    n = name.lower()
-    if not ("追溯" in n or "traceability" in n):
-        return ""
-    for code, words in (("056", ("软件需求", "software requirement")), ("044", ("软件架构", "software architecture")),
-                        ("042", ("详细设计", "detailed design"))):
-        if code in n or any(x in n for x in words):
-            return code
-    return ""
 
 
 # ------------------------------------------------------------------ script discovery
@@ -325,14 +331,13 @@ def _scan_swdd(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
         sads += sorted(p.as_posix() for p in folder.glob("*.md") if not p.name.endswith(".rendered.md"))
     out["sad_doc"] = list(dict.fromkeys(sads))
     try:
+        dn = doc_names()
         files = _files_in(root)
-        out["swdd_trace_template"] = [(root / f).as_posix() for f in files
-                                      if f.lower().endswith(".xlsx") and trace_template_code(Path(f).name) == "042"]
-        out["swdd_template"] = [(root / f).as_posix() for f in files
-                                if f.lower().endswith((".doc", ".docx")) and template_code(Path(f).name) == "037"]
+        out["swdd_trace_template"] = [(root / f).as_posix() for f in files if dn.kind_of(f) == "swdd_trace"]
+        out["swdd_template"] = [(root / f).as_posix() for f in files if dn.kind_of(f) == "swdd_form"]
     except OSError:
         pass
-    return {"inputs": out, "autosar": "", "error": ""}
+    return {"inputs": pick_forms(out), "autosar": "", "error": ""}
 
 
 def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -362,7 +367,7 @@ def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> 
                     elif INPUTS[key].get("exts") and p.suffix.lower() not in INPUTS[key]["exts"]:
                         continue
                     if any(x in p.name.lower() for x in INPUTS[key].get("exclude", ())):
-                        continue              # the srs script files every "AU-QR" document as a template: not 032
+                        continue
                     s = p.as_posix()
                     if s not in out[key]:
                         out[key].append(s)
@@ -376,7 +381,7 @@ def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> 
         if INPUTS[key].get("dir"):
             dirs = sorted(out[key], key=len)
             out[key] = [d for d in dirs if not any(d != o and d.startswith(o.rstrip("/") + "/") for o in dirs)]
-    return {"inputs": out, "autosar": autosar, "error": ""}
+    return {"inputs": pick_forms(out), "autosar": autosar, "error": ""}
 
 
 def merge_scan(old: dict[str, Any], found: dict[str, list[str]]) -> dict[str, Any]:

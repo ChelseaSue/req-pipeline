@@ -1724,7 +1724,7 @@ MD文档中的表格必须符合标准Markdown格式：
    python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd 模块名
    python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd --template <037模板.doc/.docx> 模块名   # 套公司模板
    ```
-   **套壳（`--template`）**：本 skill 对齐的是 **AU-QR-R&D-037 V1.4**，SWDD 的章节结构不变，只换外壳。
+   **套壳（`--template`）**：本 skill 对齐的是**软件详细设计规格说明书 V1.4**（公司 037 表单），SWDD 的章节结构不变，只换外壳。
    脚本先按 `template_shell.py` 核对模板的一级章节（概述、组件设计、附录），对不上就报"这个版本的模板还没有适配"，
    退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"，加一行文档标题）、修订页（第一行填本稿）、
    目录、页眉页脚、logo 和样式，删掉示例正文；Markdown 的 `#` 标题放到封面，`##` 起用模板的标题样式

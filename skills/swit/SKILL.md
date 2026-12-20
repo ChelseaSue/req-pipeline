@@ -39,7 +39,7 @@ SWE.3 详细设计 SWDD     ←→  SWE.4 单元验证（swuv）
 
 1. **SAD**：`.docx`（CodeBeamer 导出或 Word 编写）或 sad-generator 的 `.md`；`.doc` 自动转换。没有 SAD → 用 AskUserQuestion：先跑 sad-generator（推荐）或停止。不得从源码反推架构锚点冒充 SAD。
 2. **项目配置** `swit_project.json`（`swit.py init` 生成骨架；完整示例 `assets/examples/demo_p001.swit_project.json`）：项目名/版本/作者、SAD 路径、模板目录、组件↔源码目录、include、目标机 map、环境差异说明、KPI。
-3. **模板目录**：按文档编号通配定位（`AU-QR-R&D-052*` 等），同目录多版本取最高版本；`.doc/.xls` 经 Word/WPS COM 或 LibreOffice 自动转换。
+3. **模板目录**：按**文档名称**识别（`scripts/doc_names.py`：软件集成测试用例 / Software Integration Test Cases、软件集成测试记录、回归测试记录、测试报告、追溯矩阵、测试策略、测试指南等，中英文名都认），不按公司文件编号——编号会随体系文件换版而变。同一类找到多份（如两个版本并存）时停下来报出文件名，由人在 `templates.files.<key>` 里指定用哪份，不猜版本。旧配置里的 `templates.patterns.<key>`（通配符）仍然有效。`.doc/.xls` 经 Word/WPS COM 或 LibreOffice 自动转换。
 4. **回归**：必须拿到上一轮测试记录 xlsx；可选 `--svn r1:r2` / `--git a..b` / `--changed-files` 与缺陷清单。
 5. **语言**：`content_language` en / zh / bilingual，按公司实例惯例（示例项目为英文）。
 

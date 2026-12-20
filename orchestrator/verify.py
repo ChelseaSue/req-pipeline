@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 from orchestrator import control, projects
 from orchestrator.config import CODE_ROOT, Home
-from orchestrator.design import ActionError, find_modules
+from orchestrator.design import ActionError, doc_names, find_modules
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 
 SKILLS = CODE_ROOT / "skills"
@@ -51,17 +51,17 @@ DEFAULT_TIMEOUT_S = {"gen_ut": 7200, "gen_it": 14400}
 ASIL = ("QM", "A", "B", "C", "D")
 LANGUAGES = {"zh": "中文", "en": "英文", "bilingual": "中英双语"}
 PEOPLE = {"author": "作者", "tester": "测试人员", "reviewer": "评审人", "approver": "批准人"}
-# company templates, recognised by their document number
-UT_TEMPLATES = {"case": ("046", "046 软件单元测试用例模板"), "report": ("048", "048 软件单元测试报告模板"),
-                "trace": ("038", "038 软件单元测试追溯矩阵模板")}
-STRATEGY_CODE = "231"
-IT_TEMPLATE_CODES = ("050", "052", "022", "236", "237", "238")
+# company templates, recognised by their document names (doc_names.py), not their form numbers (user, 2026-12-20)
+UT_TEMPLATES = {"case": ("ut_cases", "软件单元测试用例模板"), "report": ("ut_report", "软件单元测试报告模板"),
+                "trace": ("ut_trace", "软件单元测试追溯矩阵模板")}
+STRATEGY_KIND = "ut_strategy"
 # what swit writes per mode (swit/scripts/check.py DUE) and the file name keys of swit_project.json output.names
 IT_DUE = {"full": ("strategy", "guide", "cases", "trace", "record", "report"),
           "sad-change": ("strategy", "guide", "cases", "trace", "record", "report"),
           "execute": ("record", "report"), "regression": ("regression", "report")}
-IT_DOC = {"strategy": "050 测试策略", "guide": "056 测试指南", "cases": "052 测试用例", "trace": "022 追溯矩阵",
-          "record": "236 测试记录", "regression": "237 回归测试记录", "report": "238 测试报告"}
+# the documents, by name (no company form numbers, user 2026-12-20); the keys are swit's
+IT_DOC = {"strategy": "测试策略", "guide": "测试指南", "cases": "测试用例", "trace": "追溯矩阵",
+          "record": "测试记录", "regression": "回归测试记录", "report": "测试报告"}
 MODE_TEXT = {"full": "首次测试（没有基线，输出全套文档）", "sad-change": "架构变更（SAD 锚点有变化，增量更新文档）",
              "execute": "常规执行（SAD 没有变化，复用用例库）", "regression": "回归测试（按上一轮记录选用例）"}
 
@@ -72,12 +72,6 @@ def out_dir(task: dict[str, Any]) -> str:
 
 def default_out(base: str | Path, kind: str) -> str:
     return (Path(base) / OUT[kind]).as_posix() if str(base).strip() else ""
-
-
-def template_code(name: str) -> str:
-    """The company document number in a file name (AU-QR-R&D-046-…, AU-QW-R&D-56-…), "" when none."""
-    m = re.search(r"Q[RW]-R&D-0*(\d+)(?!\d)", name, re.I)
-    return m.group(1).zfill(3) if m else ""
 
 
 def _walk(root: Path, exts: tuple[str, ...], limit: int = 20_000) -> list[Path]:
@@ -139,16 +133,31 @@ def find_swdd(root: str | Path, module: str, project: dict[str, Any] | None = No
     return list(dict.fromkeys(p.as_posix() for p in hits))
 
 
-def find_templates(roots: list[Path], codes: tuple[str, ...]) -> dict[str, list[str]]:
-    """{code: [files]} of the company templates under these folders."""
-    out: dict[str, list[str]] = {c: [] for c in codes}
+def find_templates(roots: list[Path], kinds: tuple[str, ...]) -> dict[str, list[str]]:
+    """{kind: [files]} of the company templates under these folders, by the documents' names."""
+    dn = doc_names()
+    out: dict[str, list[str]] = {k: [] for k in kinds}
     for r in roots:
         if not r.is_dir():
             continue
         for p in _walk(r, (".xls", ".xlsx", ".doc", ".docx")):
-            code = template_code(p.name)
-            if code in out and not p.name.startswith("~$") and p.as_posix() not in out[code]:
-                out[code].append(p.as_posix())
+            k = dn.kind_of(p.name)
+            if k in out and p.as_posix() not in out[k]:
+                out[k].append(p.as_posix())
+    return out
+
+
+def it_templates(folder: str) -> dict[str, list[str]]:
+    """{swit key: [files]} of the integration test templates in the template folder (swit looks only there)."""
+    dn = doc_names()
+    out: dict[str, list[str]] = {k: [] for k in IT_DOC}
+    d = Path(folder) if folder else None
+    if d is None or not d.is_dir():
+        return out
+    for p in sorted(d.iterdir()):
+        k = dn.kind_of(p.name) if p.is_file() else ""
+        if k.startswith("it_") and k[3:] in out:
+            out[k[3:]].append(p.as_posix())
     return out
 
 
@@ -168,11 +177,11 @@ def scan_ut(h: Home, root: str | Path, project: dict[str, Any] | None = None) ->
         return res
     for m in res["modules"]:
         res["swdd"][Path(m).name] = find_swdd(root, Path(m).name, project if own else None)
-    found = find_templates([root], tuple(c for c, _ in UT_TEMPLATES.values()) + (STRATEGY_CODE,))
+    found = find_templates([root], tuple(k for k, _ in UT_TEMPLATES.values()) + (STRATEGY_KIND,))
     last = remembered(h, "ut_templates", {}) or {}
-    for key, (code, _) in UT_TEMPLATES.items():
-        res["templates"][key] = found[code] or ([last[key]] if last.get(key) and Path(last[key]).is_file() else [])
-    res["strategy"] = found[STRATEGY_CODE]
+    for key, (kind, _) in UT_TEMPLATES.items():
+        res["templates"][key] = found[kind] or ([last[key]] if last.get(key) and Path(last[key]).is_file() else [])
+    res["strategy"] = found[STRATEGY_KIND]
     return res
 
 
@@ -291,8 +300,8 @@ def scan_it(h: Home, root: str | Path, project: dict[str, Any] | None = None) ->
                        if p.suffix.lower() in (".md", ".docx", ".doc") and not p.name.endswith(".rendered.md")
                        and not p.name.startswith("~$"))
     res["sad"] = list(dict.fromkeys(sads))
-    found = find_templates([root], IT_TEMPLATE_CODES)
-    dirs = sorted({Path(p).parent.as_posix() for c in ("052", "236", "238") for p in found[c]})
+    found = find_templates([root], ("it_cases", "it_record", "it_report"))
+    dirs = sorted({Path(p).parent.as_posix() for k in found for p in found[k]})
     last = remembered(h, "it_templates_dir", "")
     res["templates_dir"] = dirs or ([last] if last and Path(last).is_dir() else [])
     res["map"] = sorted(p.as_posix() for p in _walk(root, (".map",)) if "swit_ws" not in p.as_posix())[:20]
@@ -358,8 +367,19 @@ def problems_before_start(task: dict[str, Any]) -> list[str]:
     elif task["kind"] == "it":
         if not (inputs.get("sad") or {}).get("paths"):
             out.append("缺少必需输入：软件架构设计 SAD")
-        if not (inputs.get("templates_dir") or {}).get("paths"):
+        folder = next(iter((inputs.get("templates_dir") or {}).get("paths") or []), "")
+        if not folder:
             out.append("缺少必需输入：SWE.5 模板目录")
+        else:
+            mode = "regression" if (task.get("regression") or {}).get("on") else \
+                (task.get("settings") or {}).get("mode") or "full"
+            have, chosen = it_templates(folder), inputs.get("template_files") or {}
+            lacking = [IT_DOC[k] for k in IT_DUE.get(mode, ()) if not have[k]]
+            if lacking:
+                out.append(f"模板目录里没有找到：{'、'.join(x + '模板' for x in lacking)}")
+            several = [IT_DOC[k] for k in IT_DUE.get(mode, ()) if len(have[k]) > 1 and chosen.get(k) not in have[k]]
+            if several:
+                out.append(f"模板目录里有多份{'、'.join(x + '模板' for x in several)}，请选择用哪一份")
         comps = inputs.get("components") or []
         if (inputs.get("sad") or {}).get("paths") and not comps:
             out.append("SAD 里没有识别到组件，不能做集成测试")
@@ -371,7 +391,7 @@ def problems_before_start(task: dict[str, Any]) -> list[str]:
             out.append("至少要有一个组件纳入本次集成")
         reg = task.get("regression") or {}
         if reg.get("on") and not reg.get("previous"):
-            out.append("回归测试需要上一轮测试记录（236 / 237 xlsx）")
+            out.append("回归测试需要上一轮的测试记录或回归测试记录（xlsx）")
         if not (task.get("settings") or {}).get("version", "").strip():
             out.append("请填写被测软件版本")
     return out
@@ -526,7 +546,11 @@ def swit_project(task: dict[str, Any], existing: dict[str, Any] | None = None) -
     cfg["workspace"] = "swit_ws"
     cfg["content_language"] = s.get("language") or "zh"
     cfg.setdefault("sad", {})["path"] = next(iter((inputs.get("sad") or {}).get("paths") or []), "")
-    cfg.setdefault("templates", {})["dir"] = next(iter((inputs.get("templates_dir") or {}).get("paths") or []), "")
+    tpl = cfg.setdefault("templates", {})
+    tpl["dir"] = next(iter((inputs.get("templates_dir") or {}).get("paths") or []), "")
+    tpl.pop("patterns", None)                      # by name now (doc_names.py), not by form-number globs
+    have = it_templates(tpl["dir"])                # several of a kind in the folder: the one a person chose
+    tpl["files"] = {k: Path(p).name for k, p in (inputs.get("template_files") or {}).items() if p in have.get(k, [])}
     src = cfg.setdefault("sources", {})
     src["root"] = root.as_posix()
     src["component_dirs"] = {c["short"]: rel(c["dir"]) for c in comps if c.get("dir") and c.get("source") != "不在范围"}
@@ -541,7 +565,7 @@ def build_it_job(task: dict[str, Any], project_file: Path, build: str) -> dict[s
     mode = "regression" if reg.get("on") else (task.get("settings") or {}).get("mode") or "full"
     return {"task": task["id"], "kind": "it", "title": task["title"], "project_root": task["root"],
             "workspace": out_dir(task), "project_file": project_file.as_posix(), "mode": mode,
-            "deliverables_due": [IT_DOC[k] for k in IT_DUE.get(mode, ())],
+            "deliverables_due": [f"{k}（{IT_DOC[k]}）" for k in IT_DUE.get(mode, ())],
             "regression": ({"previous": reg.get("previous", ""), "range": reg.get("range", ""),
                             "defects": reg.get("defects", "")} if reg.get("on") else None),
             "build_command": build,

@@ -139,6 +139,8 @@ def verify_items(h: Home, repo: Path) -> list[str]:
     sad = repo / "aspice/swe.2/demo_SAD.md"
     sad.parent.mkdir(parents=True, exist_ok=True)
     sad.write_text("# SAD", encoding="utf-8")
+    for n in ("软件集成测试报告-V1.1.xlsx", "软件集成测试报告-V1.2.xlsx"):   # two versions: the page asks which one
+        (repo / n).write_bytes(b"x")
     it_in = {"sad": {"paths": [sad.as_posix()], "source": "脚本匹配"},
              "templates_dir": {"paths": [repo.as_posix()], "source": "手动选择"},
              "components": [{"short": "MODA", "id": "SWAD-1", "name": "A", "dir": mods["paths"][0], "source": "脚本匹配"},
@@ -164,7 +166,7 @@ def verify_items(h: Home, repo: Path) -> list[str]:
             ("it", "done", it_in, {"regression": {"on": True, "previous": rep.as_posix(), "range": "a..HEAD"},
                                    "results": {**it_done, "mode": "regression", "passed": True, "verdict": "通过",
                                                "deliverables": {"regression": rep.as_posix()}}}),
-            ("it", "failed", it_in, {"failed_step": "gen_it", "fail_reason": "交付物没有找到：238 测试报告"}),
+            ("it", "failed", it_in, {"failed_step": "gen_it", "fail_reason": "交付物没有找到：测试报告"}),
             ("it", "cancelled", it_in, {})):
         t = s.create(kind=kind, title=f"{kind}-{status}", root=str(repo), out_dir=(repo / f"aspice/{kind}").as_posix(),
                      inputs=inputs, settings={"version": "V1", "mode": "full", "deliverables": True})
@@ -320,6 +322,7 @@ def test_the_verification_board_has_three_tabs_and_submits_in_one_step(server):
     assert "功能建设中" in body and "SWIT-00017" in body                  # the cases moved to SWE.6 by IT-003
     edit = get(base + "/verify/new/it?from=IT-001&edit=1")[1]
     assert "保存并入队" in edit and "COM" in edit and "未匹配" in edit and "不在本次范围" in edit
+    assert "测试报告模板" in edit and "2 份，请选择" in edit and "多份测试报告模板" in edit
 
 
 def test_verification_task_pages_show_the_verdict_and_the_results(server):
@@ -330,7 +333,7 @@ def test_verification_task_pages_show_the_verdict_and_the_results(server):
     assert "测试通过" in passed and "单元验证报告" in passed and "覆盖缺口说明" in passed
     assert "测试未通过" in failed and "SUT-00003" in failed and "1 个测试失败" in failed and "src/x.c" in failed
     report = get(base + f"/verify/{it[2]}")[1]
-    for text in ("SWIT-00008", "NA（转 SWE.6）", "跨组件调用覆盖率", "发起回归测试", "236 测试记录", "ROM 44 / 64 KB"):
+    for text in ("SWIT-00008", "NA（转 SWE.6）", "跨组件调用覆盖率", "发起回归测试", "测试记录", "ROM 44 / 64 KB"):
         assert text in report, text
     assert "继续配置" in get(base + f"/verify/{ut[0]}")[1] and "重试" in get(base + f"/verify/{it[4]}")[1]
     rows = get(base + "/?board=verify")[1]

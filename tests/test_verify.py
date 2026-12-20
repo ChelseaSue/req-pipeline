@@ -36,6 +36,8 @@ def project(tmp_path: Path) -> Path:
                 "SWE5/AU-QR-R&D-052-软件集成测试用例Software Integration Test Cases-V1.3.xls",
                 "SWE5/AU-QR-R&D-236-软件集成测试记录Software Integration Test Records-V1.2.xlsx",
                 "SWE5/AU-QR-R&D-238-软件集成测试报告Software Integration Test Report-V1.2.xlsx",
+                "SWE5/软件集成和集成测试策略模版.doc", "SWE5/软件集成测试指南.doc",      # no form numbers: found by name
+                "SWE5/软件集成测试追溯矩阵.xlsx", "SWE5/软件集成回归测试记录.xlsx",
                 "Debug_FLASH/fw.map"):
         write(root / rel)
     return root
@@ -111,7 +113,7 @@ def test_a_module_without_swdd_cannot_be_submitted(env):
     with pytest.raises(ActionError):
         flow.submit(t["id"])
     t["inputs"]["tpl_case"]["paths"] = []
-    assert any("046" in p for p in vz.problems_before_start(t))             # Excel deliverables need the templates
+    assert any("软件单元测试用例模板" in p for p in vz.problems_before_start(t))   # Excel deliverables need the templates
 
 
 def test_unit_tests_run_one_agent_per_module_and_read_the_verdict_from_the_files(env):
@@ -235,7 +237,7 @@ def test_missing_deliverables_fail_the_integration_test(env):
     flow.submit(t["id"])
     run_all(flow)
     t = store.load(t["id"])
-    assert t["status"] == "failed" and "238 测试报告" in t["fail_reason"]
+    assert t["status"] == "failed" and "测试报告" in t["fail_reason"]
 
 
 def test_swit_reads_the_components_of_a_sad(tmp_path):
@@ -297,3 +299,24 @@ def test_deliverables_carry_the_registered_project_name(env):
     run_all(flow)
     t = store.load(t["id"])
     assert all(Path(p).name.startswith("demo-") for p in t["results"]["deliverables"].values())
+
+
+def test_integration_templates_are_found_by_name_and_a_person_picks_between_versions(env):
+    """User decision 2026-12-20: templates by their document names, not form numbers; several of a kind (two
+    versions in the folder) are not guessed: the page asks, the choice goes to swit_project.json."""
+    h, root, store, _ = env
+    t = it_task(store, root)
+    assert not any("模板" in p for p in vz.problems_before_start(t))     # every template due in full mode, by name
+    old = root / "SWE5" / "软件集成测试报告-V1.1.xlsx"
+    old.write_bytes(b"x")
+    assert any("多份测试报告模板" in p for p in vz.problems_before_start(t))
+    newer = (root / "SWE5" / "AU-QR-R&D-238-软件集成测试报告Software Integration Test Report-V1.2.xlsx").as_posix()
+    t["inputs"]["template_files"] = {"report": newer}
+    assert not any("模板" in p for p in vz.problems_before_start(t))
+    cfg = vz.swit_project(t, {"templates": {"patterns": {"report": "AU-QR-R&D-238*"}}})
+    assert cfg["templates"]["files"] == {"report": Path(newer).name} and "patterns" not in cfg["templates"]
+    t["settings"]["mode"] = "execute"
+    (root / "SWE5" / "软件集成测试指南.doc").unlink()
+    assert not any("测试指南" in p for p in vz.problems_before_start(t))   # only what the mode needs
+    t["settings"]["mode"] = "full"
+    assert any("没有找到：测试指南模板" in p for p in vz.problems_before_start(t))

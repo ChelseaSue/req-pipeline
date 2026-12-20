@@ -27,7 +27,7 @@ def main() -> None:
     ap.add_argument("--date", default="")
     ap.add_argument("--author", default="")
     ap.add_argument("--template", default=None,
-                    help="公司模板（AU-QR-R&D-032 V2.1，.doc 或 .docx）：以它为壳；不给时用内置版式")
+                    help="公司模板（软件架构设计规格说明书 V2.1，.doc 或 .docx）：以它为壳；不给时用内置版式")
     args = ap.parse_args()
     from template_shell import ShellError
     try:

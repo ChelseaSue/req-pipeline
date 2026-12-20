@@ -22,16 +22,8 @@
   },
   "templates": {
     "dir": "",
-    "patterns": {
-      "strategy": "AU-QR-R&D-050*",
-      "guide": "AU-QW-R&D-56*",
-      "cases": "AU-QR-R&D-052*",
-      "record": "AU-QR-R&D-236*",
-      "regression": "AU-QR-R&D-237*",
-      "report": "AU-QR-R&D-238*",
-      "trace": "AU-QR-R&D-022*",
-      "integration_record": "AU-QR-R&D-235*"
-    }
+    "_comment": "Templates are found by their document names (scripts/doc_names.py), not by form numbers. files: {key: file name} when the folder holds several of a kind.",
+    "files": {}
   },
   "output": {
     "dir": "",

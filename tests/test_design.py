@@ -7,7 +7,7 @@ import pytest
 from orchestrator import control
 from orchestrator.agents import AgentResult
 from orchestrator.config import Home
-from orchestrator.design import (DesignFlow, DesignStore, ActionError, gap_rows, load_decisions, merge_scan,
+from orchestrator.design import (INPUTS, DesignFlow, DesignStore, ActionError, gap_rows, load_decisions, merge_scan,
                                  plantuml_shim, problems_before_start, scan)
 from orchestrator.fake import FakeExecutor, fake_design_runner
 from orchestrator.machine import Workflow
@@ -17,8 +17,8 @@ from orchestrator.store import Store
 
 def project_dir(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
-    for rel in ("系统需求/SYS-001 系统功能需求.docx", "软件需求/AU-QR-R&D-027 软件需求规范模板.docx",
-                "软件架构/AU-QR-R&D-032 软件架构设计.doc", "通信矩阵/CAN_Matrix.xlsx", "HSI/端口定义.xlsx",
+    for rel in ("系统需求/SYS-001 系统功能需求.docx", "软件需求/软件需求规范模板.docx",
+                "软件架构/软件架构设计规格说明书.doc", "软件需求/软件需求分析指南.doc", "通信矩阵/CAN_Matrix.xlsx", "HSI/端口定义.xlsx",
                 "src/main.c"):
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -84,8 +84,9 @@ def test_scan_finds_inputs_with_the_skills_scripts_and_keeps_hand_picked_files(e
     found = scan("joint", root)
     ins = found["inputs"]
     assert ins["system_req"] == [(root / "系统需求/SYS-001 系统功能需求.docx").as_posix()]
-    assert ins["srs_template"] == [(root / "软件需求/AU-QR-R&D-027 软件需求规范模板.docx").as_posix()]   # company forms
-    assert ins["sad_template"] == [(root / "软件架构/AU-QR-R&D-032 软件架构设计.doc").as_posix()]
+    # company forms by their names, no form numbers needed; a guide next to them is no template (user, 2026-12-20)
+    assert ins["srs_template"] == [(root / "软件需求/软件需求规范模板.docx").as_posix()]
+    assert ins["sad_template"] == [(root / "软件架构/软件架构设计规格说明书.doc").as_posix()]
     assert ins["code_root"] == [(root / "src").as_posix()]              # a folder, from the main.c marker
     assert ins["comm_matrix"] and ins["hsi"]
     manual = {"system_req": {"paths": ["D:/other/SYS.docx"], "candidates": [], "source": "手动选择"}}
@@ -497,7 +498,8 @@ def test_joint_design_writes_both_trace_matrices_when_asked(tmp_path):
     assert not {"srs_trace_template", "sad_trace_template"} & {r["key"] for r in gap_rows(plain)}   # not asked: hidden
     task = store.create(kind="joint", title="诊断服务", project="", root=str(root), output_dir=str(root / "d"),
                         word=False, trace=True, inputs={**inputs, "sad_trace_template": {"paths": [], "candidates": []}})
-    assert any("044" in p for p in problems_before_start(task))           # asked: the template is required
+    assert any("软件架构追溯矩阵模板" in p for p in problems_before_start(task))   # asked: the template is required
+    assert not any(c.isdigit() for k in INPUTS for c in INPUTS[k]["label"])   # no form numbers on the page
     task["inputs"]["sad_trace_template"] = inputs["sad_trace_template"]
     store.save(task)
     flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})

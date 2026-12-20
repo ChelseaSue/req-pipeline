@@ -389,6 +389,32 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                         if paths and not required:
                             w.btn("不用", lambda _=None, k=key: (row(k).update(paths=[], source=""), body.refresh()), "link")
 
+        def template_choices() -> None:
+            """Several templates of one kind in the SWE.5 folder (two versions side by side): a person picks the one
+            swit uses (templates are recognised by name; no guessing between versions, user 2026-12-20)."""
+            folder = next(iter(row("templates_dir").get("paths") or []), "")
+            chosen = st["inputs"].setdefault("template_files", {})
+            for key, files in vz.it_templates(folder).items():
+                if len(files) < 2:
+                    continue
+                def pick(e: Any, k: str = key) -> None:
+                    if e.value:
+                        chosen[k] = e.value
+                    else:
+                        chosen.pop(k, None)
+                    body.refresh()
+                with ui.element("tr"):
+                    with ui.element("td"):
+                        ui.label(f"{vz.IT_DOC[key]}模板").classes("font-bold wb-nowrap")
+                    with ui.element("td"):
+                        ui.select({"": f"{len(files)} 份，请选择", **{f: Path(f).name for f in files}},
+                                  value=chosen.get(key) if chosen.get(key) in files else "",
+                                  on_change=pick).props("outlined dense").classes("w-full")
+                        ui.label("模板目录里同一类模板有多份").classes("wb-small")
+                    with ui.element("td"):
+                        w.chip("手动选择", "blue") if chosen.get(key) in files else w.chip("多个候选", "amber")
+                    ui.element("td")
+
         def table(headers: tuple[str, ...]) -> Any:
             wrap = ui.element("div").classes("w-full overflow-auto")
             with wrap:
@@ -459,7 +485,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                               on_change=lambda e: s.update(branch=e.value or 0)).props("outlined dense").classes("w-full")
             ui.label("模块已有 ut_spec.json 时沿用其中的安全等级和覆盖目标；这里的值用于新建的 ut_spec.json。").classes("wb-small")
             with table(("资料名称", "文件", "来源 / 状态", "操作")):
-                file_row("strategy", "231 软件单元验证策略", required=False, types=(("Word", "*.doc *.docx"),),
+                file_row("strategy", "软件单元验证策略", required=False, types=(("Word", "*.doc *.docx"),),
                          missing="未找到：按上面的安全等级和覆盖目标", hint="有策略文档时 agent 从中读取安全等级和覆盖目标")
                 if s.get("deliverables"):
                     for key, (_, label) in vz.UT_TEMPLATES.items():
@@ -474,7 +500,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 file_row("sad", "软件架构设计 SAD", required=True, types=(("SAD", "*.md *.docx *.doc"),),
                          hint="swit 从中识别组件、接口、时序和状态机")
                 file_row("templates_dir", "SWE.5 模板目录", required=True, folder=True,
-                         hint="放 050 / 052 / 022 / 236 / 237 / 238 模板的目录")
+                         hint="放测试策略、用例、追溯矩阵、测试记录、回归测试记录、测试报告等模板的目录（按文档名称识别）")
+                template_choices()
                 file_row("map", "目标机 map", required=False, types=(("map", "*.map"),),
                          missing="未选：资源类用例（ROM / RAM）标 TBD", hint="被测软件版本的目标机构建产物")
             comps_view()
@@ -499,7 +526,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             if st["regression"].get("on"):
                 reg = st["regression"]
                 with ui.element("div").classes("w-full").style("display:grid;grid-template-columns:repeat(3,1fr);gap:16px 24px"):
-                    with w.labeled("上一轮测试记录 *（236 / 237 xlsx）"):
+                    with w.labeled("上一轮测试记录 *（xlsx）"):
                         with ui.row().classes("w-full items-center gap-2 no-wrap"):
                             ui.label(Path(reg.get("previous", "")).name or "未选择").classes(
                                 "grow wb-small" if reg.get("previous") else "grow wb-muted").tooltip(reg.get("previous", ""))
@@ -525,7 +552,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                     reg["defects"] = Path(c).as_posix()
                                     body.refresh()
                             w.btn("选择文件", pick_defects, "link")
-                ui.label("回归测试只输出 237 回归测试记录和 238 测试报告；检测到架构锚点变化时，agent 会提示改走架构变更。"
+                ui.label("回归测试只输出回归测试记录和测试报告；检测到架构锚点变化时，agent 会提示改走架构变更。"
                          ).classes("wb-small")
             ui.separator()
             with ui.element("div").classes("w-full").style("display:grid;grid-template-columns:repeat(3,1fr);gap:16px 24px"):
@@ -655,7 +682,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     with w.labeled("交付格式"):
                         with ui.row().classes("items-center gap-6"):
                             ui.checkbox("HTML 报告（单元验证、静态验证）", value=True).props("disable")
-                            ui.checkbox("Excel 交付物（046 用例 / 048 报告 / 038 追溯矩阵）",
+                            ui.checkbox("Excel 交付物（测试用例 / 测试报告 / 追溯矩阵）",
                                         value=bool(st["settings"].get("deliverables")),
                                         on_change=lambda e: (st["settings"].update(deliverables=bool(e.value)), body.refresh()))
                 missing = tool_problems(kind)
@@ -782,8 +809,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                             ui.label(f"· {x}").classes("wb-small")
                 files = m.get("files") or {}
                 for key, label in (("unit_report", "单元验证报告"), ("static_report", "静态验证报告"),
-                                   ("case_xlsx", "046 测试用例"), ("report_xlsx", "048 测试报告"),
-                                   ("trace_xlsx", "038 追溯矩阵")):
+                                   ("case_xlsx", "测试用例"), ("report_xlsx", "测试报告"),
+                                   ("trace_xlsx", "追溯矩阵")):
                     if files.get(key):
                         file_line(label, files[key])
                 if m.get("stray"):

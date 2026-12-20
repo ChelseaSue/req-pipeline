@@ -27,12 +27,13 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from doc_names import kind_of  # noqa: E402  company documents by their name, not their form number
+
 # category -> (dir-name keywords, filename keywords). A file matches a category if its directory
-# OR its filename contains any keyword. Categories are checked in order; first match wins — so the
-# SRS (a .md/.docx inside 软件需求/) is matched before the generic template, and the 032 architecture
-# template is matched before product/system requirements.
+# OR its filename contains any keyword. Categories are checked in order; first match wins. The company templates
+# are recognised by name before the categories (doc_names.py), so they are not in this list.
 CATEGORIES = [
-    ("sad_template", (["软件架构"], ["软件架构", "architecture design", "au-qr-r&d-032", "au-qr-rd-032", "sad"])),
     ("srs",          (["软件需求"], ["软件需求规范", "srs", "software requirement", "软件需求"])),
     ("comm_matrix",  (["通信矩阵", "通讯矩阵"], ["通信矩阵", "通讯矩阵", "can_matrix", "canmatrix", "matrix", "dbc", "ldf"])),
     ("system_req",   (["系统需求"], ["系统需求", "system requirement"])),
@@ -54,8 +55,8 @@ EXPECTED = {
     "code_root":    ("已有代码根（棕地项目）",
                      "找到即说明这是棕地项目：第 4.5 步架构对账必做，否则文档从第一版起就与代码漂移；"
                      "找不到则按绿地项目从 SRS 正向推导"),
-    "sad_template": ("软件架构模板 AU-QR-R&D-032", "必需：最终 docx 的格式基底（.doc 会自动转 .docx）"),
-    "sad_trace_template": ("044 软件架构设计追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
+    "sad_template": ("软件架构设计规格说明书模板", "可选：出 Word 时套用它的封面和样式（适配 V2.1 版，.doc 会自动转 .docx），不给按内置版式"),
+    "sad_trace_template": ("软件架构追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
     "comm_matrix":  ("通信矩阵 (CAN/LIN)", "强烈建议：时序图标注真实信号名/报文ID/收发方向（第 9 章）"),
     "system_req":   ("系统需求文档", "可选：追溯链上游参考、术语/参考文献核对"),
     "product_req":  ("产品需求文档", "可选：系统简介、软件特性核对"),
@@ -65,29 +66,18 @@ EXPECTED = {
 }
 
 
-# Traceability-matrix templates (AU-QR-R&D-056 requirements / 044 architecture / 042 detailed design). Their names
-# hold 软件需求 / 软件架构 too, so the keyword categories would file them as the SRS or the SAD template; they are
-# picked out first. The one this skill fills becomes sad_trace_template; the other two are ignored.
-TRACE_KINDS = (("056", ("软件需求", "software requirement")), ("044", ("软件架构", "software architecture")),
-               ("042", ("详细设计", "detailed design")))
-
-
-def trace_template(name):
-    """'056' / '044' / '042' when the file name is a traceability-matrix template, else None."""
-    if not ("追溯" in name or "traceability" in name):
-        return None
-    for code, words in TRACE_KINDS:
-        if code in name or any(w in name for w in words):
-            return code
-    return None
+# Company documents are recognised by their name first (doc_names.py: 软件架构设计规格说明书 / 软件架构追溯矩阵 ...):
+# the two this skill uses get their categories, every other company template (the SRS form, the other matrices) is
+# left alone, so it is not taken for the SRS.
+OWN = {"sad_form": "sad_template", "sad_trace": "sad_trace_template"}
 
 
 def classify(path):
     d = os.path.dirname(path).lower()
     name = os.path.basename(path).lower()
-    trace = trace_template(name)
-    if trace:
-        return "sad_trace_template" if trace == "044" else None
+    kind = kind_of(path)
+    if kind:
+        return OWN.get(kind)
     for cat, (dir_kw, name_kw) in CATEGORIES:
         if any(k.lower() in name for k in name_kw) or any(k.lower() in d for k in dir_kw):
             return cat
@@ -150,6 +140,7 @@ def main():
         sys.exit(1)
 
     found = {cat: [] for cat, _ in CATEGORIES}
+    found["sad_template"] = []
     found["sad_trace_template"] = []
     for dirpath, _, files in os.walk(root):
         if any(seg.startswith(".") for seg in dirpath.split(os.sep)):

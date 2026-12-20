@@ -209,12 +209,12 @@ def test_the_shared_module_is_the_same_in_the_three_skills_and_templates_are_tol
         assert trace_common.expand_ranges("流量 1~8L/min，N=1~4") == "流量 1~8L/min，N=1~4"
     finally:
         sys.path.remove(str(SKILLS / "srs-generator" / "scripts"))
-    from orchestrator.design import trace_template_code
-    names = {"AU-QR-R&D-056-软件需求追溯矩阵Software Requirement Traceability Matrix.xlsx": "056",
-             "AU-QR-R&D-044-软件架构设计追溯矩阵Software Architecture Design Traceability Matrix.xlsx": "044",
-             "AU-QR-R&D-042-软件详细设计追溯矩阵Software Detailed Design Traceability Matrix.xlsx": "042",
-             "AU-QR-R&D-027-软件需求规格说明书模板.docx": ""}
-    assert {n: trace_template_code(n) for n in names} == names
+    from orchestrator.design import doc_names
+    names = {"AU-QR-R&D-056-软件需求追溯矩阵Software Requirement Traceability Matrix.xlsx": "srs_trace",
+             "AU-QR-R&D-044-软件架构设计追溯矩阵Software Architecture Design Traceability Matrix.xlsx": "sad_trace",
+             "AU-QR-R&D-042-软件详细设计追溯矩阵Software Detailed Design Traceability Matrix.xlsx": "swdd_trace",
+             "AU-QR-R&D-027-软件需求规格说明书模板.docx": "srs_form"}
+    assert {n: doc_names().kind_of(n) for n in names} == names
 
 
 @pytest.mark.parametrize("skill,cat", [("srs-generator", "srs_trace_template"), ("sad-generator", "sad_trace_template")])
@@ -226,8 +226,8 @@ def test_discover_scripts_file_the_matrix_templates_apart_from_the_document_temp
     p = subprocess.run([sys.executable, "-X", "utf8", str(SKILLS / skill / "scripts" / "discover_inputs.py"), str(tmp_path),
                         "--json"], capture_output=True, text=True, encoding="utf-8")
     found = json.loads(p.stdout)["found"]
-    want = "056" if skill.startswith("srs") else "044"
-    assert [Path(x).name[10:13] for x in found[cat]] == [want]
+    want = "软件需求追溯矩阵" if skill.startswith("srs") else "软件架构设计追溯矩阵"
+    assert [want in Path(x).name for x in found[cat]] == [True]
     assert not any("追溯矩阵" in x for k, v in found.items() if k != cat for x in v)
     if skill.startswith("srs"):
         assert found["sys_arch"] == ["系统架构设计说明.docx"]

@@ -507,7 +507,7 @@ def main():
     )
     parser.add_argument(
         "--template", default=None,
-        help="company template AU-QR-R&D-037 V1.4 (.doc/.docx): its cover, revision pages, contents and styles are kept"
+        help="company template 软件详细设计规格说明书 V1.4 (.doc/.docx): its cover, revision pages, contents and styles are kept"
     )
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parent))

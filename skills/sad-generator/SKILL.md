@@ -197,7 +197,7 @@ python3 scripts/layer_check.py --sad <sad.md>                                   
 python3 scripts/layer_check.py --sad <sad.md> --emit-layers <layers.json>            # 交接给 code-generator
 ```
 `build_sad_docx.py` 有两种出法：
-- **给了 `--template`（套壳）**：本 skill 对齐的是 **AU-QR-R&D-032 V2.1**。脚本先按 `template_shell.py` 核对模板的一级章节（引言、术语和缩写、系统描述…时序管理），对不上就报"这个版本的模板还没有适配"，退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"，加一行项目名）、修订页（文档修订历史第一行填本稿，示例行清空）、目录、页眉页脚、logo 和样式；删掉说明页和示例正文，正文用模板的标题样式写入（取消样式自带的自动编号）。.doc 模板先用 LibreOffice 或 Word 转成 .docx。
+- **给了 `--template`（套壳）**：本 skill 对齐的是**软件架构设计规格说明书 V2.1**（公司 032 表单）。`discover_inputs.py` 按文档名称识别模板和追溯矩阵模板（`doc_names.py`，与 srs-generator、swit 的同名文件一致），不看公司文件编号。脚本先按 `template_shell.py` 核对模板的一级章节（引言、术语和缩写、系统描述…时序管理），对不上就报"这个版本的模板还没有适配"，退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"，加一行项目名）、修订页（文档修订历史第一行填本稿，示例行清空）、目录、页眉页脚、logo 和样式；删掉说明页和示例正文，正文用模板的标题样式写入（取消样式自带的自动编号）。.doc 模板先用 LibreOffice 或 Word 转成 .docx。
 - **不给模板**：按 `docx_builder.py` 里写定的 032 版式（A4、页边距、Arial / 宋体、各级标题字号和间距）从零生成——通用封面（不含公司名称和 logo）、文档修订历史、目录（Word 打开时按提示更新域）、页眉页脚和页码。
 
 正文照 Markdown 转换，标题编号沿用正文里手写的编号。`docx_builder.py` 与 srs-generator 的同名文件必须一致，`template_shell.py` 与 srs-generator、swdd-generator 的同名文件必须一致；公司模板本身不随 skill 发布。

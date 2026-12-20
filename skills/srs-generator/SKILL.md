@@ -113,7 +113,7 @@ python3 scripts/render_diagrams.py <srs.md> --outdir <图片目录>      # merma
 python3 scripts/build_srs_docx.py <srs.rendered.md> --out <输出.docx> [--template <027模板.doc/.docx>] [--project <项目>] [--version V0.1] [--author <编制人>]
 ```
 `build_srs_docx.py` 有两种出法：
-- **给了 `--template`（套壳）**：本 skill 对齐的是 **AU-QR-R&D-027 V3.1**。脚本先按 `template_shell.py` 核对模板的一级章节（引言、产品总览、软件总体…行业要求），对不上就报"这个版本的模板还没有适配"，退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"二字，下面加一行项目名）、模板修订记录、文档修订历史（第一行填本稿，示例行清空）、目录、页眉页脚、logo 和样式；删掉说明页和模板的示例正文，正文用模板自己的标题样式写入（标题编号用正文里手写的，取消样式自带的自动编号）。.doc 模板先用 LibreOffice 或 Word 转成 .docx。
+- **给了 `--template`（套壳）**：本 skill 对齐的是**软件需求规格说明书 V3.1**（公司 027 表单）。`discover_inputs.py` 按文档名称识别模板和追溯矩阵模板（`doc_names.py`，与 sad-generator、swit 的同名文件一致），不看公司文件编号——编号会随体系文件换版而变。脚本先按 `template_shell.py` 核对模板的一级章节（引言、产品总览、软件总体…行业要求），对不上就报"这个版本的模板还没有适配"，退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"二字，下面加一行项目名）、模板修订记录、文档修订历史（第一行填本稿，示例行清空）、目录、页眉页脚、logo 和样式；删掉说明页和模板的示例正文，正文用模板自己的标题样式写入（标题编号用正文里手写的，取消样式自带的自动编号）。.doc 模板先用 LibreOffice 或 Word 转成 .docx。
 - **不给模板**：按 `docx_builder.py` 里写定的 027 版式（A4、页边距、Arial / 宋体、各级标题字号和间距）从零生成——通用封面（文档类型、项目、版本、日期、编制 / 审核 / 批准，不含公司名称和 logo）、文档修订历史、目录（Word 打开时按提示更新域）、页眉页脚和页码。
 
 两种出法的正文都照 Markdown 转换，开头不带编号的 `# 标题` 放到封面。`template_shell.py` 与 sad-generator、swdd-generator 的同名文件必须一致；公司模板本身不随 skill 发布。完成后用

@@ -1,7 +1,7 @@
 """Word output on a company template ("对齐定版模板 + 套壳", user decision 2026-12-19).
 
-Each design skill is aligned with one version of its form (SRS ↔ AU-QR-R&D-027 V3.1, SAD ↔ 032 V2.1, SWDD ↔ 037
-V1.4). A chosen template is the shell: its cover, revision pages, contents and styles stay, its example body goes,
+Each design skill is aligned with one version of its form (SRS ↔ 软件需求规格说明书 V3.1, SAD ↔ 软件架构设计规格说明书
+V2.1, SWDD ↔ 软件详细设计规格说明书 V1.4). A chosen template is the shell: its cover, revision pages, contents and styles stay, its example body goes,
 the generated body comes in with its heading styles. Another version is refused with exit code 3. The templates
 here are synthetic (the real ones are company documents and never go into the repository)."""
 import subprocess
@@ -83,7 +83,7 @@ def test_the_check_accepts_the_aligned_form_and_refuses_another(tmp_path):
         r = run(shell, "--check", kind, form(tmp_path / f"{kind}.docx", kind))
         assert r.returncode == 0 and '"ok": true' in r.stdout, r.stdout + r.stderr
     r = run(shell, "--check", "swdd", tmp_path / "srs.docx")
-    assert r.returncode == 3 and "037 V1.4" in r.stdout and "概述" in r.stdout
+    assert r.returncode == 3 and "软件详细设计规格说明书 V1.4" in r.stdout and "概述" in r.stdout
 
 
 @pytest.mark.parametrize("skill,kind", [("srs-generator", "srs"), ("sad-generator", "sad")])
@@ -113,7 +113,7 @@ def test_another_version_of_the_form_is_refused_with_exit_code_3(tmp_path):
     md.write_text("# T\n\n# 1 引言\n", encoding="utf-8")
     r = run(SKILLS / "srs-generator" / "scripts" / "build_srs_docx.py", md, "--out", tmp_path / "x.docx",
             "--template", form(tmp_path / "sad.docx", "sad"))
-    assert r.returncode == 3 and "027 V3.1" in r.stderr and not (tmp_path / "x.docx").exists()
+    assert r.returncode == 3 and "软件需求规格说明书 V3.1" in r.stderr and not (tmp_path / "x.docx").exists()
 
 
 def test_swdd_on_the_template_keeps_its_structure_and_takes_the_forms_own_heading_styles(tmp_path):
@@ -137,4 +137,4 @@ def test_swdd_on_the_template_keeps_its_structure_and_takes_the_forms_own_headin
     assert not any("示例" in t for t in texts)
     r = run(SKILLS / "swdd-generator" / "scripts" / "md_to_docx.py", "--swdd-root", tmp_path / "swdd",
             "--template", form(tmp_path / "srs.docx", "srs"), "SWC_X")
-    assert r.returncode == 3 and "037 V1.4" in r.stderr
+    assert r.returncode == 3 and "软件详细设计规格说明书 V1.4" in r.stderr
