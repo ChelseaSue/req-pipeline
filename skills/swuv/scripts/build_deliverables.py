@@ -7,9 +7,12 @@
 
 The report and traceability templates are .xlsx and are cloned so the cover,
 revision sheets and company formatting survive.  The case template ships as a
-legacy .xls, which openpyxl cannot write, so that workbook is rebuilt from the
-column contract recorded in references/template-structure.md; the column order
-and the five header rows are reproduced exactly.
+legacy .xls, which openpyxl cannot write: given as .xls, that workbook is rebuilt
+from the column contract recorded in references/template-structure.md (the column
+order and the header rows are reproduced exactly); given as .xlsx (converted with
+Word/Excel or LibreOffice — the workbench converts it outside the agent's sandbox),
+it is cloned like the other two and its test-case sheet is refilled, so its cover,
+revision and instruction sheets survive too.
 
 Usage:
   python build_deliverables.py --cases cases.json --spec ut_spec.json --all
@@ -75,7 +78,51 @@ def _style_header(ws, row: int, ncols: int) -> None:
         cell.border = BORDER
 
 
-def build_cases(cases: list[dict], spec: dict, out: Path) -> Path:
+def _fill_case_sheet(ws, cases: list[dict], first: int) -> None:
+    prev_unit = None
+    for r, case in enumerate(cases, first):
+        for i, (_, _, key) in enumerate(CASE_COLUMNS, 1):
+            value = case.get(key, '')
+            if key in ('unit_id', 'unit_name') and case['unit_name'] == prev_unit:
+                value = ''
+            cell = ws.cell(row=r, column=i, value=value)
+            cell.alignment = WRAP
+            cell.border = BORDER
+        prev_unit = case['unit_name']
+
+
+def build_cases_on_template(cases: list[dict], spec: dict, template: Path, out: Path) -> Path | None:
+    """The .xlsx case template cloned: its test-case sheet keeps the header rows (up to the one naming the case
+    flag / 标志符) and gets the cases instead of the example rows; None when the sheet is not recognised."""
+    wb = _clone_template(template, out)
+    ws = _sheet(wb, '测试用例', 'test case')
+    if ws is None or ws.max_column < len(CASE_COLUMNS):
+        return None
+    header_end = next((r for r in range(1, min(ws.max_row, 12) + 1)
+                       if any('flag' in str(ws.cell(r, c).value or '').lower() or '标志符' in str(ws.cell(r, c).value or '')
+                              for c in range(1, len(CASE_COLUMNS) + 1))), None)
+    if header_end is None:
+        return None
+    first = header_end + 1
+    for rng in list(ws.merged_cells.ranges):           # merged example cells would swallow writes (see _reset_sheet)
+        if rng.max_row >= first:
+            ws.unmerge_cells(str(rng))
+    if ws.max_row >= first:
+        ws.delete_rows(first, ws.max_row - first + 1)
+    for row in ws.iter_rows(min_row=first):
+        for c in row:
+            c.comment = None
+    _fill_case_sheet(ws, cases, first)
+    ws.title = spec.get('component', ws.title)[:31]
+    wb.save(out)
+    return out
+
+
+def build_cases(cases: list[dict], spec: dict, out: Path, template: Path | None = None) -> Path:
+    if template and template.is_file() and template.suffix.lower() == '.xlsx':
+        done = build_cases_on_template(cases, spec, template, out)
+        if done:
+            return done
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = spec.get('component', 'Cases')[:31]
@@ -98,20 +145,8 @@ def build_cases(cases: list[dict], spec: dict, out: Path) -> Path:
     _style_header(ws, header_row, len(CASE_COLUMNS))
     ws.freeze_panes = ws.cell(row=header_row + 1, column=1)
 
-    r = header_row + 1
-    prev_unit = None
-    for case in cases:
-        for i, (_, _, key) in enumerate(CASE_COLUMNS, 1):
-            value = case.get(key, '')
-            # The reviewed deliverable leaves the unit id/name blank on
-            # continuation rows of the same function group.
-            if key in ('unit_id', 'unit_name') and case['unit_name'] == prev_unit:
-                value = ''
-            cell = ws.cell(row=r, column=i, value=value)
-            cell.alignment = WRAP
-            cell.border = BORDER
-        prev_unit = case['unit_name']
-        r += 1
+    # The reviewed deliverable leaves the unit id/name blank on continuation rows of the same function group.
+    _fill_case_sheet(ws, cases, header_row + 1)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out)
@@ -423,7 +458,7 @@ def main() -> int:
 
     want = {args.only} if args.only else {'cases', 'trace', 'report'}
     if 'cases' in want:
-        print('cases :', build_cases(cases, spec, outdir / f'{comp}_软件单元测试用例.xlsx'))
+        print('cases :', build_cases(cases, spec, outdir / f'{comp}_软件单元测试用例.xlsx', tpl_path('case')))
     if 'trace' in want:
         print('trace :', build_trace(cases, model, spec, tpl_path('trace'),
                                      outdir / f'{comp}_软件单元测试追溯矩阵.xlsx'))

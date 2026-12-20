@@ -370,7 +370,7 @@ def guide(prj: Project):
             [T('测试方法', 'Test method'), T('接口测试', 'Interface test')], [T('设计方法', 'Design method'), T('需求分析、等价类、边界值', 'Requirement analysis, equivalence, boundary')],
             [T('测试目标', 'Test target'), T('架构锚点 ID 与约束', 'Anchor ID and constraint')], [T('预置条件', 'Precondition'), '...'],
             [T('测试步骤', 'Test steps'), '...'], [T('预期输出', 'Expected output'), '...'], [T('判定准则', 'Decision criteria'), '...']]}]},
-        {'match': r'(?i)附件b|traceability matrix', 'blocks': [{'fill_table': 0, 'rows': [['SWAD-xxxxx', 'SWIT-xxxxx', 'P/F/NA', 'test_swit_*.c::test_*', '']]}]},
+        {'match': r'(?i)附件b|traceability matrix', 'blocks': [{'fill_table': 0, 'rows': [['IF-xxx', 'SWIT-xxxxx', 'P/F/NA', 'test_swit_*.c::test_*', '']]}]},
         {'match': r'(?i)附件c|environment configuration record', 'blocks': [{'fill_table': 0, 'rows': [
             [r[2], r[4]] for r in tools_rows(prj)] + [[T('被测软件', 'Software under test'), f"{prj.get('project.software_name')} {prj.get('project.software_version')}"]]}]},
     ]

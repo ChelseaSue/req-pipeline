@@ -123,10 +123,12 @@ def build(srs: Path, template: Path, out: Path) -> dict:
         result["system_architecture"] = pair(arch_list, r"覆盖系统架构|系统架构", ("系统架构正向",), ("系统架构反向",), "系统架构",
                                            "覆盖系统架构")
     else:
-        for keys in (("系统架构正向",), ("系统架构反向",)):
+        # forward: system architecture elements (none) -> software requirements; backward: the other way round
+        # (the backward page once said 软件需求数量 0 / 系统架构数量 26: demo-fw run, 2026-12-20)
+        for keys, left, right in ((("系统架构正向",), 0, len(reqs)), (("系统架构反向",), len(reqs), 0)):
             ws = find_sheet(wb, *keys)
             if ws is not None:
-                fill_sheet(ws, [Row("", "", [], "未提供系统架构，本页不适用")], 0, len(reqs), 0)
+                fill_sheet(ws, [Row("", "", [], "未提供系统架构，本页不适用")], left, right, 0)
         result["system_architecture"] = None
     add_revision(wb)
     wb.save(out)

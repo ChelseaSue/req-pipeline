@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import cairosvg
@@ -317,7 +318,7 @@ def render_plantuml(puml_file: Path, png_file: Path) -> None:
 
     svg_file = puml_file.with_suffix(".svg")
     subprocess.run(
-        cmd + ["-tsvg", str(puml_file)],
+        cmd + ["-charset", "UTF-8", "-tsvg", str(puml_file)],     # the .puml is UTF-8; Java < 18 reads GBK
         check=True,
         text=True,
         capture_output=True,
@@ -452,4 +453,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    for _stream in (sys.stdout, sys.stderr):      # Chinese output read through a pipe (an agent, the workbench)
+        try:                                      # is UTF-8, not the console code page (GBK on Chinese Windows)
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     main()

@@ -8,8 +8,9 @@ Anchors (the things SWE.5 tests are traced to):
   resource                    resource consumption items
   performance                 performance / timing items
 
-IDs are taken from the SAD verbatim (e.g. SWAD-47666). An anchor without an ID in the SAD
-keeps id=null and key "NOID:<slug>" and is reported - IDs are never invented.
+IDs are the SAD's own stable numbers, taken verbatim (components C-BTN, interfaces IF-001, dynamic behaviour
+DB-001, resources RC-001, performance PR-001; sad-generator writes them). An anchor without an ID keeps id=null
+and key "NOID:<slug>" and is reported - IDs are never invented.
 
 Usage:
   model.py --ir ws/sad/sad_ir.json [--project swit_project.json] [--supplement ws/sad/arch_supplement.json]
@@ -77,49 +78,16 @@ def build_tree(blocks):
 # --------------------------------------------------------------------------- item meta
 
 def parse_items(root, prof):
-    det = prof['item_detection']
-    lab = re.compile(det['id_label_regex'])
-    idre = re.compile(det['id_regex'])
-    up = re.compile(det['upstream_label_regex'], re.I)
-    down = re.compile(det['downstream_label_regex'], re.I)
-    mode = det.get('mode', 'auto')
-    if mode == 'auto':
-        has = any(b['t'] == 'tbl' and b['rows'] and b['rows'][0] and lab.match(b['rows'][0][0] or '')
-                  for n in root.walk() for b in n.blocks)
-        mode = 'id_table' if has else 'heading'
+    """Each heading's ID: the SAD's own number at the end of its title (the title keeps the rest)."""
+    idre = re.compile(prof['item_detection']['id_regex'])
     for n in root.walk():
-        body, pending = [], None
-        for b in n.blocks:
-            if b['t'] == 'tbl' and pending:
-                refs = [(r[0], r[1] if len(r) > 1 else '') for r in b['rows'] if r and r[0]]
-                (n.upstream if pending == 'up' else n.downstream).extend(refs)
-                pending = None
-                continue
-            pending = None
-            if b['t'] == 'p':
-                t = norm(b['text'])
-                if up.match(t):
-                    pending = 'up'
-                    continue
-                if down.match(t):
-                    pending = 'down'
-                    continue
-                if t in ('Description', '描述') and not b.get('imgs'):
-                    continue
-            if (mode == 'id_table' and n.id is None and b['t'] == 'tbl' and b['rows'] and b['rows'][0]
-                    and lab.match(b['rows'][0][0] or '') and len(b['rows'][0]) > 1):
-                cell = norm(b['rows'][0][1])
-                m = idre.search(cell)
-                n.id = (m.group(0) if m else cell.split(' / ')[0].strip()) or None
-                continue
-            body.append(b)
-        n.body = body
-        if n.id is None:
-            m = idre.search(n.title)
-            if m:
-                n.id = m.group(0)
-                n.title = norm(idre.sub('', n.title).strip(' -:|'))
-    return mode
+        n.body = [b for b in n.blocks
+                  if not (b['t'] == 'p' and norm(b['text']) in ('Description', '描述') and not b.get('imgs'))]
+        m = idre.search(n.title)
+        if m:
+            n.id = m.group(0)
+            n.title = norm(idre.sub('', n.title).strip(' -:|'))
+    return 'heading'
 
 
 def body_text(n, deep=False):
@@ -194,7 +162,7 @@ def find_components(root, prof):
         for c in m.children:
             if cex.search(c.title):
                 continue
-            comps.append({'id': c.id, 'name': c.title, 'short': short(c.title, prof['component_short_regex']),
+            comps.append({'id': c.id, 'name': c.title, 'short': c.id or short(c.title, prof['component_short_regex']),
                           'num': c.num, 'module': mshort, 'module_id': m.id,
                           'upstream': refs_req(c.upstream), 'downstream': [a for a, _ in c.downstream],
                           '_node': c})
@@ -502,20 +470,18 @@ def build(ir, prof, extra_anchors=None, supplement=None, aliases=None):
 
 
 def check(model):
-    w = model['warnings']
-    for m in model['modules']:
-        if not m['id']:
-            w.append({'level': 'WARN', 'code': 'NO-ID', 'msg': f"模块 {m['name']} 在 SAD 中没有 ID"})
+    w = model['warnings']                         # layers / subsystems (the modules here) need no number
+    hint = "（SAD 应给它编号：组件 C-XXX、接口 IF-001、动态行为 DB-001、资源 RC-001、性能 PR-001）"
     for c in model['components']:
         if not c['id']:
-            w.append({'level': 'WARN', 'code': 'NO-ID', 'msg': f"组件 {c['name']} 在 SAD 中没有 ID"})
+            w.append({'level': 'WARN', 'code': 'NO-ID', 'msg': f"组件 {c['name']} 在 SAD 中没有编号{hint}"})
     for itf in model['interfaces']:
         if not itf['id']:
-            w.append({'level': 'WARN', 'code': 'NO-ID', 'msg': f"接口 {itf['component']}.{itf['name']} 没有 ID"})
+            w.append({'level': 'WARN', 'code': 'NO-ID', 'msg': f"接口 {itf['component']}.{itf['name']} 没有编号{hint}"})
     for cat in ('dynamic', 'resource', 'performance'):
         for a in model[cat]:
             if not a['id']:
-                w.append({'level': 'WARN', 'code': 'NO-ID', 'msg': f"{cat} 锚点「{a['name']}」没有 ID"})
+                w.append({'level': 'WARN', 'code': 'NO-ID', 'msg': f"{cat} 锚点「{a['name']}」没有编号{hint}"})
     names = {}
     for itf in model['interfaces']:
         names.setdefault(itf['name'].lower(), set()).add(itf['name'])

@@ -24,7 +24,22 @@ import sys
 
 
 def sh(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
+    """Run a tool, resolving argv[0] to its full path first.
+
+    On Windows these renderers are almost always .cmd/.bat wrappers (plantuml wraps a .jar, mmdc
+    wraps a node script). Python 3.13 no longer executes those by bare name, so `have()` would say
+    the tool exists while `sh()` died with WinError 2. Resolving through which() first keeps the
+    two consistent on every platform.
+    """
+    cmd = list(cmd)
+    resolved = shutil.which(cmd[0])
+    if resolved:
+        cmd[0] = resolved
+    # Decode as UTF-8 with replacement: these tools emit UTF-8 diagnostics, while text=True would
+    # otherwise decode with the system locale (GBK on Chinese Windows) and blow up — or leave
+    # stderr as None — right where we need the error message most.
+    return subprocess.run(cmd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
 
 
 def have(tool):
@@ -36,12 +51,13 @@ def render_mermaid(code, out_png):
         print("WARN: mmdc 不可用，跳过一个 mermaid 图", file=sys.stderr)
         return False
     src = out_png.replace(".png", ".mmd")
-    with open(src, "w") as f:
+    with open(src, "w", encoding="utf-8") as f:
         f.write(code)
     # white background, scale up for crisper embed
     r = sh(["mmdc", "-i", src, "-o", out_png, "-b", "white", "-s", "2"])
     if r.returncode != 0:
-        print(f"WARN mermaid 渲染失败: {r.stderr[:300]}", file=sys.stderr)
+        print(f"WARN mermaid 渲染失败 ({os.path.basename(src)}): "
+              f"{((r.stderr or '') + (r.stdout or ''))[:400]}", file=sys.stderr)
         return False
     return os.path.exists(out_png)
 
@@ -53,12 +69,15 @@ def render_plantuml(code, out_png):
     if "@startuml" not in code:
         code = "@startuml\n" + code + "\n@enduml\n"
     src = out_png.replace(".png", ".puml")
-    with open(src, "w") as f:
+    with open(src, "w", encoding="utf-8") as f:
         f.write(code)
-    r = sh(["plantuml", "-tpng", src])  # writes <src without ext>.png next to src
+    # -charset: Java before 18 reads the .puml in the system code page (GBK on Chinese Windows) and every
+    # Chinese label came out garbled (demo-fw run, 2026-12-20)
+    r = sh(["plantuml", "-charset", "UTF-8", "-tpng", src])  # writes <src without ext>.png next to src
     produced = src.replace(".puml", ".png")
     if r.returncode != 0 or not os.path.exists(produced):
-        print(f"WARN plantuml 渲染失败: {r.stderr[:300]}", file=sys.stderr)
+        print(f"WARN plantuml 渲染失败 ({os.path.basename(src)}): "
+              f"{((r.stderr or '') + (r.stdout or ''))[:400]}", file=sys.stderr)
         return False
     if produced != out_png:
         shutil.move(produced, out_png)
@@ -140,4 +159,9 @@ def main():
 
 
 if __name__ == "__main__":
+    for _stream in (sys.stdout, sys.stderr):      # Chinese output read through a pipe (an agent, the workbench)
+        try:                                      # is UTF-8, not the console code page (GBK on Chinese Windows)
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     main()

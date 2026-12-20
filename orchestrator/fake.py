@@ -150,6 +150,16 @@ class FakeVerifyScripts:
     def check(self, project_file: Any, mode: str, rounds: list[str]) -> tuple[int, str]:
         return 0, f"（假）check --mode {mode} 通过"
 
+    def convert(self, src: Any, out_dir: Any) -> tuple[str, str]:
+        """An old-format template "converted": a copy with the new extension (no Word / Excel needed)."""
+        import shutil
+        from pathlib import Path
+        src, out_dir = Path(src), Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dst = out_dir / (src.stem + (".docx" if src.suffix.lower() == ".doc" else ".xlsx"))
+        shutil.copyfile(src, dst)
+        return dst.as_posix(), ""
+
 
 def fake_verify_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, timeout_s: float, schema: dict[str, Any],
                        log_base: Any, policy: Any = None, rules: Any = None, retries: int = 1, on_event: Any = None,

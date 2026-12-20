@@ -204,7 +204,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             comps_view.refresh()
             model = await run.io_bound(vz.sad_model, h, sad)
             mods = (st["scan"] or {}).get("modules") or []
-            st["inputs"]["components"] = vz.match_components(model["components"], mods, st["inputs"].get("components"))
+            st["inputs"]["components"] = vz.match_components(model["components"], mods, st["inputs"].get("components"), sad)
             st["comp_error"], st["comp_busy"] = model.get("error", ""), False
             mode, why = await run.io_bound(vz.detect_mode, st["out"] or vz.default_out(st["root"], "it"), sad,
                                            model.get("model"))
@@ -941,6 +941,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     w.btn("重新执行", lambda: ui.navigate.to(f"/verify/new/{t['kind']}?from={vid}"))
                     if t["kind"] == "it":
                         w.btn("发起回归测试", lambda: regression_from(t), "primary")
+            for note in t.get("prep_notes") or []:      # an old-format template the workbench could not convert
+                w.banner("模板转换", note, "amber")
             results = ut_results if t["kind"] == "ut" else it_results
             results(t, "metrics")
             with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):

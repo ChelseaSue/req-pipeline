@@ -51,7 +51,7 @@ def render_mermaid(code, out_png):
         print("WARN: mmdc 不可用，跳过一个 mermaid 图", file=sys.stderr)
         return False
     src = out_png.replace(".png", ".mmd")
-    with open(src, "w") as f:
+    with open(src, "w", encoding="utf-8") as f:
         f.write(code)
     # white background, scale up for crisper embed
     r = sh(["mmdc", "-i", src, "-o", out_png, "-b", "white", "-s", "2"])
@@ -69,9 +69,11 @@ def render_plantuml(code, out_png):
     if "@startuml" not in code:
         code = "@startuml\n" + code + "\n@enduml\n"
     src = out_png.replace(".png", ".puml")
-    with open(src, "w") as f:
+    with open(src, "w", encoding="utf-8") as f:
         f.write(code)
-    r = sh(["plantuml", "-tpng", src])  # writes <src without ext>.png next to src
+    # -charset: Java before 18 reads the .puml in the system code page (GBK on Chinese Windows) and every
+    # Chinese label came out garbled (demo-fw run, 2026-12-20)
+    r = sh(["plantuml", "-charset", "UTF-8", "-tpng", src])  # writes <src without ext>.png next to src
     produced = src.replace(".puml", ".png")
     if r.returncode != 0 or not os.path.exists(produced):
         print(f"WARN plantuml 渲染失败 ({os.path.basename(src)}): "
@@ -157,4 +159,9 @@ def main():
 
 
 if __name__ == "__main__":
+    for _stream in (sys.stdout, sys.stderr):      # Chinese output read through a pipe (an agent, the workbench)
+        try:                                      # is UTF-8, not the console code page (GBK on Chinese Windows)
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     main()

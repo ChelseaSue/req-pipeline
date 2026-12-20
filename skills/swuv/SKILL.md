@@ -314,7 +314,8 @@ python scripts/build_deliverables.py --cases cases.json --model swdd_model.json 
 不要为了让表格好看而填 0 或 100%。
 
 `.xlsx` 模板会被**克隆**，封面与修订记录页原样保留；`.xls` 旧格式模板 openpyxl 无法写，
-按 `references/template-structure.md` 记录的列契约重建。
+按 `references/template-structure.md` 记录的列契约重建。用例模板（046）出厂是 `.xls`：先用 Word/Excel 或
+LibreOffice 另存为 `.xlsx` 再给（软件研发工作台会在启动前替你转好），就会和另外两份一样克隆，只换用例行。
 
 ### 第 8 步 — 自检
 

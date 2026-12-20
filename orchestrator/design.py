@@ -278,6 +278,34 @@ def _skipped(rel: str) -> bool:
     return any(p in SKIP_PARTS or p.startswith((".", "debug", "release")) for p in parts)
 
 
+CHAINED = ("srs", "sad_doc")        # a design step's input that an earlier design step writes into aspice/swe.N
+
+
+def is_output(path: str | Path) -> bool:
+    """A file the workbench wrote (aspice/swe.N/...) or one of the skills' caches (.template/ ...). Their names
+    look like inputs (a deliverable "...-Trace the matrix-SWE.5.xlsx" was taken for a communication matrix, the
+    converted template copies under aspice/swe.3/<module>/.template/ for the 037 form; demo-fw run, 2026-12-20)."""
+    p = Path(path).as_posix().lower()
+    return bool(re.search(r"(^|/)aspice/swe\.\d(/|$)", p) or re.search(r"(^|/)\.[^/]+/", p))
+
+
+def drop_outputs(found: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The scan's candidates without the workbench's own files; the inputs one design step hands to the next (an SRS
+    for the SAD, a SAD for the SWDD) keep their Markdown source, not the rendered copy or the Word file made
+    from it."""
+    out = {}
+    for key, paths in found.items():
+        keep = []
+        for p in paths:
+            if not is_output(p):
+                keep.append(p)
+            elif key in CHAINED and p.lower().endswith(".md") and not p.lower().endswith(".rendered.md") \
+                    and "/." not in Path(p).as_posix():
+                keep.append(p)
+        out[key] = keep
+    return out
+
+
 def _files_in(root: Path) -> list[str]:
     """Paths (relative to `root`) of the files in the folder: git's list (tracked and untracked, not ignored) for a
     repository, else a walk that skips build and tool folders."""
@@ -337,7 +365,7 @@ def _scan_swdd(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
         out["swdd_template"] = [(root / f).as_posix() for f in files if dn.kind_of(f) == "swdd_form"]
     except OSError:
         pass
-    return {"inputs": pick_forms(out), "autosar": "", "error": ""}
+    return {"inputs": pick_forms(drop_outputs(out)), "autosar": "", "error": ""}
 
 
 def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -381,7 +409,7 @@ def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> 
         if INPUTS[key].get("dir"):
             dirs = sorted(out[key], key=len)
             out[key] = [d for d in dirs if not any(d != o and d.startswith(o.rstrip("/") + "/") for o in dirs)]
-    return {"inputs": pick_forms(out), "autosar": autosar, "error": ""}
+    return {"inputs": pick_forms(drop_outputs(out)), "autosar": autosar, "error": ""}
 
 
 def merge_scan(old: dict[str, Any], found: dict[str, list[str]]) -> dict[str, Any]:

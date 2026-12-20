@@ -130,8 +130,12 @@ def test_srs_matrix_without_system_architecture_says_so_and_without_a_list_refus
     (tmp_path / "srs.md").write_text(SRS.split("| 系统架构 ID")[0], encoding="utf-8")
     code, res = run("srs-generator", tmp_path / "srs.md", "--template", tpl, "--out", tmp_path / "out.xlsx")
     assert code == 0 and res["system_architecture"] is None
-    ws = openpyxl.load_workbook(tmp_path / "out.xlsx")["与系统架构正向"]
+    wb = openpyxl.load_workbook(tmp_path / "out.xlsx")
+    ws, bwd = wb["与系统架构正向"], wb["与系统架构反向"]
     assert ws["G4"].value == "未提供系统架构，本页不适用" and ws["J4"].value == 0
+    n = wb["与系统需求反向"]["J4"].value                                   # the software requirements
+    assert (ws["J4"].value, ws["J5"].value) == (0, n)                     # forward: architecture elements, then SW
+    assert (bwd["J4"].value, bwd["J5"].value) == (n, 0)                   # backward: SW first (was swapped)
     (tmp_path / "bare.md").write_text(SRS.split("| 序号 |")[0], encoding="utf-8")
     code, res = run("srs-generator", tmp_path / "bare.md", "--template", tpl, "--out", tmp_path / "x.xlsx")
     assert code == 2 and "系统需求清单" in res["error"] and not (tmp_path / "x.xlsx").exists()

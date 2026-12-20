@@ -351,7 +351,7 @@ def main():
 
     # Console encodings vary (GBK on many Chinese Windows shells); never let a status glyph crash a check.
     try:
-        sys.stdout.reconfigure(errors="replace")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
 

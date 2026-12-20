@@ -2,7 +2,7 @@
 name: swit
 description: >
   汽车电子软件集成测试（SWE.5 / Software Integration and Integration Test）：输入**软件架构设计文档（SAD，
-  .docx/.md，含 CodeBeamer 导出）+ 组件源码**，按公司模板输出 SWE.5 全套工作产品——测试策略（AU-QR-R&D-050，
+  .docx/.md）+ 组件源码**，按公司模板输出 SWE.5 全套工作产品——测试策略（AU-QR-R&D-050，
   含集成对象）、测试指南（AU-QW-R&D-56）、测试用例（052）、追溯矩阵（022）、测试记录（236）、回归测试记录（237）、
   测试报告（238）。自动判定场景：项目首次测试或 SAD 有变更时输出全套（增量更新，用例 ID SWIT-XXXXX 稳定不复用）；
   SAD 未变时只输出记录+报告；用户要求回归时以上一轮测试记录为输入，只输出 237+238、不输出 236。
@@ -37,7 +37,7 @@ SWE.3 详细设计 SWDD     ←→  SWE.4 单元验证（swuv）
 
 ## 第 0 步 — 输入确认（缺什么就停下来问，不静默降级）
 
-1. **SAD**：`.docx`（CodeBeamer 导出或 Word 编写）或 sad-generator 的 `.md`；`.doc` 自动转换。没有 SAD → 用 AskUserQuestion：先跑 sad-generator（推荐）或停止。不得从源码反推架构锚点冒充 SAD。
+1. **SAD**：Word 编写的 `.docx` 或 sad-generator 的 `.md`，条目带 SAD 自己的编号（组件 C-、接口 IF-、动态行为 DB-、资源 RC-、性能 PR-，见 `references/sad-ingest.md`）；`.doc` 自动转换。没有 SAD → 用 AskUserQuestion：先跑 sad-generator（推荐）或停止。不得从源码反推架构锚点冒充 SAD。
 2. **项目配置** `swit_project.json`（`swit.py init` 生成骨架；完整示例 `assets/examples/demo_p001.swit_project.json`）：项目名/版本/作者、SAD 路径、模板目录、组件↔源码目录、include、目标机 map、环境差异说明、KPI。
 3. **模板目录**：按**文档名称**识别（`scripts/doc_names.py`：软件集成测试用例 / Software Integration Test Cases、软件集成测试记录、回归测试记录、测试报告、追溯矩阵、测试策略、测试指南等，中英文名都认），不按公司文件编号——编号会随体系文件换版而变。同一类找到多份（如两个版本并存）时停下来报出文件名，由人在 `templates.files.<key>` 里指定用哪份，不猜版本。旧配置里的 `templates.patterns.<key>`（通配符）仍然有效。`.doc/.xls` 经 Word/WPS COM 或 LibreOffice 自动转换。
 4. **回归**：必须拿到上一轮测试记录 xlsx；可选 `--svn r1:r2` / `--git a..b` / `--changed-files` 与缺陷清单。
@@ -125,7 +125,7 @@ python $S/swit.py check   --project $P --mode full --round 1
 
 | 文件 | 内容 |
 |---|---|
-| `references/sad-ingest.md` | SAD 格式/规则 profile、CodeBeamer 条目结构、读图转写流程、图源码约定 |
+| `references/sad-ingest.md` | SAD 格式/规则 profile、条目编号规则、读图转写流程、图源码约定 |
 | `references/host-integration.md` | Ceedling 集成工程、替身头、标记注释、probe 循环、覆盖率算法、坑 |
 | `references/deliverables.md` | 七份交付物的数据来源、计数口径、模板定位、docx 内容 JSON 格式 |
 | `references/regression.md` | 回归选择规则、输入记录格式、轮次命名 |

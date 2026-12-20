@@ -143,9 +143,9 @@ def verify_items(h: Home, repo: Path) -> list[str]:
         (repo / n).write_bytes(b"x")
     it_in = {"sad": {"paths": [sad.as_posix()], "source": "脚本匹配"},
              "templates_dir": {"paths": [repo.as_posix()], "source": "手动选择"},
-             "components": [{"short": "MODA", "id": "SWAD-1", "name": "A", "dir": mods["paths"][0], "source": "脚本匹配"},
-                            {"short": "MCAL", "id": "SWAD-2", "name": "drivers", "dir": "", "source": "不在范围"},
-                            {"short": "COM", "id": "SWAD-3", "name": "com", "dir": "", "source": ""}]}
+             "components": [{"short": "MODA", "id": "C-MODA", "name": "A", "dir": mods["paths"][0], "source": "脚本匹配"},
+                            {"short": "MCAL", "id": "C-MCAL", "name": "drivers", "dir": "", "source": "不在范围"},
+                            {"short": "COM", "id": "C-COM", "name": "com", "dir": "", "source": ""}]}
     it_done = {"mode": "full", "rounds": ["1"], "summary": "18 条", "passed": False, "verdict": "未通过（1 条用例失败）",
                "cases": {"total": 18, "executed": 16, "passed": 15, "failed": 1, "na": 2},
                "function_coverage": 0.95, "call_coverage": 0.9, "resources": "ROM 44 / 64 KB",

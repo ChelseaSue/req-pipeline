@@ -4,13 +4,13 @@
     {
       "id": 1,
       "prompt": "用 swit 模板给 DEMO_P001 项目做第一次软件集成测试，软件架构文档在 swit/示例/输入/ 下，源码在 DEMO_APP/src/Source。",
-      "expected_output": "status 判定 full；ingest 列出模块 / 组件 / 接口 / 动态行为 / 资源 / 性能计数（含项目的 extra_anchors），ID 全部为 SWAD-xxxxx；用例 ID 为 SWIT-00001 起；输出 050/056/052/022/236/238 六份；转 SWE.6 用例判 NA；check 报告 IMAGE-ONLY 的读图转写 TODO 与 TBD 人工项",
+      "expected_output": "status 判定 full；ingest 列出模块 / 组件 / 接口 / 动态行为 / 资源 / 性能计数（含项目的 extra_anchors），组件 / 接口 / 动态行为 / 资源 / 性能的 ID 分别为 SAD 自己的 C- / IF- / DB- / RC- / PR- 编号；用例 ID 为 SWIT-00001 起；输出 050/056/052/022/236/238 六份；转 SWE.6 用例判 NA；check 报告 IMAGE-ONLY 的读图转写 TODO 与 TBD 人工项",
       "files": []
     },
     {
       "id": 2,
       "prompt": "软件架构文档升级了（DADC_vidInit 增加了参数，删掉了一条时序），帮我同步更新集成测试。",
-      "expected_output": "status 判定 sad-change；diff 列出被修改的接口与被删除的动态行为（SWAD 编号）；受影响用例保留 ID 标 stale，被删时序的用例标 Obsolete 不复用 ID；050/056/052/022 修订记录写入变更摘要；同时输出 236 与 238",
+      "expected_output": "status 判定 sad-change；diff 列出被修改的接口与被删除的动态行为（DB 编号）；受影响用例保留 ID 标 stale，被删时序的用例标 Obsolete 不复用 ID；050/056/052/022 修订记录写入变更摘要；同时输出 236 与 238",
       "files": []
     },
     {

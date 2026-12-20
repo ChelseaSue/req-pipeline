@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 from orchestrator import control, projects
 from orchestrator.config import CODE_ROOT, Home
-from orchestrator.design import ActionError, doc_names, find_modules
+from orchestrator.design import ActionError, doc_names, find_modules, is_output
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 
 SKILLS = CODE_ROOT / "skills"
@@ -141,6 +141,8 @@ def find_templates(roots: list[Path], kinds: tuple[str, ...]) -> dict[str, list[
         if not r.is_dir():
             continue
         for p in _walk(r, (".xls", ".xlsx", ".doc", ".docx")):
+            if is_output(p):
+                continue
             k = dn.kind_of(p.name)
             if k in out and p.as_posix() not in out[k]:
                 out[k].append(p.as_posix())
@@ -227,7 +229,8 @@ def sad_model(h: Home, sad: str | Path) -> dict[str, Any]:
     comps = [{"short": c.get("short") or c.get("id") or c.get("name"), "id": c.get("id") or "", "name": c.get("name") or ""}
              for c in data.get("components") or []]
     return {"components": [c for c in comps if c["short"]], "model": model.as_posix(), "sha": data.get("meta", {}).get("sha256", ""),
-            "error": "" if comps else "SAD 里没有识别到组件（swit 按「Software Components」章节识别）"}
+            "error": "" if comps else ("SAD 里没有识别到组件：集成测试要用按公司架构模板结构写的 SAD（有「软件组件 Software Components」章，每个组件一节，"
+                      "如「设计 → 软件架构设计」生成的），只有一张组件表的简化 SAD 识别不了")}
 
 
 def _norm(s: str) -> str:
@@ -238,20 +241,66 @@ def _norm(s: str) -> str:
     return s
 
 
-def match_components(comps: list[dict[str, Any]], modules: list[str], old: list[dict[str, Any]] | None = None
-                     ) -> list[dict[str, Any]]:
-    """Each SAD component with the source folder of the same name (case, separators and SWC_ / COMP_ prefixes
-    ignored). Rows a person set keep their choice (rule: a rescan keeps manual choices)."""
+def _sad_rows(sad: str | Path | None) -> list[list[str]]:
+    """The table rows of a SAD (.md or .docx) as lists of cell texts."""
+    p = Path(sad) if sad else None
+    if p is None or not p.is_file():
+        return []
+    if p.suffix.lower() == ".md":
+        return [[c.strip() for c in line.strip().strip("|").split("|")]
+                for line in p.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip().startswith("|")]
+    if p.suffix.lower() == ".docx":
+        try:
+            import docx
+            return [[cell.text.strip() for cell in row.cells] for t in docx.Document(str(p)).tables for row in t.rows]
+        except Exception:
+            return []
+    return []
+
+
+def declared_modules(sad: str | Path | None, comps: list[dict[str, Any]], modules: list[str]) -> dict[str, str]:
+    """{component short: source folder} from the SAD's own tables: the row of a component (its ID or short name in
+    the first cell) that names exactly one existing module folder, like "C-BTN | 按键输入 `button` | ..." (found in
+    the demo-fw run, 2026-12-20: a SAD names components C-BTN while the folder is button)."""
+    folders = {Path(m).name: m for m in modules}
+    lower = {k.lower(): m for k, m in folders.items()}
+    out: dict[str, str] = {}
+    for row in _sad_rows(sad):
+        if len(row) < 2:
+            continue
+        key = row[0].strip("`*").strip()
+        for c in comps:
+            if not key or key not in (c["short"], c.get("id")) or c["short"] in out:
+                continue
+            cells = " ".join(row[1:])
+            # code names first (`gpio_hal`, any case), then words spelled exactly like a folder: a signal BUTTON
+            # in the same row is no module
+            code = {lower[w.strip().lower()] for w in re.findall(r"`([^`]+)`", cells) if w.strip().lower() in lower}
+            words = {folders[w] for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", cells) if w in folders}
+            for hits in (code, words):
+                if len(hits) == 1:
+                    out[c["short"]] = hits.pop()
+                    break
+    return out
+
+
+def match_components(comps: list[dict[str, Any]], modules: list[str], old: list[dict[str, Any]] | None = None,
+                     sad: str | Path | None = None) -> list[dict[str, Any]]:
+    """Each SAD component with its source folder: the folder of the same name (case, separators and SWC_ / COMP_
+    prefixes ignored), else the module the SAD's own component table names for it. Rows a person set keep their
+    choice (rule: a rescan keeps manual choices); the rest is left for a person to pick."""
     by_name: dict[str, str] = {}
     for m in modules:
         by_name.setdefault(_norm(Path(m).name), m)
+    declared = declared_modules(sad, comps, modules)
     kept = {r["short"]: r for r in old or [] if r.get("source") in ("手动选择", "不在范围")}
     rows = []
     for c in comps:
         if c["short"] in kept:
             rows.append({**c, "dir": kept[c["short"]].get("dir", ""), "source": kept[c["short"]]["source"]})
             continue
-        hit = next((by_name[k] for k in (_norm(c["short"]), _norm(c["name"]), _norm(c["id"])) if k and k in by_name), "")
+        hit = next((by_name[k] for k in (_norm(c["short"]), _norm(c["name"]), _norm(c["id"])) if k and k in by_name), "") \
+            or declared.get(c["short"], "")
         rows.append({**c, "dir": hit, "source": "脚本匹配" if hit else ""})
     return rows
 
@@ -299,7 +348,9 @@ def scan_it(h: Home, root: str | Path, project: dict[str, Any] | None = None) ->
         sads += sorted(p.as_posix() for p in folder.iterdir()
                        if p.suffix.lower() in (".md", ".docx", ".doc") and not p.name.endswith(".rendered.md")
                        and not p.name.startswith("~$"))
-    res["sad"] = list(dict.fromkeys(sads))
+    md = {Path(p).with_suffix("").as_posix() for p in sads if p.lower().endswith(".md")}
+    # the Word file the design board made from a Markdown SAD is the same document: offer the source only
+    res["sad"] = list(dict.fromkeys(p for p in sads if p.lower().endswith(".md") or Path(p).with_suffix("").as_posix() not in md))
     found = find_templates([root], ("it_cases", "it_record", "it_report"))
     dirs = sorted({Path(p).parent.as_posix() for k in found for p in found[k]})
     last = remembered(h, "it_templates_dir", "")
@@ -382,7 +433,8 @@ def problems_before_start(task: dict[str, Any]) -> list[str]:
                 out.append(f"模板目录里有多份{'、'.join(x + '模板' for x in several)}，请选择用哪一份")
         comps = inputs.get("components") or []
         if (inputs.get("sad") or {}).get("paths") and not comps:
-            out.append("SAD 里没有识别到组件，不能做集成测试")
+            out.append("SAD 里没有识别到组件，不能做集成测试：请选按公司架构模板结构写的 SAD（有「软件组件」章，每个组件一节），"
+                       "没有的话先到「设计 → 软件架构设计」生成")
         left = [c["short"] for c in comps if not c.get("dir") and c.get("source") != "不在范围"]
         if left:
             out.append(f"{len(left)} 个组件没有对应的源码目录，请选择目录或选「不在本次范围」：{'、'.join(left[:8])}"
@@ -488,7 +540,27 @@ def module_ws(task: dict[str, Any], module: str) -> Path:
     return Path(out_dir(task)) / module
 
 
-def build_ut_job(task: dict[str, Any], module: str, source: str, build: str) -> dict[str, Any]:
+OLD_OFFICE = (".doc", ".xls")
+
+
+def convert_templates(scripts: "ScriptRunner", paths: dict[str, str], out_dir: Path) -> tuple[dict[str, str], list[str]]:
+    """{key: path} with the old-format templates (.doc / .xls) converted to .docx / .xlsx in out_dir, and the
+    problems. Done by the workbench before the agent runs: the agent's sandbox cannot drive Word / Excel, so it
+    rebuilt such templates from their column layout and the cover and revision pages were lost (demo-fw run,
+    2026-12-20)."""
+    out, problems = dict(paths), []
+    for key, p in paths.items():
+        if p and Path(p).suffix.lower() in OLD_OFFICE:
+            done, why = scripts.convert(p, out_dir)
+            if done:
+                out[key] = Path(done).as_posix()
+            else:
+                problems.append(f"{Path(p).name} 没有转换成功（{why.strip()[:160]}）：agent 会按模板的列重建")
+    return out, problems
+
+
+def build_ut_job(task: dict[str, Any], module: str, source: str, build: str,
+                 templates: dict[str, str] | None = None) -> dict[str, Any]:
     inputs, s = task.get("inputs") or {}, task.get("settings") or {}
     ws = module_ws(task, module)
     root = Path(task["root"])
@@ -504,7 +576,8 @@ def build_ut_job(task: dict[str, Any], module: str, source: str, build: str) -> 
             "coverage_targets": {"statement": (s.get("statement") or 100) / 100, "branch": (s.get("branch") or 100) / 100},
             "strategy": next(iter((inputs.get("strategy") or {}).get("paths") or []), ""),
             "build_command": build, "judge": "whole_module", "deliverables": bool(s.get("deliverables")),
-            "templates": {k: next(iter((inputs.get(f"tpl_{k}") or {}).get("paths") or []), "") for k in UT_TEMPLATES}}
+            "templates": templates if templates is not None else
+            {k: next(iter((inputs.get(f"tpl_{k}") or {}).get("paths") or []), "") for k in UT_TEMPLATES}}
 
 
 def ut_prompt(task: dict[str, Any], module: str, job_path: Path) -> str:
@@ -651,7 +724,14 @@ def it_deliverables(project_file: Path, mode: str, rounds: list[str]) -> dict[st
 
 
 class ScriptRunner:
-    """Runs swit's release gate; replaced by a fake in tests and in fake-agent runs."""
+    """Runs swit's release gate and its Office conversion; replaced by a fake in tests and in fake-agent runs."""
+
+    def convert(self, src: str | Path, out_dir: str | Path) -> tuple[str, str]:
+        """(converted .docx / .xlsx, "") or ("", why not): an old-format template (.doc / .xls) converted with
+        Word / Excel or LibreOffice by swit's convert.py, cached in out_dir."""
+        code, out = _swit("docs/convert.py", str(src), "-o", str(out_dir), timeout=600)
+        last = out.strip().splitlines()[-1].strip() if out.strip() else ""
+        return (last, "") if code == 0 and Path(last).is_file() else ("", out[-300:] or f"exit {code}")
 
     def check(self, project_file: Path, mode: str, rounds: list[str]) -> tuple[int, str]:
         args = ["check", "--project", str(project_file), "--mode", mode]
@@ -756,8 +836,15 @@ class VerifyFlow:
         d = self.runs / vid
         d.mkdir(parents=True, exist_ok=True)
         job_path = d / f"ut_{safe_filename(name) or 'module'}_job.json"
-        job_path.write_text(json.dumps(build_ut_job(task, name, source, self._build(task)), ensure_ascii=False, indent=2),
-                            encoding="utf-8")
+        templates = {k: next(iter((task["inputs"].get(f"tpl_{k}") or {}).get("paths") or []), "") for k in UT_TEMPLATES}
+        if (task.get("settings") or {}).get("deliverables"):
+            # in the run folder, not the project: a converted copy there would be found by the next scan as a
+            # second template of the same kind
+            templates, problems = convert_templates(self.scripts, templates, d / "templates")
+            for p in problems:
+                self._event(vid, p)
+        job_path.write_text(json.dumps(build_ut_job(task, name, source, self._build(task), templates),
+                                       ensure_ascii=False, indent=2), encoding="utf-8")
         before = _dirty(task["root"])
         n = sum(1 for r in task["runs"] if r.get("step") == step and r.get("module") == name) + 1
         started = now_iso()
@@ -804,7 +891,17 @@ class VerifyFlow:
         except (OSError, ValueError):
             existing = {}
         named = {**task, "project": task.get("project") or self._registered(task)[0]}   # deliverables: <工程名>-...
-        project_file.write_text(json.dumps(swit_project(named, existing), ensure_ascii=False, indent=2), encoding="utf-8")
+        cfg = swit_project(named, existing)
+        project_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        # swit caches converted templates in <workspace>/templates and the SAD in <workspace>/sad: fill them here,
+        # outside the agent's sandbox (it cannot drive Word / Excel there)
+        ws = out / cfg.get("workspace", "swit_ws")
+        mode = build_it_job(task, project_file, "")["mode"]
+        have, chosen = it_templates(cfg["templates"]["dir"]), task["inputs"].get("template_files") or {}
+        due = {k: (chosen.get(k) if chosen.get(k) in have[k] else (have[k] or [""])[0]) for k in IT_DUE.get(mode, ())}
+        for p in convert_templates(self.scripts, due, ws / "templates")[1] + \
+                convert_templates(self.scripts, {"sad": cfg["sad"]["path"]}, ws / "sad")[1]:
+            self._event(vid, p)
         d = self.runs / vid
         d.mkdir(parents=True, exist_ok=True)
         job_path = d / "it_job.json"
@@ -879,6 +976,15 @@ class VerifyFlow:
         self.store.transition(task, "done", "orchestrator", f"集成测试{res['verdict']}，交付物在 {out_dir(task)}")
 
     # ---------------------------------------------------------- endings
+    def _event(self, vid: str, text: str) -> None:
+        """A note about the preparation (a template that could not be converted), kept on the task for its page."""
+        task = self.store.load(vid)
+        notes = task.setdefault("prep_notes", [])
+        if text not in notes:
+            notes.append(text)
+            self.store.save(task)
+        print(f"  {vid}: {text}", flush=True)
+
     def _fail(self, task: dict[str, Any], step: str, reason: str) -> None:
         task["failed_step"], task["fail_reason"] = step, reason
         self.store.transition(task, "failed", "orchestrator", reason)

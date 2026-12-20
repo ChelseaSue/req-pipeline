@@ -4,14 +4,21 @@
 
 `extract.py`（docx/md → `sad_ir.json`：标题/段落/表格/代码块/图片顺序块）→ `model.py`（IR + profile 规则 → `arch_model.json`）→ `diff.py`（与基线比对）。
 
-## 两种条目识别方式（profile `item_detection.mode`，默认 auto）
+## 条目编号（SAD 自己的稳定编号，不来自 ALM 工具）
 
-| 方式 | 适用 | 规则 |
-|---|---|---|
-| `id_table` | CodeBeamer 导出的 docx | 标题后紧跟 2 列表，首格 `XXX_ID:`（如 `SWAD_ID: SWAD-47660`）；`Upstream/Downstream References (n)` 段落后的表是上下游引用 |
-| `heading` | sad-generator md、手写 Word | ID 从标题文字里按 `id_regex` 找；没有就是 `NO-ID`（不编造） |
+不再使用 CodeBeamer（2026-12-20）：SAD 条目的 ID 是 SAD 自己写的稳定编号（sad-generator 生成；手写 Word 照同样规则），
+022 追溯矩阵的接口 / 动态行为 / 资源 / 性能 ID 列取的就是它们。编号一经发布冻结，废弃不复用；章节号不能当 ID（插章节就变）。
 
-CodeBeamer 导出的特点（公司实例）：Heading 3–8 为条目，标题号是文字（`9.1.1.4.1 1 DADC_vidInit`，多出的序号会被剥掉）；同一层级的接口有的挂在「Components APIs」下（H7），有的直接挂在组件下（H6）——所以**接口按「Syntax:」行识别，不按层级**。
+| 条目 | 编号 | 写在哪里 | swit 怎么读 |
+|---|---|---|---|
+| 组件 | `C-XXX`（如 `C-BTN`） | 第 8 章组件小节标题末尾、组件定义表首列 | 标题里按 `id_regex` 找，也作组件简称 |
+| 接口 | `IF-001` | 组件 API 表首列「接口ID」（7.2.4 接口设计表同） | API 表里表头为 ID / 编号 / 接口ID 的列 |
+| 动态行为 | `DB-001` | 5.3 / 5.4 状态机、第 9 章各时序的标题末尾 | 标题 |
+| 资源消耗 | `RC-001` | 5.5 共享资源、共享资源保护、7.3 内存消耗的标题末尾 | 标题 |
+| 性能需求 | `PR-001` | 进程识别、时基识别、中断、循环任务、最坏 CPU 负载、内存大小的标题末尾 | 标题 |
+
+层 / 子系统（第 8 章的二级标题）不需要编号。没有编号的条目 ID 为空、报 `NO-ID`，不编造。
+接口按「原型/签名」列（横向 API 表）或 `Syntax:` 行（纵向表）识别，不按标题层级。
 
 ## 锚点分类（全部按双语标题正则，见 `assets/sad_profiles/aspice_sad.json`）
 
@@ -38,7 +45,7 @@ CodeBeamer 导出的特点（公司实例）：Heading 3–8 为条目，标题�
 
 | 代码 | 处理 |
 |---|---|
-| `NO-ID` | SAD 条目没有 ID：反馈 SAD 作者补；矩阵里显示 NO-ID |
+| `NO-ID` | SAD 条目没有编号：按上表补编号（sad-generator 生成的 SAD 自带）；矩阵里显示 NO-ID |
 | `DUP-INTERFACE` / `NAME-CASE` | 同一接口出现多次 / 大小写不同写法：先修 SAD |
 | `IMAGE-ONLY` / `UNVERIFIED` | 读图转写 / 人工确认 |
 | `NO-DIAGRAM` | 动态行为无图无表：只能按文字派生，用例文本要特别说明依据 |

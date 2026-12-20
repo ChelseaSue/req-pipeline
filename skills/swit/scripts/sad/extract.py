@@ -4,7 +4,7 @@
 Block kinds
   {"t":"h",   "lvl":4, "num":"9.1.1", "text":"DADC Component"}
   {"t":"p",   "text":"...", "style":"Normal", "imgs":["images/img_003.png"]}
-  {"t":"tbl", "rows":[["SWAD_ID:","SWAD-47660"], ...], "imgs":[...]}
+  {"t":"tbl", "rows":[["接口ID","服务名","原型/签名"], ["IF-001","DADC_vidInit","void DADC_vidInit(void)"]], "imgs":[...]}
   {"t":"code","lang":"plantuml"|"mermaid", "text":"@startuml ..."}
 
 Diagram source is preferred over images: PlantUML (@startuml..@enduml) and Mermaid

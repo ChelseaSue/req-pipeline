@@ -67,8 +67,8 @@ def ut_task(h, store, root, modules=("Diag",), deliverables=True):
                         settings={"asil": "QM", "statement": 100, "branch": 100, "deliverables": deliverables})
 
 
-COMPONENTS = [{"short": "DIAG", "id": "SWAD-1", "name": "Diagnosis"}, {"short": "SWC_Power", "id": "SWAD-2", "name": "Power"},
-              {"short": "MCAL", "id": "SWAD-3", "name": "Vendor drivers"}]
+COMPONENTS = [{"short": "DIAG", "id": "C-DIAG", "name": "Diagnosis"}, {"short": "SWC_Power", "id": "C-PWR", "name": "Power"},
+              {"short": "MCAL", "id": "C-MCAL", "name": "Vendor drivers"}]
 
 
 def it_task(store, root, regression=None, components=None):
@@ -320,3 +320,75 @@ def test_integration_templates_are_found_by_name_and_a_person_picks_between_vers
     assert not any("测试指南" in p for p in vz.problems_before_start(t))   # only what the mode needs
     t["settings"]["mode"] = "full"
     assert any("没有找到：测试指南模板" in p for p in vz.problems_before_start(t))
+
+
+def test_components_named_by_hyphenated_ids_are_matched_through_the_sads_component_table(env, tmp_path):
+    """Found in the demo-fw run (2026-12-20): a SAD names its components 「按键输入 C-BTN」 while the folder is
+    button. swit keeps the hyphenated ID whole, and the SAD's own component table names the module of each one
+    (code names first: the signal BUTTON in the same row is no module)."""
+    h, root, _, _ = env
+    sad = tmp_path / "SAD.md"
+    sad.write_text("# SAD\n\n## 7.2.3 组件定义\n\n| 组件ID | 组件名/实现模块 | 职责 |\n|---|---|---|\n"
+                   "| C-DIAG | 诊断 `diag` | 读 BUTTON |\n| C-PWR | 电源 `power` `tick_hal` | 供电 |\n"
+                   "| C-NEW | 新模块 `not_yet` | 规划中 |\n\n"
+                   "# 8 软件组件 Software Components\n\n## 8.1 应用层\n\n### 8.1.1 诊断 C-DIAG\n\n职责：诊断。\n\n"
+                   "### 8.1.2 电源 C-PWR\n\n职责：电源。\n\n### 8.1.3 新模块 C-NEW\n\n职责：新。\n", encoding="utf-8")
+    model = vz.sad_model(h, sad)
+    assert [c["short"] for c in model["components"]] == ["C-DIAG", "C-PWR", "C-NEW"], model["error"]
+    mods = [m for m in vz.find_modules(root)] + [(root / "Source" / "button").as_posix()]
+    rows = {r["short"]: (Path(r["dir"]).name if r["dir"] else "", r["source"])
+            for r in vz.match_components(model["components"], mods, sad=sad)}
+    assert rows == {"C-DIAG": ("Diag", "脚本匹配"), "C-PWR": ("Power", "脚本匹配"), "C-NEW": ("", "")}
+
+
+def test_old_format_templates_are_converted_by_the_workbench_before_the_agent_runs(env):
+    """demo-fw run (2026-12-20): the agent's sandbox cannot drive Word / Excel, so .doc / .xls templates were
+    rebuilt from their columns and their cover and revision pages were lost. The workbench converts them first:
+    the unit test job gets the .xlsx, swit finds the integration test templates in its conversion cache."""
+    h, root, store, flow = env
+    t = ut_task(h, store, root, modules=("Diag",))
+    flow.submit(t["id"])
+    run_all(flow)
+    job = json.loads((h.runs / t["id"] / "ut_Diag_job.json").read_text(encoding="utf-8"))
+    case = Path(job["templates"]["case"])
+    assert case.suffix == ".xlsx" and case.parent == h.runs / t["id"] / "templates" and case.is_file()
+    assert len(vz.scan_ut(h, root)["templates"]["case"]) == 1          # no converted copy in the project to find
+    it = it_task(store, root)
+    flow.submit(it["id"])
+    run_all(flow)
+    cache = root / "aspice/swe.5/swit_ws/templates"
+    assert sorted(p.name for p in cache.iterdir()) == ["AU-QR-R&D-052-软件集成测试用例Software Integration Test Cases-V1.3.xlsx",
+                                                      "软件集成和集成测试策略模版.docx", "软件集成测试指南.docx"]
+    assert not store.load(it["id"]).get("prep_notes")
+
+    class Broken(FakeVerifyScripts):
+        def convert(self, src, out_dir):
+            return "", "没有 Word"
+    flow.scripts = Broken()
+    t2 = ut_task(h, store, root, modules=("Power",))
+    flow.submit(t2["id"])
+    run_all(flow)
+    t2 = store.load(t2["id"])
+    assert t2["status"] == "done" and any("没有转换成功" in n for n in t2["prep_notes"])   # noted, the run goes on
+
+
+def test_the_workbenchs_own_files_are_no_inputs(env, tmp_path):
+    """demo-fw run (2026-12-20): with templates recognised by name, the workbench's deliverables looked like
+    templates (<module>_软件单元测试用例.xlsx), an integration test deliverable like a communication matrix, the
+    skills' converted template copies (.template/) like the 037 form; a SAD came twice (.md and the .docx made
+    from it). Scans skip aspice/swe.N and caches; a design step's chained input keeps its Markdown source."""
+    from orchestrator import design as dz
+    h, root, _, _ = env
+    for rel in ("aspice/swe.4/Diag/Diag_软件单元测试用例.xlsx", "aspice/swe.5/fw-Software Integration Test Cases.xlsx",
+                "aspice/swe.5/fw-Software Integration Test Records_1.xlsx", "aspice/swe.5/fw-Software Integration Test Report_1.xlsx",
+                "aspice/swe.2/fw_SAD.docx", "aspice/swe.2/fw_SAD.rendered.md"):
+        write(root / rel)
+    assert len(vz.scan_ut(h, root)["templates"]["case"]) == 1
+    assert vz.scan_it(h, root)["templates_dir"] == [(root / "SWE5").as_posix()]
+    assert [Path(p).name for p in vz.scan_it(h, root)["sad"]] == ["fw_SAD.md"]
+    found = {"comm_matrix": [(root / "aspice/swe.5/fw-Trace the matrix-SWE.5.xlsx").as_posix(), "D:/x/CAN_Matrix.xlsx"],
+             "sad_doc": [(root / f"aspice/swe.2/{n}").as_posix() for n in ("fw_SAD.md", "fw_SAD.rendered.md", "fw_SAD.docx")],
+             "swdd_template": [(root / "aspice/swe.3/Diag/.template/037.docx").as_posix()]}
+    kept = dz.drop_outputs(found)
+    assert kept == {"comm_matrix": ["D:/x/CAN_Matrix.xlsx"], "sad_doc": [(root / "aspice/swe.2/fw_SAD.md").as_posix()],
+                    "swdd_template": []}

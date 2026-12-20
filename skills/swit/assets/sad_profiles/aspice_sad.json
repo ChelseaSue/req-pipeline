@@ -1,19 +1,15 @@
 {
-  "_comment": "Default rules for SADs built on the ASPICE SAD template (AU-QR-R&D-032 family), whether exported from CodeBeamer (docx, one ID table per item) or written by sad-generator (md). Rules match on bilingual heading TITLES (numbering stripped), never on chapter numbers. A project overrides any key via swit_project.json -> sad.profile_overrides; extra anchors go to sad.extra_anchors.",
+  "_comment": "Default rules for SADs built on the ASPICE SAD template (AU-QR-R&D-032 family), written in Word or by sad-generator (md). Rules match on bilingual heading TITLES (numbering stripped), never on chapter numbers. A project overrides any key via swit_project.json -> sad.profile_overrides; extra anchors go to sad.extra_anchors.",
   "item_detection": {
-    "_comment": "id_table: an item is a heading followed by a 2-column table whose first cell matches id_label_regex (CodeBeamer export). heading: IDs are searched in the heading text with id_regex. auto: id_table if any such table exists, else heading.",
-    "mode": "auto",
-    "id_label_regex": "^[A-Z][A-Z0-9]*_ID[:：]?$",
-    "id_regex": "\\b(?:SWAD|SAD|SWA|ARC)-\\d{3,7}\\b",
-    "upstream_label_regex": "^(Upstream References|上游引用|上游追溯)",
-    "downstream_label_regex": "^(Downstream References|下游引用|下游追溯)",
-    "meta_row_labels": ["Revision:", "Priority:", "Severity:", "Status:"]
+    "_comment": "The SAD's own stable IDs (sad-generator numbers them; no ALM tool IDs): components C-XXX at the end of their heading, interfaces IF-001 in the 接口ID column of the API tables, dynamic behaviour DB-001 / resource RC-001 / performance PR-001 at the end of their heading.",
+    "id_regex": "(?<![A-Za-z0-9_-])(?:C-[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*|(?:IF|DB|RC|PR)-\\d{3,5})(?![A-Za-z0-9_-])"
   },
   "components_chapter_regex": "(?i)^(软件组件\\s*)?software components|^软件组件",
   "module_exclude_regex": "(?i)standard/cots/reused|^reus",
   "component_exclude_regex": "(?i)standard/cots/reused|reusability|used apis|new/modified apis|^cots",
-  "module_short_regex": "([A-Za-z][A-Za-z0-9_]*)",
-  "component_short_regex": "([A-Za-z][A-Za-z0-9_]*)",
+  "_comment_short": "short names keep hyphenated IDs whole: '按键输入 C-BTN' -> C-BTN (not C)",
+  "module_short_regex": "([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)",
+  "component_short_regex": "([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)",
   "interface": {
     "syntax_row_regex": "(?i)^(syntax|prototype|原型|签名|函数原型)\\s*[:：]?$",
     "api_table_header_regex": "(?i)^(syntax|prototype|signature|原型|签名|原型/签名|函数原型)$",
@@ -37,6 +33,7 @@
     {"category": "performance", "title_regex": "(?i)^(中断\\s*)?interrupts$|^中断$", "within_regex": "(?i)real time architecture|实时架构"},
     {"category": "performance", "title_regex": "(?i)^(循环任务\\s*)?cyclic tasks|^循环任务"},
     {"category": "performance", "title_regex": "(?i)worst case cpu load|最坏.*负载"},
+    {"category": "performance", "title_regex": "(?i)^(预估负载率\\s*)?estimated workload|^预估负载"},
     {"category": "performance", "title_regex": "(?i)^(内存大小\\s*)?memory size|^内存大小"}
   ],
   "transition_table": {

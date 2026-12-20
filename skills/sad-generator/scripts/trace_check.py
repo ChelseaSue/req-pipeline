@@ -24,6 +24,12 @@ By default requirement IDs match `<PREFIX>_SRS_<MODULE>_<NNN>` with any prefix, 
 the SRS uses `HOD_SRS_O2_001`, `OXY_SRS_O2_001`, or another project convention. Override with
 --pattern only if the SRS uses a wholly different scheme.
 
+  numbering (always on)
+      The items the traceability matrices point at carry the SAD's own stable numbers (no CodeBeamer):
+      components C-XXX, interfaces IF-001 (接口ID column), dynamic behaviour DB-001, resources RC-001,
+      performance PR-001 (end of the heading). A missing number is a warning (an older SAD may have none);
+      the same number on two items fails.
+
 Usage:
   python3 trace_check.py --srs <srs.md> --sad <sad.md>
   python3 trace_check.py --srs <srs.md> --sad <sad.md> --reverse
@@ -38,6 +44,58 @@ import sys
 from pathlib import PurePath
 
 REQ_DEFAULT = r"[A-Z0-9]+_SRS_[A-Z0-9]+_[0-9]+"
+ITEM_ID = re.compile(r"(?<![A-Za-z0-9_-])((?:IF|DB|RC|PR)-\d{3,5}|C-[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*)(?![A-Za-z0-9_-])")
+# headings that must carry a number (the anchors the integration test traces to), by kind
+NUMBERED = [("DB", re.compile(r"软件运行模式|软件功能模式|software (operating|functional) modes?", re.I)),
+            ("RC", re.compile(r"^共享资源|共享资源保护|^内存消耗|shared resources?|memory consumption", re.I)),
+            ("PR", re.compile(r"进程识别|时基识别|^中断$|^循环任务|最坏.*负载|预估负载|^内存大小|processes identification|"
+                              r"timing bases|^interrupts$|cyclic tasks|worst case cpu load|memory size", re.I))]
+
+
+def check_numbering(text):
+    """(missing, duplicated): items without their number, numbers used for two different items."""
+    missing, seen, dup = [], {}, []
+    chapter9, table = False, None
+    lines = text.splitlines()
+    for k, line in enumerate(lines):
+        m = re.match(r"^(#{1,6})\s+(\d+(?:\.\d+)*)?\s*(.*)$", line.strip())
+        if m:
+            num, title = m.group(2) or "", m.group(3).strip()
+            if num and "." not in num:
+                chapter9 = num == "9"
+            ids = ITEM_ID.findall(title)
+            plain = ITEM_ID.sub("", title).strip()
+            for i in ids:
+                if i in seen and seen[i] != plain:
+                    dup.append(f"{i}（{seen[i]} / {plain}）")
+                seen.setdefault(i, plain)
+            want = next((kind for kind, rx in NUMBERED if rx.search(plain)), None)
+            if chapter9 and "." in num and not re.search(r"^时序图|sequence diagrams?$", plain, re.I):
+                want = "DB"                          # every sequence of chapter 9 (not the 9.4 container)
+            if want and not any(i.startswith(want + "-") for i in ids):
+                missing.append(f"{num} {plain}（缺 {want}-xxx）")
+            continue
+        nxt = lines[k + 1].strip() if k + 1 < len(lines) else ""
+        is_header = line.strip().startswith("|") and re.match(r"^\|[\s\-:|]+\|$", nxt)
+        if is_header:
+            head = [c.strip() for c in line.strip().strip("|").split("|")]
+            id_col = next((i for i, h in enumerate(head) if re.match(r"(?i)^(接口\s*ID|interface\s*id)$", h)), None)
+            name_col = next((i for i, h in enumerate(head) if i != id_col and re.search(r"服务名|接口名|^接口$|service|name", h, re.I)), None)
+            table = (id_col, name_col) if id_col is not None else None
+            if re.search(r"原型|签名|prototype|signature", line, re.I) and id_col is None:
+                missing.append("接口表缺「接口ID」列：" + line.strip()[:60])
+            continue
+        if table and line.strip().startswith("|") and not re.match(r"^\|[\s\-:|]+\|$", line.strip()):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            iid = cells[table[0]] if table[0] < len(cells) else ""
+            if re.match(r"^IF-\d{3,5}$", iid):         # the same interface may be listed in 7.2.4 and chapter 8
+                name = re.sub(r"[`*\s]|\(.*", "", cells[table[1]]) if table[1] is not None and table[1] < len(cells) else ""
+                if iid in seen and name and seen[iid] and seen[iid] != name:
+                    dup.append(f"{iid}（{seen[iid]} / {name}）")
+                seen.setdefault(iid, name)
+        elif not line.strip().startswith("|"):
+            table = None
+    return missing, dup
 SYSREQ = r"SR-[0-9]{2}-[0-9]{3}"
 SRC_EXT = (".c", ".h", ".cpp", ".hpp", ".cc", ".py", ".rs", ".java")
 
@@ -178,7 +236,7 @@ def main():
     args = ap.parse_args()
 
     try:
-        sys.stdout.reconfigure(errors="replace")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
 
@@ -249,6 +307,11 @@ def main():
         result["components_not_found_in_code"] = doc_only
         result["code_modules_not_in_sad"] = sorted(mods[m] for m in set(mods) - matched_dirs)
 
+    missing_ids, dup_ids = check_numbering(sad_text)
+    result["items_without_number"] = missing_ids
+    result["duplicated_numbers"] = dup_ids
+    failed = failed or bool(dup_ids)
+
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         sys.exit(1 if failed else 0)
@@ -288,6 +351,16 @@ def main():
                   f"{'、'.join(result['code_modules_not_in_sad'][:30])}")
         if not result["components_not_found_in_code"] and not result["code_modules_not_in_sad"]:
             print("✅ 文档组件与代码模块一一对应，无架构漂移。")
+
+    print("\n条目编号（追溯矩阵用：组件 C-、接口 IF-、动态行为 DB-、资源 RC-、性能 PR-）：")
+    if dup_ids:
+        print(f"❌ 同一个编号用在了不同条目上（{len(dup_ids)}）：{'、'.join(dup_ids)}")
+    if missing_ids:
+        print(f"⚠️  {len(missing_ids)} 处缺编号（022 / 044 / 042 追溯矩阵里会是 NO-ID）：")
+        for x in missing_ids[:30]:
+            print(f"   - {x}")
+    if not dup_ids and not missing_ids:
+        print("✅ 需要编号的条目都有编号，没有重复。")
 
     if sys_missing:
         print(f"\n⚠️  提示：{len(sys_missing)} 个上游系统需求 SR-xx-xxx 出现在 SRS 但未在 SAD 中出现"
