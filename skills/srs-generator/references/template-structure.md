@@ -51,7 +51,7 @@
 ### 需求表（4 章每条软件需求，**必须含全部 13 字段**）
 | 字段 | 含义 / 填写要点 |
 |---|---|
-| 需求ID Req ID | `HOD_SRS_<MODULE>_NNN`，模块名按 SWC，三位序号 |
+| 需求ID Req ID | `<产品缩写>-SWRD-<项目>-<模块>-00001`，模块名按 SWC，每个模块从 00001 编（规则见 `mapping-guide.md`「Req ID 命名」） |
 | 标题 Title | 一句话需求名（中文）|
 | 描述 Description | "The <模块> shall …" 句式的具体行为；可量化处给数值，缺则 `【TBD】`|
 | 类型 Type | Functional / Safety / Performance / Interface 等 |
@@ -70,20 +70,20 @@
 ```
 | 字段 | 值 |
 |---|---|
-| 需求ID | OXY_SRS_O2_001 |
+| 需求ID | HODM-SWRD-GEN-DEMOFW-O2-00001 |
 | 标题 | … |
 | … | … |
 | 覆盖需求 | SR-01-001, SR-01-007 |
 | 覆盖系统架构 | SA-PWR-01 |
 | 发布计划 | 【TBD-待补充】 |
 ```
-第 5 章非功能需求同样写成需求表，编号 `<前缀>_SRS_NFR_NNN`。
+第 5 章非功能需求同样写成需求表，编号规则同功能需求（跨模块的需求名用 `SYS`）。
 
 ### 附录清单（文末，格式固定，`scripts/build_trace_matrix.py` 按表头读取）
 ```
 | 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |
 |---|---|---|---|
-| SR-01-001 | 制氧 | OXY_SRS_O2_001, OXY_SRS_O2_002 | ✅ |
+| SR-01-001 | 制氧 | HODM-SWRD-GEN-DEMOFW-O2-00001, HODM-SWRD-GEN-DEMOFW-O2-00002 | ✅ |
 | SR-07-011 | 尺寸 | — | 🔩 软件不适用：机械尺寸 |
 ```
 - 第一列表头必须是「系统需求 ID」，每个系统需求一行、逐条列全；名称单独一列，不和 ID 写在同一格。

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestrator import design as dz
-from orchestrator import folder_picker
+from orchestrator import folder_picker, projects
 
 SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "工程引用": "green", "步骤传递": "blue", "上次使用": "blue"}
 
@@ -134,10 +134,14 @@ def register_design_pages(backend: Any, w: Any) -> None:
             "word": base["word"] if base else False, "trace": bool(base.get("trace")) if base else False,
             "inputs": dict(base.get("inputs") or {}) if base else {}, "error": "", "autosar": "", "busy": False,
             "prefix": base.get("prefix", "") if base else "", "remember": True, "scope_box": None,
+            "ids": projects.id_scheme(base) if base else {},
+            "version": (base.get("version") or "V0.1") if base else "V0.1",
             "auto": {"title": "", "prefix": "", **{d: "" for d in dz.docs_of(kind)}}}   # what the page filled in itself
         if not st["root"]:                            # default: the 当前工程's folder (user decision 2026-12-19)
             cur = backend.cfg()["projects"].get(backend.default_project() or "") or {}
             st["root"] = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
+        if not projects.id_ready({"ids": st["ids"]}):   # the ID rule is set on the 项目信息 page of the 当前工程
+            st["ids"] = projects.id_scheme(backend.cfg()["projects"].get(backend.default_project() or "") or {})
         editing = base if (base and edit and base["kind"] == kind and base["status"] in ("draft", "failed", "cancelled")) else None
         # scope decisions: the ones remembered for the root, under the task's own; the ones changed on this page
         # survive a scan of another root
@@ -156,6 +160,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
 
         def problems() -> list[str]:
             out = [] if st["root"] and Path(st["root"]).is_dir() else ["请先选择存在的项目根目录"]
+            if not projects.doc_version(st["version"]):
+                out.append("文档版本要写成 V0.1 这样的格式（草稿用 0.Y，正式发布用 X.Y）")
+            if not projects.id_ready({"ids": st["ids"]}):
+                out.append("当前工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
             return out + dz.problems_before_start(draft())
 
         async def do_scan() -> None:
@@ -287,10 +295,12 @@ def register_design_pages(backend: Any, w: Any) -> None:
             if editing:
                 t = flow().update_draft(editing["id"], title=st["title"] or Path(root).name, project="",
                                         root=st["root"], output_dirs=outs, output_dir="", word=st["word"],
-                                        trace=st["trace"], inputs=inputs, decisions=decisions, **extra)
+                                        trace=st["trace"], inputs=inputs, decisions=decisions, ids=st["ids"],
+                                        version=projects.doc_version(st["version"]), **extra)
             else:                                     # the source is just the folder (user decision 2026-12-19)
                 t = store().create(kind=kind, title=st["title"], project="", root=st["root"], output_dirs=outs,
-                                   word=st["word"], trace=st["trace"], inputs=inputs, decisions=decisions, **extra)
+                                   word=st["word"], trace=st["trace"], inputs=inputs, decisions=decisions,
+                                   ids=st["ids"], version=st["version"], **extra)
             try:
                 flow().confirm(t["id"], decisions, st["remember"])
             except dz.ActionError as e:               # e.g. a file removed meanwhile: the task stays a draft
@@ -516,6 +526,17 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     title_in = ui.input(placeholder="例如：诊断服务（用作文档标题和文件名）", value=st["title"],
                                         on_change=lambda e: st.update(title=e.value or "")).props(
                         "outlined dense").classes("w-full").style("max-width:520px")
+                with w.labeled("文档版本（写进 Word 的页眉和修订记录；草稿用 0.Y，如 V0.1）"):
+                    ui.input(placeholder="V0.1", value=st["version"],
+                             on_change=lambda e: (st.update(version=(e.value or "").strip()), actions.refresh())).props(
+                        "outlined dense").classes("w-full").style("max-width:200px")
+                with w.labeled("ID 规则（在「项目信息」里设置）"):
+                    ids_text = (f"{st['ids']['product']} / {st['ids']['project']}，新文档的编号如 "
+                                f"{st['ids']['product']}-{dz.ID_AREA[kind]}-{st['ids']['project']}-"
+                                f"{'<组件>' if kind == 'sad' else '<模块>'}-00001"
+                                if projects.id_ready({"ids": st["ids"]}) else
+                                "当前工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写")
+                    ui.label(ids_text).classes("wb-small" if projects.id_ready({"ids": st["ids"]}) else "wb-small wb-warn")
                 prefix_in = None
                 if kind == "swdd":
                     with w.labeled("文档前缀（文件名：前缀_模块_Software_Detailed_Design_Document_EN.md）"):
@@ -811,6 +832,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                 sad = ((t.get("inputs") or {}).get("sad_doc") or {}).get("paths") or []
                                 info += [("文档前缀", dz.doc_prefix(t)), ("模块", f"{len(dz.module_list(t))} 个"),
                                          ("核对 SAD", Path(sad[0]).name if sad else "不核对")]
+                            info.append(("文档版本", t.get("version") or "V0.1"))
+                            if projects.id_ready(t):
+                                info.append(("ID 规则", " / ".join(projects.id_scheme(t).values())))
                             if "autosar" in dec:
                                 info.append(("架构平台", dec["autosar"].get("text") or dz.CHOICES.get(dec["autosar"].get("choice"), "")))
                             if t["kind"] != "swdd":

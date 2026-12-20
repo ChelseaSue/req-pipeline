@@ -36,6 +36,8 @@ KINDS = {"srs": "软件需求", "sad": "软件架构", "joint": "联合设计", 
 KIND_TITLE = {"srs": "软件需求设计", "sad": "软件架构设计", "joint": "需求与架构联合设计", "swdd": "软件详细设计"}
 KIND_FLOW = {"srs": "系统需求 → SRS", "sad": "SRS → SAD", "joint": "系统需求 → SRS → SAD", "swdd": "模块源码 → SWDD"}
 KIND_SWE = {"srs": "SWE.1", "sad": "SWE.2", "joint": "SWE.1 + SWE.2", "swdd": "SWE.3"}
+# process area of the configuration management guide's IDs written by each kind (joint: its first document)
+ID_AREA = {"srs": "SWRD", "sad": "SWAD", "joint": "SWRD", "swdd": "SWDD"}
 DOCS_OF = {"srs": ("srs",), "sad": ("sad",), "joint": ("srs", "sad"), "swdd": ("swdd",)}
 # what 新建设计 offers; joint design is no longer offered (user decision 2026-12-19) but its old tasks still open,
 # retry and take configuration changes
@@ -581,7 +583,8 @@ class DesignStore:
 
     def create(self, *, kind: str, title: str, project: str, root: str, output_dir: str = "", word: bool,
                inputs: dict[str, Any], decisions: dict[str, Any] | None = None, actor: str = "human",
-               output_dirs: dict[str, str] | None = None, prefix: str = "", trace: bool = False) -> dict[str, Any]:
+               output_dirs: dict[str, str] | None = None, prefix: str = "", trace: bool = False,
+               ids: dict[str, str] | None = None, version: str = "V0.1") -> dict[str, Any]:
         if kind not in KINDS:
             raise ValueError(kind)
         with self._lock:
@@ -594,6 +597,8 @@ class DesignStore:
                     "word": bool(word), "trace": bool(trace), "inputs": inputs, "decisions": decisions or {},
                     "status": "draft",
                     **({"prefix": prefix.strip()} if kind == "swdd" else {}),
+                    **({"ids": projects.id_scheme({"ids": ids})} if ids else {}),
+                    "version": projects.doc_version(version) or "V0.1",
                     "history": [], "runs": [], "results": {}, "created_at": now_iso()}
             self.transition(task, "draft", actor, "新建")
             return task
@@ -734,7 +739,10 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
                                   "text": "没有这份输入"})
     names = out_names(task, doc)
     return {"task": task["id"], "doc": doc, "title": task["title"], "inputs": job_inputs, "decisions": job_decisions,
-            "output": {"dir": out_dir(task, doc), "md": names["md"], "images_dir": names["images_dir"]}}
+            "output": {"dir": out_dir(task, doc), "md": names["md"], "images_dir": names["images_dir"]},
+            # the configuration management guide's ID rule (user decision 2026-12-20); the skill writes the old
+            # format when the task has none
+            **({"ids": projects.id_scheme(task)} if projects.id_ready(task) else {})}
 
 
 def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
@@ -768,6 +776,7 @@ def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path
         job_inputs.append({"key": "supplements", "label": INPUTS["supplements"]["label"], "path": p, "source": "手动选择"})
     return {"task": task["id"], "doc": "swdd", "title": task["title"], "project_root": task.get("root", ""),
             "module": {"name": module, "path": source}, "prefix": doc_prefix(task),
+            "ids": {**projects.id_scheme(task), "prefix": projects.id_prefix(task, "SWDD", module)},
             "sad": sad, "existing": md.is_file(), "inputs": job_inputs, "decisions": [],
             "cscope": {"files": (run_dir / "cscope.files").as_posix(), "db": (run_dir / "cscope.out").as_posix(),
                        "path_map": path_map or {}, "left_out": left_out or []},
@@ -1087,7 +1096,8 @@ class DesignFlow:
             docx = folder / names["docx"]
             tpl = next(iter((task["inputs"].get(TEMPLATE_KEY[doc]) or {}).get("paths") or []), "")
             code, out = self.scripts.run(DOC_SKILL[doc], f"build_{doc}_docx.py",
-                                         [str(rendered), "--out", str(docx)] + (["--template", tpl] if tpl else []))
+                                         [str(rendered), "--out", str(docx), "--version", task.get("version") or "V0.1"]
+                                         + (["--template", tpl] if tpl else []))
             if code != 0 or not docx.is_file():
                 problems.append(f"{DOC_NAME[doc]}生成 Word 失败：{out[-400:]}")
                 continue
@@ -1158,7 +1168,8 @@ class DesignFlow:
                 warn.insert(0, f"出图失败：{out[-300:]}")
             docx = md.with_suffix(".docx")
             tpl = next(iter((task["inputs"].get("swdd_template") or {}).get("paths") or []), "")
-            code, out = self.scripts.run("swdd-generator", "md_to_docx.py", ["--swdd-root", str(swdd_root)]
+            code, out = self.scripts.run("swdd-generator", "md_to_docx.py", ["--swdd-root", str(swdd_root),
+                                                                             "--version", task.get("version") or "V0.1"]
                                          + (["--template", tpl] if tpl else []) + [md.parent.name])
             if code != 0 or not docx.is_file():
                 problems.append(f"模块 {name} 生成 Word 失败：{out[-400:]}")

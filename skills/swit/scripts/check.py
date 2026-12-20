@@ -4,7 +4,7 @@
 Checks
   config        project name / author, templates resolvable, environment difference stated
   architecture  anchors without SAD ID, image-only diagrams not transcribed, unverified transcriptions
-  cases         ID format SWIT-\\d{5}, unique, no draft/stale text, no placeholders, every anchor has a case
+  cases         ID format <product>-SWIT-<project>-<component or SYS>-\\d{5} (older registers SWIT-\\d{5}), unique, no draft/stale text, no placeholders, every anchor has a case
   results       every selected case has a verdict; NA only for SWE.6 transfers; a SWE.6 case is never Pass;
                 tests without SWIT marker; markers naming unknown cases; failed cases without defect ID
   deliverables  the files due for the mode exist; no 【TBD / 人工填写 / template markers left inside them;
@@ -87,7 +87,7 @@ def run(prj: Project, mode: str, rnd_names):
     ids = [c['id'] for c in reg['cases']]
     bad = [i for i in ids if not CASE_ID_RE.match(i)]
     if bad:
-        add('FAIL', f'用例 ID 不符合 SWIT-XXXXX：{", ".join(bad[:8])}')
+        add('FAIL', f'用例 ID 不符合配置管理指南的格式（<产品缩写>-SWIT-<项目>-<组件或 SYS>-00001）：{", ".join(bad[:8])}')
     if len(ids) != len(set(ids)):
         add('FAIL', '用例 ID 重复')
     act = [c for c in reg['cases'] if c['status'] == 'Active']

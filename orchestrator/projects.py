@@ -441,6 +441,7 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
         "swdd_dir": "", "swdd_default": _swdd_dir(tracked),         # left empty: the default is used
         "unit_test": {"root": "", "deliverables": False},
         "worktree_root": default_worktree_root(repo.name).as_posix(),
+        "ids": {"product": "", "project": ""},
     })
     if not roots:
         info["problems"].append("没找到常见的源码目录，请手动填写模块根目录（不填时不更新 SWDD、不做单元验证）")
@@ -477,7 +478,7 @@ def local_branches(repo: str | Path) -> list[str]:
 
 
 # The 编译与模块 card and the two output folders (SWDD / 单元验证) of the 项目信息 page: read fresh by the build gate / unit verification each time
-SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "unit_test.root", "worktree_root")
+SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "unit_test.root", "worktree_root", "ids")
 DEFAULT_SWDD_DIR = "docs/swdd"
 SWDD_LABEL, SWUV_LABEL = "SWDD 软件详设", "SWUV 软件单元验证"      # names on the page and in messages
 # shared with the 验证板块 (user decision 2026-12-19: unit tests live in <工程>/aspice/swe.4/<模块>/ for both)
@@ -614,11 +615,62 @@ def validate_project(entry: dict[str, Any], pending: set[str] | frozenset[str] =
                             f"建议改为 {default_worktree_root(repo.name).as_posix()}")
         elif _inside(wt, repo):
             problems.append(f"worktree 根目录不能放在仓库里面：{wt}")
+    problems += [f"ID 规则：{p}" for p in id_problems(entry)]
     return problems
 
 
+# ------------------------------------------------------------------ ID rule
+# IDs by the company's configuration management guide (user decision 2026-12-20):
+# <产品英文名缩写>-<过程域>-<平台/客户+项目名称>-<需求名>-00001. The two project parts are set on the 项目信息 page and
+# go into the design / verification tasks; the rules themselves are the skills' item_ids.py (one copy of the rules).
+ID_LABELS = {"product": "产品英文名缩写", "project": "平台/客户+项目名称"}
+_ITEM_IDS: list[Any] = []
+
+
+def item_ids() -> Any:
+    if not _ITEM_IDS:
+        import importlib.util
+        from orchestrator.config import CODE_ROOT
+        spec = importlib.util.spec_from_file_location("item_ids", CODE_ROOT / "skills" / "sad-generator" / "scripts" / "item_ids.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ITEM_IDS.append(mod)
+    return _ITEM_IDS[0]
+
+
+def doc_version(text: str) -> str:
+    """The document version typed with a task: \"0.1\" / \"v0.1\" / \"V0.1\" -> \"V0.1\"; \"\" when it is not one. Written into
+    the header and the revision history of the Word documents (user decision 2026-12-20; the configuration
+    management guide's drafts are 0.Y)."""
+    m = re.fullmatch(r"\s*[Vv]?\s*(\d+)\s*\.\s*(\d+)\s*", text or "")
+    return f"V{int(m.group(1))}.{int(m.group(2))}" if m else ""
+
+
+def id_scheme(entry: dict[str, Any] | None) -> dict[str, str]:
+    """{product, project} of a project (or a task), "" when not set."""
+    ids = (entry or {}).get("ids") or {}
+    return {k: str(ids.get(k) or "").strip() for k in ID_LABELS}
+
+
+def id_problems(entry: dict[str, Any] | None) -> list[str]:
+    """Why the ID rule of a project is not usable; nothing set at all is no problem here (a task asks for it)."""
+    s = id_scheme(entry)
+    return item_ids().problems(s["product"], s["project"]) if any(s.values()) else []
+
+
+def id_ready(entry: dict[str, Any] | None) -> bool:
+    s = id_scheme(entry)
+    return all(s.values()) and not id_problems(entry)
+
+
+def id_prefix(entry: dict[str, Any] | None, area: str, name: str) -> str:
+    """HODM-SWDD-GEN-DEMOFW-BTN- for a module / component, "" when the project has no usable ID rule."""
+    s = id_scheme(entry)
+    return item_ids().prefix(s["product"], area, s["project"], name) if id_ready(entry) else ""
+
+
 def save_project(home: Home, name: str, entry: dict[str, Any]) -> Path:
-    keep = ("repo", "target_branch", "worktree_root", "build", "docs", "module_roots", "unit_test", "push", "remote")
+    keep = ("repo", "target_branch", "worktree_root", "build", "docs", "module_roots", "unit_test", "ids", "push", "remote")
     data = {k: entry[k] for k in keep if k in entry}
     home.projects_dir.mkdir(parents=True, exist_ok=True)
     path = home.projects_dir / f"{safe_name(name)}.yaml"

@@ -41,6 +41,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 from common import Project, load_json, utf8_console  # noqa: E402
 from convert import convert  # noqa: E402
+import doc_fields  # noqa: E402  header / cover fields of the company form
 
 HEAD_STYLE = re.compile(r'(?i)heading\s*(\d)|标题\s*(\d)|标题(\d)')
 MARKERS = re.compile(r'【(样本示例|填写说明)[^】]*】')
@@ -311,6 +312,11 @@ def build(prj: Project, what: str, content: dict, change: str):
     prev = last_version(doc) if reused else None
     m = re.search(r'(\d+)\.(\d+)', prev or '')
     ver = f'V{m.group(1)}.{int(m.group(2)) + 1}' if m else 'V0.1'
+    ver = doc_fields.normalize_version(prj.get('project.doc_version') or '') or ver   # given with the task
+    # the header's 版本 / 编制日期 are this document's, 文件编号 and the cover's 发布 / 实施 dates are left for
+    # whoever releases it; the cover title loses 模板 / 模版 / template (user decisions 2026-12-20)
+    doc_fields.fill_headers(doc, ver)
+    doc_fields.clean_cover(doc_fields.cover_elements(doc))
     append_revision(doc, ver, change, prj.get('project.author', ''), dt.date.today().isoformat())
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out))

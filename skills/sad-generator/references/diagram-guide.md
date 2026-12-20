@@ -17,7 +17,7 @@ md 阶段只写源码不渲染；出 docx 时 `render_diagrams.py` 把每块渲�
 - Windows 上 plantuml/mmdc 通常是 `.cmd`/`.bat` 包装，Python 3.13 起不再按裸名执行；
   `render_diagrams.py` 已改为先用 `shutil.which()` 解析全路径，并以 UTF-8 解码工具输出。
 - 中文标签直接写（plantuml 支持中文）；箭头标注的 CAN 信号用真实名，取自 `parse_can_matrix.py`。
-- 每张图下方用一行注明它**覆盖的需求**：`> 覆盖：<PREFIX>_SRS_XXX_001~007`（前缀随本项目 SRS），喂给 `trace_check.py`。
+- 每张图下方用一行注明它**覆盖的需求**：`> 覆盖：<SRS 需求 ID>, …`（ID 随本项目 SRS；同前缀的连号可写 `HODM-SWRD-GEN-DEMOFW-BTN-00001~00003`），喂给 `trace_check.py`。
 
 ---
 
@@ -195,7 +195,7 @@ Sleep --> Run : C6
 note top of Init : 上电默认入口; 关断输出\n初始化 BSW/CAN/UART/ADC\n读 NVM 恢复
 @enduml
 ```
-> 覆盖：<回链该机实现的需求 ID，前缀随 SRS（如 OXY_SRS_PWR_001~005、OXY_SRS_DIAG_001）>
+> 覆盖：<回链该机实现的需求 ID，随 SRS（如 HODM-SWRD-GEN-DEMOFW-PWR-00001~00005、HODM-SWRD-GEN-DEMOFW-DIAG-00001）>
 
 **全局运行模式机（5.3）——转移条件必须"功能感知"**（最易漏的点）：
 - 休眠判据不能"只看总线静默"，必须是 **`所有功能空闲 && 无本地输入活动 && 总线静默 > 超时`**。
@@ -256,7 +256,7 @@ COM -> VEH : 0x203 OXY_Status_Concentration / OXY_Error
 COM -> VEH : 0x204 OXY_Motor_RPM / OXY_Pipe_Pressure
 @enduml
 ```
-> 覆盖：<PREFIX>_SRS_XXX_001~007、<PREFIX>_SRS_YYY_001
+> 覆盖：<SRS 需求 ID>~<末号>、<SRS 需求 ID>
 
 要画的时序（每功能一张 + 模板固有）：
 - 9.1 初始化时序 / 9.2 休眠时序（总线静默→存掉电记忆→休眠，≤1mA）/ 9.3 唤醒时序（报文·按键→恢复，≤200ms）

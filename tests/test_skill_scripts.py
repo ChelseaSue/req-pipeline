@@ -22,6 +22,8 @@ SHARED = {
     "template_shell.py": ("srs-generator", "sad-generator", "swdd-generator"),
     "doc_names.py": ("srs-generator", "sad-generator", "swit"),
     "trace_common.py": ("srs-generator", "sad-generator", "swdd-generator"),
+    "item_ids.py": ("sad-generator", "swit"),
+    "doc_fields.py": ("srs-generator", "sad-generator", "swdd-generator", "swit"),
 }
 
 

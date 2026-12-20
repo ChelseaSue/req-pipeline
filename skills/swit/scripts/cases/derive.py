@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common import Project, load_json, save_json, utf8_console  # noqa: E402
+import item_ids  # noqa: E402
 
 TEXT_FIELDS = ('name', 'target', 'precondition', 'steps', 'expected', 'criteria', 'design_method')
 
@@ -217,7 +218,12 @@ def priority_of(s, prj):
 # --------------------------------------------------------------------------- register
 
 def derive(model, prj: Project, reg: dict):
+    """New case IDs: by the configuration management guide when project.id_scheme is set
+    (<product>-SWIT-<project>-<component or SYS>-00001, counted per component, never reused), else the older
+    <case_id_prefix><n>. A register that already numbers its cases the older way keeps doing so (existing
+    documents keep their IDs, user decision 2026-12-20)."""
     today = dt.date.today().isoformat()
+    scheme = prj.get('project.id_scheme') or {}
     prefix = prj.get('project.case_id_prefix', 'SWIT-')
     digits = int(prj.get('project.case_id_digits', 5))
     cases = reg.setdefault('cases', [])
@@ -240,8 +246,14 @@ def derive(model, prj: Project, reg: dict):
             'method': method_of(s),
         }
         if c is None:
-            cid = f"{prefix}{nxt:0{digits}d}"
-            nxt += 1
+            if scheme.get('product') and scheme.get('project') and not used:
+                name = s.get('component') or item_ids.SYS
+                cid = item_ids.make(scheme['product'], 'SWIT', scheme['project'], name,
+                                    item_ids.next_number([x['id'] for x in cases], scheme['product'], 'SWIT',
+                                                         scheme['project'], name))
+            else:
+                cid = f"{prefix}{nxt:0{digits}d}"
+                nxt += 1
             c = dict(common, id=cid, status='Active', priority=priority_of(s, prj),
                      author=prj.get('project.author', ''), anchor_hash=anchor_hash,
                      text_status='draft', created=today, modified=today, **skeleton(s, prj, model))
@@ -269,7 +281,7 @@ def derive(model, prj: Project, reg: dict):
             c['modified'] = today
             report['obsoleted'].append(c['id'])
     reg['meta'] = {'next_seq': nxt, 'sad_sha256': model['meta']['sha256'], 'sad_source': model['meta']['source'],
-                   'updated': today, 'id_prefix': prefix}
+                   'updated': today, 'id_prefix': prefix, 'id_scheme': scheme or None}
     cases.sort(key=lambda c: c['id'])
     return report
 

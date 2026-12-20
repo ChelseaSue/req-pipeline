@@ -39,11 +39,12 @@ find . -maxdepth 6 -type d -name "{模块名}" \
 | `{项目根}` | `{模块路径}` 第一段（顶层目录名） | `BBS_K311_APP` / `BBS_K311_SWDL` |
 | `{文档前缀}` | 默认同 `{项目根}` | `BBS_K311_APP` / `BBS_K311_SWDL` |
 | `{模块名}` | 用户输入，保持不变 | `AINCU` / `ADIAP` |
+| `{单元ID前缀}` | 公司配置管理指南的 ID 规则：`<产品缩写>-SWDD-<平台/客户+项目>-<模块名大写>-`，后接 5 位数，每个模块从 00001 编。产品缩写和项目段由调用方给出（工作台任务文件的 `ids.prefix` 已拼好），单独使用时向用户确认；用户没有时用旧格式 `{模块名}_unit_`，后接 2 位数。已有 SWDD 保持原格式 | `HODM-SWDD-GEN-DEMOFW-AINCU-` |
 
 `{文档前缀}` 极少需要与 `{项目根}` 不同；若项目有自定义约定，由用户在开始时明确指示覆盖默认值。
 
 **模块名只取目录名**：`{模块名}` 就是 `{模块路径}` 的最后一级目录名（大小写保持原样），输出目录 `swdd/{模块名}/`、
-文件名、`{模块名}_unit_NN`、图片名都用它。**不以文件名作为模块名**：目录下的 `.c` / `.h` 文件（如 `bl_desc.c`、
+文件名、Unit ID 的需求名、图片名都用它。**不以文件名作为模块名**：目录下的 `.c` / `.h` 文件（如 `bl_desc.c`、
 `bl_desc_adapter.c`）都属于这一个模块，不按文件名拆成或命名为模块；需要按文件分组时只作为步骤 5 的子组件，在文档内分组。
 
 ### 步骤 3 — 源文件枚举（不对文件名做任何假设）
@@ -88,7 +89,7 @@ cscope -dL -3 函数名 | awk '{print $1}' | sort -u
 3. 若确认为多子组件：
    - **§2.3 文件表**：按子组件分组列出，每组前加一行子组件简述
    - **§2.4.1 静态图**：每个子组件一个独立 `subgraph`（颜色区分），展示子组件间调用
-   - **§2.4.2 表**：`Unit ID` 用 `{模块名}_unit_NN` 连续编号（跨子组件连续）；`Component ID` 列可用 `{模块名}/{子组件}` 区分
+   - **§2.4.2 表**：`Unit ID` 用 `{单元ID前缀}` 连续编号（跨子组件连续）；`Component ID` 列可用 `{模块名}/{子组件}` 区分
    - **§2.6 动态图**：若子组件间有调用链，用 `box` 分组
    - **§2.7/2.8**：按子组件聚类相邻排列，**不拆章节**（仍用 `2.7.1 / 2.7.2 / ...` 连续编号）
 
@@ -140,6 +141,7 @@ cscope -dL -3 函数名 | awk '{print $1}' | sort -u
     `module.name` 就是源码目录名，文档里的模块名一律用它，不要从文件名另取；
   - `project_root`：工程根目录，用来找调用者（External / Internal 划分）；
   - `prefix`：文档前缀；
+  - `ids.prefix`：Unit ID 前缀（`<产品缩写>-SWDD-<项目>-<模块名大写>-`），新 SWDD 的 Unit ID 写成它加 5 位数；为空时用旧格式 `{模块名}_unit_NN`。`existing` 为 true 时沿用现有文档的格式；
   - `output.dir` + `output.md`：输出文件，图源放在 `output.dir/img/`；
   - `existing`：为 true 时这份 SWDD 已经存在，按增量更新模式原地更新，未改动函数的章节、Unit ID 和分支编号不变；
   - `sad`：SAD 路径，空字符串表示没有 SAD，不做设计偏差核对，也不要新建 SAD；
@@ -456,7 +458,7 @@ grep -c '"\w' swdd/{模块名}/img/*Static_Diagram*.mmd  # 节点数
 |------|------|------|
 | 1. 章节标题 | `#### 2.7.X 函数名` / `#### 2.8.X 函数名` | 2.7.4→2.7.3, 2.7.5→2.7.4, ... |
 | 2. Figure 引用 | `**Figure 2-7-X: 函数名 Flowchart**` | Figure 2-7-4→2-7-3, ... |
-| 3. Unit ID | `ADESC_unit_XX` | unit_04→unit_03, unit_05→unit_04, ... |
+| 3. Unit ID | `{单元ID前缀}NNNNN`（旧格式 `ADESC_unit_XX`） | …-00004→…-00003, …-00005→…-00004, ... |
 
 **⚠️ 禁止手动逐个替换** — 必须使用脚本批量处理，避免遗漏：
 
@@ -725,10 +727,10 @@ Main technical points and implementation methods of the {模块名} module:
 ```
 | Component ID | Unit ID | Unit name | External/Internal Function | SW unit description | ASIL level |
 |--------------|---------|-----------|---------------------------|-------------------|------------|
-| {模块名} | {模块名}_unit_01 | 函数名 | External | 功能描述 | QM |
+| {模块名} | {单元ID前缀}00001 | 函数名 | External | 功能描述 | QM |
 ```
 
-- Unit ID连续（unit_01, unit_02...）
+- Unit ID连续（00001, 00002...；旧格式 unit_01, unit_02...）
 - 与2.4.1和2.7/2.8一致
 
 ---
@@ -1074,8 +1076,8 @@ Establish bidirectional traceability relationships between software architecture
 
 | SAD Component ID | SAD Component Name | Unit ID | Unit Name |
 |------------------|--------------------|---------|-----------|
-| {SAD 组件ID} | {SAD 组件名} | {模块名}_unit_01 | {函数1} |
-| {SAD 组件ID} | {SAD 组件名} | {模块名}_unit_02 | {函数2} |
+| {SAD 组件ID} | {SAD 组件名} | {单元ID前缀}00001 | {函数1} |
+| {SAD 组件ID} | {SAD 组件名} | {单元ID前缀}00002 | {函数2} |
 
 **Consistency Requirements:**
 - Linking relationships: The links described in the above traceability relationships are available and correct
@@ -1722,14 +1724,15 @@ MD文档中的表格必须符合标准Markdown格式：
 3. **生成 DOCX**：
    ```bash
    python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd 模块名
-   python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd --template <037模板.doc/.docx> 模块名   # 套公司模板
+   python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd --template <037模板.doc/.docx> [--version V0.1] 模块名   # 套公司模板
    ```
    **套壳（`--template`）**：本 skill 对齐的是**软件详细设计规格说明书 V1.4**（公司 037 表单），SWDD 的章节结构不变，只换外壳。
    脚本先按 `template_shell.py` 核对模板的一级章节（概述、组件设计、附录），对不上就报"这个版本的模板还没有适配"，
    退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"，加一行文档标题）、修订页（第一行填本稿）、
    目录、页眉页脚、logo 和样式，删掉示例正文；Markdown 的 `#` 标题放到封面，`##` 起用模板的标题样式
    （如 HR标题1、HR标题2，比模板更深的层级沿用模板最深一级的样式），模板写在标题文字上的加粗等格式一并套用，
-   多级编号照旧。`template_shell.py` 与 srs-generator、sad-generator 的同名文件必须一致；公司模板不随 skill 发布。
+   多级编号照旧。页眉的「版本」写 `--version`（草稿 0.Y，默认 V0.1），「编制日期 / 日期」写生成当天，「文件编号」留空，封面的发布 / 实施日期写 XXXX-XX-XX，由发布的人填（`doc_fields.py`，与其他 skill 的同名文件一致）。
+   `template_shell.py` 与 srs-generator、sad-generator 的同名文件必须一致；公司模板不随 skill 发布。
 
 ### 新项目启动检查清单
 

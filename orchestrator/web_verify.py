@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from orchestrator import folder_picker
+from orchestrator import folder_picker, projects
 from orchestrator import verify as vz
 from orchestrator.design import ActionError
 from orchestrator.web_design import hm, open_folder
@@ -109,9 +109,12 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             st["settings"] = {"asil": "QM", "statement": 100, "branch": 100, "deliverables": True, **st["settings"]}
         elif kind == "it":
             people = (vz.remembered(h, "people", {}) or {}).get(vz.root_key(root0), {})
-            st["settings"] = {"language": vz.remembered(h, "it_language", "zh"), "version": "", "people": people,
+            st["settings"] = {"language": vz.remembered(h, "it_language", "zh"), "version": "", "doc_version": "V0.1",
+                              "people": people,
                               **st["settings"]}
             st["mode_why"] = st["settings"].get("mode_why", "")
+        if kind in ("ut", "it") and not projects.id_ready({"ids": st["settings"].get("ids")}):
+            st["settings"]["ids"] = projects.id_scheme(cur)   # the ID rule of the 当前工程 (项目信息 page)
         submit_text = "保存并入队" if editing else "提交并入队"
         skill = vz.KIND_SKILL.get(kind, "")
 
@@ -124,6 +127,10 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             if kind == "qt":
                 return ["软件合格性测试功能建设中"]
             out = [] if st["root"] and Path(st["root"]).is_dir() else ["请先选择存在的项目根目录"]
+            if kind == "it" and not projects.doc_version(st["settings"].get("doc_version", "V0.1")):
+                out.append("文档版本要写成 V0.1 这样的格式（草稿用 0.Y，正式发布用 X.Y）")
+            if not projects.id_ready({"ids": st["settings"].get("ids")}):
+                out.append("当前工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
             return out + vz.problems_before_start(draft())
 
         def row(key: str) -> dict[str, Any]:
@@ -560,6 +567,10 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     ui.input(placeholder="例如 V1.4.2", value=s.get("version", ""),
                              on_change=lambda e: (s.update(version=(e.value or "").strip()), actions.refresh())
                              ).props("outlined dense").classes("w-full")
+                with w.labeled("文档版本（策略、指南的页眉和修订记录）"):
+                    ui.input(placeholder="V0.1", value=s.get("doc_version", "V0.1"),
+                             on_change=lambda e: (s.update(doc_version=(e.value or "").strip()), actions.refresh())
+                             ).props("outlined dense").classes("w-full")
                 with w.labeled("交付语言"):
                     ui.select(vz.LANGUAGES, value=s.get("language", "zh"), on_change=lambda e: s.update(language=e.value)
                               ).props("outlined dense").classes("w-full")
@@ -666,6 +677,15 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     title_in = ui.input(placeholder="例如：诊断模块", value=st["title"],
                                         on_change=lambda e: st.update(title=e.value or "")).props(
                         "outlined dense").classes("w-full").style("max-width:520px")
+                if kind in ("ut", "it"):
+                    ids = st["settings"].get("ids") or {}
+                    ok = projects.id_ready({"ids": ids})
+                    with w.labeled("ID 规则（在「项目信息」里设置）"):
+                        ui.label(f"{ids['product']} / {ids['project']}，新用例的编号如 {ids['product']}-"
+                                 f"{'SWUT' if kind == 'ut' else 'SWIT'}-{ids['project']}-"
+                                 f"{'<模块>' if kind == 'ut' else '<组件>'}-00001；已有用例保持原编号" if ok else
+                                 "当前工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写"
+                                 ).classes("wb-small" if ok else "wb-small wb-warn")
                 ui.separator()
                 body()
                 ui.separator()
@@ -974,11 +994,14 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                             comps = (t.get("inputs") or {}).get("components") or []
                             info += [("模式", vz.MODE_TEXT.get(res.get("mode") or _mode(t), "")),
                                      ("SAD", Path(sad).name), ("被测版本", st_.get("version", "")),
+                                     ("文档版本", projects.doc_version(st_.get("doc_version", "")) or "V0.1"),
                                      ("组件", f"纳入 {sum(1 for c in comps if c.get('dir') and c.get('source') != '不在范围')} 个，"
                                              f"不在范围 {sum(1 for c in comps if c.get('source') == '不在范围')} 个"),
                                      ("交付语言", vz.LANGUAGES.get(st_.get("language", "zh"), ""))]
                             if (t.get("regression") or {}).get("on"):
                                 info.append(("上一轮记录", Path(t["regression"].get("previous", "")).name))
+                        if projects.id_ready({"ids": st_.get("ids")}):
+                            info.append(("ID 规则", " / ".join(projects.id_scheme({"ids": st_.get("ids")}).values())))
                         for k, v in info:
                             with ui.row().classes("gap-3 no-wrap"):
                                 ui.label(k).classes("wb-muted").style("min-width:96px")

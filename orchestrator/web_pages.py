@@ -1701,8 +1701,43 @@ def register_pages(backend: Any) -> None:
                     w["name"] = ui.input(value=v["name"]).props("outlined dense").classes("w-full")
                     if v["registered"]:
                         w["name"].props("readonly borderless").props(remove="outlined")
+                ids_row(v)
             render_docs()
             render_build()
+
+        def ids_row(v: dict[str, Any]) -> None:
+            """The two project parts of the ID rule (configuration management guide): new SRS / SAD / SWDD and test
+            cases are numbered <产品英文名缩写>-<过程域>-<平台/客户+项目名称>-<需求名>-00001."""
+            w, ids = st["w"], projects.id_scheme(v)
+            with form_row("ID 规则", "公司配置管理指南的 ID 命名：<产品英文名缩写>-<过程域>-<平台/客户+项目名称>-<需求名>-<5 位数>。"
+                                    "新生成的软件需求、架构、详细设计和测试用例按它编号，已有文档保持原来的编号。"
+                                    "设计和验证任务需要先填好。", tag=True) as row:
+                with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                    w["id_product"] = ui.input(projects.ID_LABELS["product"], value=ids["product"], placeholder="如 HODM").props(
+                        "outlined dense debounce=300").classes("w-48")
+                    w["id_project"] = ui.input(projects.ID_LABELS["project"], value=ids["project"], placeholder="如 GEN-PLATA1.0").props(
+                        "outlined dense debounce=300").classes("grow")
+                line = ui.label().classes("wb-small wb-error")
+            if v["readonly"]:
+                w["id_product"].props("readonly")
+                w["id_project"].props("readonly")
+
+            def update(*_: Any) -> None:
+                e = {"ids": gather_ids()}
+                bad = projects.id_problems(e)
+                if bad:
+                    set_status(row, "格式不对", "red", "；".join(bad), line)
+                elif projects.id_ready(e):
+                    set_status(row, "已设置", "green", "例：" + projects.id_prefix(e, "SWRD", "BTN") + "00001", line)
+                else:
+                    set_status(row, "未设置", "grey", "两项都填好后，设计和验证任务才能提交。", line)
+            w["id_product"].on_value_change(update)
+            w["id_project"].on_value_change(update)
+            update()
+
+        def gather_ids() -> dict[str, str]:
+            w = st["w"]
+            return {k: (w[f"id_{k}"].value or "").strip().upper() for k in projects.ID_LABELS}
 
         def render_docs() -> None:
             v = st["view"]
@@ -1913,7 +1948,8 @@ def register_pages(backend: Any) -> None:
                              "swdd_dir": (w["swdd"].value or "").strip()},
                     "module_roots": roots_list(),
                     "unit_test": {**projects.DEFAULT_UNIT_TEST, **(v.get("unit_test") or {}),
-                                  "root": (w["ut"].value or "").strip()}}
+                                  "root": (w["ut"].value or "").strip()},
+                    **({"ids": ids} if any((ids := gather_ids()).values()) else {})}
 
         def show_problems(problems: list[str]) -> None:
             problems_box.clear()

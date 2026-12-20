@@ -8,9 +8,9 @@ Anchors (the things SWE.5 tests are traced to):
   resource                    resource consumption items
   performance                 performance / timing items
 
-IDs are the SAD's own stable numbers, taken verbatim (components C-BTN, interfaces IF-001, dynamic behaviour
-DB-001, resources RC-001, performance PR-001; sad-generator writes them). An anchor without an ID keeps id=null
-and key "NOID:<slug>" and is reported - IDs are never invented.
+IDs follow the configuration management guide (item_ids.py: <product>-SWAD-<project>-<component or SYS>-00001;
+sad-generator writes them) and are taken verbatim; a component's short name is the ID's requirement-name segment.
+An anchor without an ID keeps id=null and key "NOID:<slug>" and is reported - IDs are never invented.
 
 Usage:
   model.py --ir ws/sad/sad_ir.json [--project swit_project.json] [--supplement ws/sad/arch_supplement.json]
@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import ASSETS, Project, content_hash, deep_merge, load_json, norm, save_json, utf8_console  # noqa: E402
 import diagrams  # noqa: E402
+import item_ids  # noqa: E402
 
 FUNC_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\s*\(')
 MEASURE_RE = re.compile(r'(≤|<=|<|≥|>=|>|=|not exceed|must not exceed|less than|within|不超过|小于|大于)?\s*'
@@ -162,7 +163,9 @@ def find_components(root, prof):
         for c in m.children:
             if cex.search(c.title):
                 continue
-            comps.append({'id': c.id, 'name': c.title, 'short': c.id or short(c.title, prof['component_short_regex']),
+            p = item_ids.parts(c.id) if c.id else None
+            comps.append({'id': c.id, 'name': c.title,
+                          'short': p['name'] if p else (c.id or short(c.title, prof['component_short_regex'])),
                           'num': c.num, 'module': mshort, 'module_id': m.id,
                           'upstream': refs_req(c.upstream), 'downstream': [a for a, _ in c.downstream],
                           '_node': c})
@@ -471,7 +474,7 @@ def build(ir, prof, extra_anchors=None, supplement=None, aliases=None):
 
 def check(model):
     w = model['warnings']                         # layers / subsystems (the modules here) need no number
-    hint = "（SAD 应给它编号：组件 C-XXX、接口 IF-001、动态行为 DB-001、资源 RC-001、性能 PR-001）"
+    hint = "（SAD 应按配置管理指南给它编号：<产品缩写>-SWAD-<项目>-<组件或 SYS>-00001）"
     for c in model['components']:
         if not c['id']:
             w.append({'level': 'WARN', 'code': 'NO-ID', 'msg': f"组件 {c['name']} 在 SAD 中没有编号{hint}"})

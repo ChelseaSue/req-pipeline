@@ -79,6 +79,8 @@ SWE.6，不属于本 skill。
 3. 若用户选择降级，**必须在报告与追溯矩阵中显著标注"设计侧缺失，追溯不完整"**，
    反向追溯表的设计侧留空并写明原因；**不得伪造 SWDD ID 或覆盖率统计**。
 4. 准备 `ut_spec.json`（拷贝 `assets/ut_spec.example.json` 后按项目改写）。
+   用例 ID 按公司配置管理指南：`id_prefix.case` 写 `<产品缩写>-SWUT-<平台/客户+项目>-<模块名大写>-`，`digits` 为 5，
+   每个模块从 00001 编（产品缩写和项目段向用户确认；用户没有时才用示例里的 `SUT-`）。已有 `ut_spec.json` 的前缀不改。
    `asil`、`coverage_targets`、`test_methods`、`derivation_methods` 应取自项目的
    《软件单元验证策略》——该策略由人工编写，**不是本 skill 的输出**。
 5. `include_dirs` / `defines` **从目标机构建产物里抄，不要凭目录结构猜**：
@@ -373,7 +375,9 @@ python scripts/self_check.py --cases cases.json --model swdd_model.json \
 - `asil`、`coverage_targets`（0～1）：新建 `ut_spec.json` 时使用；`strategy`：《软件单元验证策略》（231），给了就从中读取 ASIL 和覆盖目标；
 - `build_command`：工程编译命令（取 `include_dirs` / `defines` 用，为空时从工程文件推断）；
 - `judge`：固定为 `whole_module`，覆盖率、MISRA、圈复杂度按整个模块判定；
-- `deliverables`：是否执行第 7 步；`templates`：046 / 048 / 038 模板的路径。
+- `deliverables`：是否执行第 7 步；`templates`：046 / 048 / 038 模板的路径；
+- `id_prefix`：用例 ID 前缀（公司配置管理指南：`<产品缩写>-SWUT-<项目>-<模块名大写>-`），新建 `ut_spec.json` 时写进
+  `id_prefix.case`，`digits` 为 5；为空时用示例默认值。已有 `ut_spec.json` 沿用它自己的前缀。
 
 与「非交互模式」的区别：
 - **工作区就是任务文件里的 `workspace`**，不是 `<单元测试根>/<模块>/`；`ut_spec.json`、测试代码、cases.json / case_text.json、

@@ -28,7 +28,7 @@
     "branch": 1.0,
     "mcdc": null
   },
-  "_comment_ids": "Case ids are SUT-<n>, design-unit ids are taken from the SWDD when present and otherwise generated as SWDD-<n>. digits pads the number; start is the first number issued.",
+  "_comment_ids": "By the configuration management guide case ids are <product>-SWUT-<project>-<MODULE>-<5 digits> (case prefix e.g. HODM-SWUT-GEN-DEMOFW-AINCU-); the SUT- below is only the fallback. Case ids are <case><n>, design-unit ids are taken from the SWDD when present and otherwise generated as SWDD-<n>. digits pads the number; start is the first number issued.",
   "id_prefix": {
     "case": "SUT-",
     "unit": "SWDD-",

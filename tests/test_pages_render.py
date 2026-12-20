@@ -338,3 +338,15 @@ def test_verification_task_pages_show_the_verdict_and_the_results(server):
     assert "继续配置" in get(base + f"/verify/{ut[0]}")[1] and "重试" in get(base + f"/verify/{it[4]}")[1]
     rows = get(base + "/?board=verify")[1]
     assert ut[1] in rows and f'"{ids[0]}"' not in rows                     # only the verification board (a cell)
+
+
+def test_the_id_rule_is_set_on_the_project_page_and_asked_for_by_new_tasks(server):
+    """User decision 2026-12-20 (configuration management guide): new documents and test cases are numbered
+    <产品英文名缩写>-<过程域>-<平台/客户+项目名称>-<需求名>-00001; the two project parts are set on 项目信息 and a
+    design / verification task cannot be submitted before they are (the demo project has none)."""
+    base, _, _ = server
+    for url in ("/design/new/srs", "/design/new/swdd", "/verify/new/ut", "/verify/new/it"):
+        body = get(base + url)[1]
+        assert "当前工程还没有设置 ID 规则" in body, url
+    for url in ("/design/new/srs", "/design/new/swdd", "/verify/new/it"):     # typed with the task (2026-12-20)
+        assert "文档版本" in get(base + url)[1], url

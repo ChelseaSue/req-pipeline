@@ -20,15 +20,15 @@ has three directions, and checking only one of them lets real holes ship:
       never reconciled against a codebase that already exists, so the document is wrong the day it
       ships.
 
-By default requirement IDs match `<PREFIX>_SRS_<MODULE>_<NNN>` with any prefix, so it works whether
-the SRS uses `HOD_SRS_O2_001`, `OXY_SRS_O2_001`, or another project convention. Override with
+By default requirement IDs match the configuration management guide's `<product>-SWRD-<project>-<module>-00001`
+and the older `<PREFIX>_SRS_<MODULE>_<NNN>` (`HOD_SRS_O2_001`, `OXY_SRS_O2_001`, ...). Override with
 --pattern only if the SRS uses a wholly different scheme.
 
   numbering (always on)
-      The items the traceability matrices point at carry the SAD's own stable numbers (no CodeBeamer):
-      components C-XXX, interfaces IF-001 (接口ID column), dynamic behaviour DB-001, resources RC-001,
-      performance PR-001 (end of the heading). A missing number is a warning (an older SAD may have none);
-      the same number on two items fails.
+      The items the traceability matrices point at carry IDs by the configuration management guide
+      (<product>-SWAD-<project>-<component or SYS>-00001, item_ids.py; no CodeBeamer): components, interfaces
+      (接口ID column), dynamic behaviour, resources, performance (end of the heading). A missing ID is a warning
+      (an older SAD may have none); the same ID on two items fails.
 
 Usage:
   python3 trace_check.py --srs <srs.md> --sad <sad.md>
@@ -43,13 +43,17 @@ import re
 import sys
 from pathlib import PurePath
 
-REQ_DEFAULT = r"[A-Z0-9]+_SRS_[A-Z0-9]+_[0-9]+"
-ITEM_ID = re.compile(r"(?<![A-Za-z0-9_-])((?:IF|DB|RC|PR)-\d{3,5}|C-[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*)(?![A-Za-z0-9_-])")
-# headings that must carry a number (the anchors the integration test traces to), by kind
-NUMBERED = [("DB", re.compile(r"软件运行模式|软件功能模式|software (operating|functional) modes?", re.I)),
-            ("RC", re.compile(r"^共享资源|共享资源保护|^内存消耗|shared resources?|memory consumption", re.I)),
-            ("PR", re.compile(r"进程识别|时基识别|^中断$|^循环任务|最坏.*负载|预估负载|^内存大小|processes identification|"
-                              r"timing bases|^interrupts$|cyclic tasks|worst case cpu load|memory size", re.I))]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import item_ids  # noqa: E402  the configuration management guide's ID scheme
+
+REQ_DEFAULT = item_ids.pattern("SWRD") + r"|[A-Z0-9]+_SRS_[A-Z0-9]+_[0-9]+"
+ITEM_ID = re.compile(item_ids.pattern("SWAD") + "|" + item_ids.LEGACY_SWAD)  # an older SAD keeps its IDs
+# headings that must carry an ID (the anchors the integration test traces to): dynamic behaviour, resources,
+# performance
+NUMBERED = [("动态行为", re.compile(r"软件运行模式|软件功能模式|software (operating|functional) modes?", re.I)),
+            ("资源消耗", re.compile(r"^共享资源|共享资源保护|^内存消耗|shared resources?|memory consumption", re.I)),
+            ("性能需求", re.compile(r"进程识别|时基识别|^中断$|^循环任务|最坏.*负载|预估负载|^内存大小|processes identification|"
+                                r"timing bases|^interrupts$|cyclic tasks|worst case cpu load|memory size", re.I))]
 
 
 def check_numbering(text):
@@ -71,9 +75,9 @@ def check_numbering(text):
                 seen.setdefault(i, plain)
             want = next((kind for kind, rx in NUMBERED if rx.search(plain)), None)
             if chapter9 and "." in num and not re.search(r"^时序图|sequence diagrams?$", plain, re.I):
-                want = "DB"                          # every sequence of chapter 9 (not the 9.4 container)
-            if want and not any(i.startswith(want + "-") for i in ids):
-                missing.append(f"{num} {plain}（缺 {want}-xxx）")
+                want = "动态行为"                     # every sequence of chapter 9 (not the 9.4 container)
+            if want and not ids:
+                missing.append(f"{num} {plain}（{want}，缺 SWAD 编号）")
             continue
         nxt = lines[k + 1].strip() if k + 1 < len(lines) else ""
         is_header = line.strip().startswith("|") and re.match(r"^\|[\s\-:|]+\|$", nxt)
@@ -88,7 +92,7 @@ def check_numbering(text):
         if table and line.strip().startswith("|") and not re.match(r"^\|[\s\-:|]+\|$", line.strip()):
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             iid = cells[table[0]] if table[0] < len(cells) else ""
-            if re.match(r"^IF-\d{3,5}$", iid):         # the same interface may be listed in 7.2.4 and chapter 8
+            if ITEM_ID.fullmatch(iid):               # the same interface may be listed in 7.2.4 and chapter 8
                 name = re.sub(r"[`*\s]|\(.*", "", cells[table[1]]) if table[1] is not None and table[1] < len(cells) else ""
                 if iid in seen and name and seen[iid] and seen[iid] != name:
                     dup.append(f"{iid}（{seen[iid]} / {name}）")
@@ -352,7 +356,7 @@ def main():
         if not result["components_not_found_in_code"] and not result["code_modules_not_in_sad"]:
             print("✅ 文档组件与代码模块一一对应，无架构漂移。")
 
-    print("\n条目编号（追溯矩阵用：组件 C-、接口 IF-、动态行为 DB-、资源 RC-、性能 PR-）：")
+    print("\n条目编号（追溯矩阵用，格式 <产品缩写>-SWAD-<项目>-<组件或 SYS>-00001）：")
     if dup_ids:
         print(f"❌ 同一个编号用在了不同条目上（{len(dup_ids)}）：{'、'.join(dup_ids)}")
     if missing_ids:

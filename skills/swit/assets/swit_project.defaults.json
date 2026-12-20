@@ -9,6 +9,8 @@
     "reviewer": "",
     "approver": "",
     "asil": "QM",
+    "_comment_ids": "id_scheme {product, project}: case IDs by the configuration management guide, <product>-SWIT-<project>-<component or SYS>-00001 per component. Without it (an older case register) case_id_prefix + case_id_digits.",
+    "id_scheme": {},
     "case_id_prefix": "SWIT-",
     "case_id_digits": 5
   },

@@ -1,8 +1,8 @@
 {
   "_comment": "Default rules for SADs built on the ASPICE SAD template (AU-QR-R&D-032 family), written in Word or by sad-generator (md). Rules match on bilingual heading TITLES (numbering stripped), never on chapter numbers. A project overrides any key via swit_project.json -> sad.profile_overrides; extra anchors go to sad.extra_anchors.",
   "item_detection": {
-    "_comment": "The SAD's own stable IDs (sad-generator numbers them; no ALM tool IDs): components C-XXX at the end of their heading, interfaces IF-001 in the 接口ID column of the API tables, dynamic behaviour DB-001 / resource RC-001 / performance PR-001 at the end of their heading.",
-    "id_regex": "(?<![A-Za-z0-9_-])(?:C-[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*|(?:IF|DB|RC|PR)-\\d{3,5})(?![A-Za-z0-9_-])"
+    "_comment": "IDs by the configuration management guide (item_ids.py): <product>-SWAD-<project>-<component or SYS>-00001 - components and the dynamic / resource / performance items at the end of their heading, interfaces in the 接口ID column of the API tables. The component's short name is the requirement-name segment. IDs of an older SAD (C-XXX / IF- / DB- / RC- / PR-) are still read.",
+    "id_regex": "(?<![A-Za-z0-9_.\\-])[A-Z][A-Z0-9]*-(?:SWAD)-[A-Z0-9][A-Z0-9.]*(?:-[A-Z0-9][A-Z0-9.]*)*?-[A-Z0-9][A-Z0-9_]*-\\d{5}(?![A-Za-z0-9_.\\-])|(?<![A-Za-z0-9_.\\-])(?:C-[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*|(?:IF|DB|RC|PR)-\\d{3,5})(?![A-Za-z0-9_.\\-])"
   },
   "components_chapter_regex": "(?i)^(软件组件\\s*)?software components|^软件组件",
   "module_exclude_regex": "(?i)standard/cots/reused|^reus",

@@ -87,13 +87,15 @@ def expand_ranges(text: str) -> str:
         if hi < lo or hi - lo > 500:
             return m.group(0)
         return ", ".join(f"{pre}{n:0{len(a)}d}" for n in range(lo, hi + 1))
-    return re.sub(r"([A-Za-z][A-Za-z0-9_\-]*?)(\d+)\s*[~～]\s*([A-Za-z][A-Za-z0-9_\-]*[_\-])?(\d+)(?![\d])", rep, text or "")
+    # the prefix may hold dots (a project segment like GEN-PLATA1.0 in HODM-SWRD-GEN-PLATA1.0-BTN-00001~00003)
+    return re.sub(r"(?<![A-Za-z0-9_.\-])([A-Za-z][A-Za-z0-9_.\-]*?)(\d+)\s*[~～]\s*([A-Za-z][A-Za-z0-9_.\-]*[_\-])?(\d+)(?![\d])",
+                  rep, text or "")
 
 
 def find_ids(cell: str, known: list[str]) -> list[str]:
     """The IDs of `known` that the cell names (ranges expanded, whole tokens only), in the order of `known`."""
     text = expand_ranges(plain(cell))
-    return [k for k in known if re.search(rf"(?<![A-Za-z0-9_\-]){re.escape(k)}(?![A-Za-z0-9_\-])", text)]
+    return [k for k in known if re.search(rf"(?<![A-Za-z0-9_.\-]){re.escape(k)}(?![A-Za-z0-9_.\-])", text)]
 
 
 def first_id(cell: str) -> tuple[str, str]:

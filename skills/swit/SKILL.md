@@ -4,7 +4,7 @@ description: >
   汽车电子软件集成测试（SWE.5 / Software Integration and Integration Test）：输入**软件架构设计文档（SAD，
   .docx/.md）+ 组件源码**，按公司模板输出 SWE.5 全套工作产品——测试策略（AU-QR-R&D-050，
   含集成对象）、测试指南（AU-QW-R&D-56）、测试用例（052）、追溯矩阵（022）、测试记录（236）、回归测试记录（237）、
-  测试报告（238）。自动判定场景：项目首次测试或 SAD 有变更时输出全套（增量更新，用例 ID SWIT-XXXXX 稳定不复用）；
+  测试报告（238）。自动判定场景：项目首次测试或 SAD 有变更时输出全套（增量更新，用例 ID 按公司配置管理指南 `<产品缩写>-SWIT-<项目>-<组件>-XXXXX` 稳定不复用）；
   SAD 未变时只输出记录+报告；用户要求回归时以上一轮测试记录为输入，只输出 237+238、不输出 236。
   执行方案：宿主机 Ceedling+Unity+CMock 真实链接组件、只在边界打桩，gcc -fcallgraph-info×gcov 算函数/调用覆盖率；
   目标机构建产物（链接 map）静态核算 ROM/RAM；需开发板的执行时间/CPU 负载/中断延迟转 SWE.6（判 NA，不判 Pass）。
@@ -37,7 +37,7 @@ SWE.3 详细设计 SWDD     ←→  SWE.4 单元验证（swuv）
 
 ## 第 0 步 — 输入确认（缺什么就停下来问，不静默降级）
 
-1. **SAD**：Word 编写的 `.docx` 或 sad-generator 的 `.md`，条目带 SAD 自己的编号（组件 C-、接口 IF-、动态行为 DB-、资源 RC-、性能 PR-，见 `references/sad-ingest.md`）；`.doc` 自动转换。没有 SAD → 用 AskUserQuestion：先跑 sad-generator（推荐）或停止。不得从源码反推架构锚点冒充 SAD。
+1. **SAD**：Word 编写的 `.docx` 或 sad-generator 的 `.md`，条目带 SAD 自己的编号（按公司配置管理指南 `<产品缩写>-SWAD-<项目>-<组件或 SYS>-00001`；旧 SAD 的 C- / IF- / DB- / RC- / PR- 也认，见 `references/sad-ingest.md`）；`.doc` 自动转换。没有 SAD → 用 AskUserQuestion：先跑 sad-generator（推荐）或停止。不得从源码反推架构锚点冒充 SAD。
 2. **项目配置** `swit_project.json`（`swit.py init` 生成骨架；完整示例 `assets/examples/demo_p001.swit_project.json`）：项目名/版本/作者、SAD 路径、模板目录、组件↔源码目录、include、目标机 map、环境差异说明、KPI。
 3. **模板目录**：按**文档名称**识别（`scripts/doc_names.py`：软件集成测试用例 / Software Integration Test Cases、软件集成测试记录、回归测试记录、测试报告、追溯矩阵、测试策略、测试指南等，中英文名都认），不按公司文件编号——编号会随体系文件换版而变。同一类找到多份（如两个版本并存）时停下来报出文件名，由人在 `templates.files.<key>` 里指定用哪份，不猜版本。旧配置里的 `templates.patterns.<key>`（通配符）仍然有效。`.doc/.xls` 经 Word/WPS COM 或 LibreOffice 自动转换。
 4. **回归**：必须拿到上一轮测试记录 xlsx；可选 `--svn r1:r2` / `--git a..b` / `--changed-files` 与缺陷清单。
@@ -84,7 +84,7 @@ python $S/swit.py check   --project $P --mode full --round 1
 ## 工作台调用模式（验证任务）
 
 **适用**：软件研发工作台「验证 → 软件集成测试」的任务（IT-xxx）。调用方给出任务文件（路径写在提示里），字段：
-- `project_file`：`swit_project.json`，工作台已写好 `project`（名称、版本、人员）、`sad.path`、`templates.dir`、`sources.root`、
+- `project_file`：`swit_project.json`，工作台已写好 `project`（名称、版本、人员、ID 规则 `id_scheme`、文档版本 `doc_version`）、`sad.path`、`templates.dir`、`sources.root`、
   `sources.component_dirs`（脚本匹配 + 人工选择）、`scope.components`、`target.map_file`、`content_language`、`workspace`、`output.dir`；
 - `mode`：工作台用 `status` 判定的模式，回归时为 `regression`；`deliverables_due`：本模式应出的交付物；
 - `regression`：回归时的 `previous`（上一轮 236 / 237 记录）、`range`（git 区间，可为空）、`defects`（缺陷清单，可为空）；
@@ -103,7 +103,7 @@ python $S/swit.py check   --project $P --mode full --round 1
 
 ## 硬性规则
 
-- **ID**：架构锚点 ID 只取自 SAD；用例 ID 固定 `SWIT-` + 5 位数字，由注册表分配，永不复用。
+- **ID**：架构锚点 ID 只取自 SAD；用例 ID 按公司配置管理指南 `<产品缩写>-SWIT-<项目>-<组件或 SYS>-<5 位数>`，产品缩写和项目段取自 `swit_project.json` 的 `project.id_scheme`（`product` / `project`），每个组件各自从 00001 编，跨组件的用例（资源、性能等）用 `SYS`；没有 `id_scheme` 时用旧格式 `SWIT-` + 5 位数字（已有用例注册表保持原格式）。都由注册表分配，永不复用。
 - **不伪造结果**：未执行就是"未执行"，不填 0/100%；执行率/通过率分母如实。
 - **转 SWE.6 的用例判「用例不适用NA」**并写依据与 SWE.6 引用，不计入执行率/通过率分母，022 中视为已追溯；**绝不判 Pass**。
 - **缺陷只由失败的测试或可复现证据确认**，不凭读代码下结论（读代码时注意：过滤注释行的命令会把以 `*` 开头的指针赋值行一起删掉——本 skill 开发时就因此误判过两次"缺陷"，测试一跑即被推翻）。

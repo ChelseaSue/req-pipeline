@@ -8,7 +8,7 @@
 |---|---|
 | 项目名、作者、环境差异说明已配置；交付物模板可定位 | FAIL / TODO |
 | arch_model 存在；SAD 告警（NO-ID、只有图片未转写、转写未确认） | WARN / TODO |
-| 用例 ID 均为 SWIT-XXXXX 且唯一 | FAIL |
+| 用例 ID 符合配置管理指南格式（`<产品缩写>-SWIT-<项目>-<组件或 SYS>-XXXXX`，旧注册表为 SWIT-XXXXX）且唯一 | FAIL |
 | 无 draft/stale 用例 | FAIL |
 | 每个架构锚点（接口/动态行为/资源/性能）都有用例 | FAIL |
 | 每条选择的用例都有判定；NA 只用于转 SWE.6；转 SWE.6 用例不得 Pass | FAIL |

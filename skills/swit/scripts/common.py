@@ -18,7 +18,9 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parent.parent
 ASSETS = SKILL_DIR / 'assets'
 
-CASE_ID_RE = re.compile(r'^SWIT-\d{5}$')
+# a case ID: by the configuration management guide (<product>-SWIT-<project>-<component or SYS>-00001), or the
+# older SWIT-00001 of an existing case register
+CASE_ID_RE = re.compile(r'^(?:SWIT-\d{5}|[A-Z][A-Z0-9]*-SWIT-[A-Z0-9][A-Z0-9.]*(?:-[A-Z0-9][A-Z0-9.]*)*-[A-Z0-9][A-Z0-9_]*-\d{5})$')
 
 
 def utf8_console() -> None:

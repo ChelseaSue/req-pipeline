@@ -434,7 +434,7 @@ def add_image_to_doc(doc, img_path):
         run.add_text(f"[Image: {os.path.basename(img_path)}]")
 
 
-def convert_module(module_dir, template=None):
+def convert_module(module_dir, template=None, version="V0.1"):
     """Convert a single module's MD to DOCX (on the company template when one is given)."""
     md_files = list(module_dir.glob("*.md"))
     if not md_files:
@@ -454,7 +454,8 @@ def convert_module(module_dir, template=None):
         from template_shell import open_shell
         title = next((m.group(1).strip() for m in [re.match(r'^#\s+(.*)$', ln.strip()) for ln in md_text.splitlines()]
                       if m), module_name)
-        doc, heading = open_shell(template, "swdd", {"project": title}, workdir=module_dir / ".template")
+        doc, heading = open_shell(template, "swdd", {"project": title, "version": version},
+                                  workdir=module_dir / ".template")
     else:
         doc = Document()
 
@@ -509,6 +510,10 @@ def main():
         "--template", default=None,
         help="company template 软件详细设计规格说明书 V1.4 (.doc/.docx): its cover, revision pages, contents and styles are kept"
     )
+    parser.add_argument(
+        "--version", default="V0.1",
+        help="document version for the template's header and revision history (drafts 0.Y)"
+    )
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from template_shell import ShellError
@@ -539,7 +544,7 @@ def main():
     results = []
     for mod_dir in modules:
         try:
-            result = convert_module(mod_dir, args.template)
+            result = convert_module(mod_dir, args.template, args.version)
         except ShellError as e:
             print(f"ERROR: {e}", file=sys.stderr)
             sys.exit(3)

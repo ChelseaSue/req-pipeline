@@ -578,7 +578,7 @@ class Backend:
         info["registered"], info["readonly"] = name or "", bool(name and name in self.handwritten())
         if entry and not info["fatal"]:
             info["name"] = name
-            for k in ("build", "worktree_root", "unit_test"):
+            for k in ("build", "worktree_root", "unit_test", "ids"):
                 if entry.get(k):
                     info[k] = entry[k]
             if "module_roots" in entry:               # may be left empty on purpose: recognised automatically

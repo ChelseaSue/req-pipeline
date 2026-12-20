@@ -44,7 +44,7 @@ FORMS = {
 # front-matter pages that are not chapters even though they sit at outline level 1
 NOT_CHAPTERS = ("目录", "contents", "说明页", "instructions")
 # the cover's title lines: "...规格说明书模板", "... Specification Template", "软件详细设计规格说明书Software ... Specification"
-TITLE_RE = re.compile(r"(说明书|规范|Specification)\s*(模板|[Tt]empl\s*ate)?\s*$")
+TITLE_RE = re.compile(r"(说明书|规范|Specification)\s*(模[板版]|[Tt]empl\s*ate)?\s*$")
 
 
 class ShellError(Exception):
@@ -200,7 +200,7 @@ def _set_text(p: Paragraph, text: str) -> None:
 
 
 def _strip_template_word(text: str) -> str:
-    t = re.sub(r"\s*模板$", "", text.strip())
+    t = re.sub(r"\s*模[板版]$", "", text.strip())
     t = re.sub(r"\s*[Tt]empl\s*ate\s*$", "", t)
     return t.strip()
 
@@ -316,6 +316,15 @@ def open_shell(template: str | Path, kind: str, meta: dict, workdir: str | Path 
     meta = {"version": "V0.1", "date": dt.date.today().isoformat(), **{k: v for k, v in meta.items() if v}}
     _fill_cover(doc, keep, meta)
     _fill_revision(doc, keep, meta)
+    # header 文件编号 / 版本 / 编制日期 and the cover's 发布 / 实施 dates belong to this document (doc_fields.py)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import doc_fields
+    try:
+        day = dt.date.fromisoformat(str(meta["date"])[:10])
+    except ValueError:
+        day = dt.date.today()
+    doc_fields.fill_headers(doc, meta["version"], day)
+    doc_fields.clean_cover(doc_fields.cover_elements(doc))
     if meta.get("project"):
         doc.core_properties.title = meta["project"]
     _update_fields_on_open(doc)

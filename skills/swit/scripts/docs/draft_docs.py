@@ -45,6 +45,16 @@ def ctx(prj: Project):
     return model, act
 
 
+def case_ids(prj):
+    """(form, example) of this project's case IDs: the configuration management guide's
+    <product>-SWIT-<project>-<component or SYS>-00001 when project.id_scheme is set, else SWIT-00001."""
+    s = prj.get('project.id_scheme') or {}
+    if s.get('product') and s.get('project'):
+        pre = f"{s['product']}-SWIT-{s['project']}-"
+        return pre + prj.text('<组件或SYS>-XXXXX', '<component or SYS>-XXXXX'), pre + 'SYS-00001'
+    return 'SWIT-XXXXX', 'SWIT-00001'
+
+
 def anchor_tables(prj, model, act):
     T = prj.text
     cases_of = {}
@@ -247,7 +257,7 @@ def strategy(prj: Project):
         {'match': r'(?i)测试任务安排|organization of testing tasks', 'blocks': [{'p': T('参见《项目进度计划》；集成轮次见第 4.3 节。', 'See the project schedule; integration rounds see section 4.3.')}]},
         {'match': r'(?i)测试用例产生方法|test case generation methods', 'blocks': set_methods(prj, 'generation')},
         {'match': r'(?i)测试用例属性|test case properties', 'blocks': [{'fill_table': 0, 'rows': [
-            ['1', T('标识符', 'Identifier'), 'SWIT-XXXXX', T('5 位流水号，由用例注册表分配，永不复用；废弃用例保留 ID 标记 Obsolete', '5-digit serial allocated by the case register, never reused; obsolete cases keep their ID'), ''],
+            ['1', T('标识符', 'Identifier'), case_ids(prj)[0], T('5 位流水号（按组件各自编号），由用例注册表分配，永不复用；废弃用例保留 ID 标记 Obsolete', '5-digit serial (counted per component) allocated by the case register, never reused; obsolete cases keep their ID'), ''],
             ['2', T('优先级', 'Priority'), 'H', T('初始化/看门狗/故障/复位/休眠唤醒等安全或时序关键交互', 'Safety- or timing-critical interactions (init, watchdog, fault, reset, sleep/wake-up)'), ''],
             ['2', T('优先级', 'Priority'), 'M', T('一般接口与资源项', 'Ordinary interfaces and resource items'), ''],
             ['2', T('优先级', 'Priority'), 'L', T('辅助接口', 'Auxiliary interfaces'), ''],
@@ -334,7 +344,7 @@ def guide(prj: Project):
             [T('交付物', 'Deliverables'), '050 / 056 / 052 / 236 / 237 / 238 / 022']]}]},
         {'match': r'(?i)测试项与接口清单|test items & interface list', 'blocks': [{'fill_table': 0, 'rows': itf_rows}]},
         {'match': r'(?i)用例模板与最小字段|mandatory fields', 'blocks': [{'fill_table': 0, 'rows': [
-            [T('标识符', 'Identifier'), 'SWIT-XXXXX'], [T('名称', 'Name'), T('接口/行为名 + 验证点', 'Interface / behaviour + check')],
+            [T('标识符', 'Identifier'), case_ids(prj)[0]], [T('名称', 'Name'), T('接口/行为名 + 验证点', 'Interface / behaviour + check')],
             [T('测试目标', 'Test target'), T('引用的架构锚点及其约束', 'Referenced architecture anchor and its constraint')],
             [T('预置条件', 'Precondition'), T('集成范围、桩默认值、初始状态', 'Scope, stub defaults, initial state')],
             [T('测试步骤', 'Test steps'), T('具体输入数值，含等价类与边界', 'Concrete input values incl. partitions and boundaries')],
@@ -366,11 +376,11 @@ def guide(prj: Project):
             [T('软件集成测试报告', 'Test report'), 'AU-QR-R&D-238', 'SVN', T('项目周期', 'Project lifetime')],
             [T('软件集成测试追溯矩阵', 'Traceability matrix'), 'AU-QR-R&D-022', 'SVN', T('项目周期', 'Project lifetime')]]}]},
         {'match': r'(?i)附件a|test case template', 'blocks': [{'fill_table': 0, 'rows': [
-            [T('标识符', 'Identifier'), 'SWIT-00001'], [T('名称', 'Name'), 'DADC_vidInit interface integration test'],
+            [T('标识符', 'Identifier'), case_ids(prj)[1]], [T('名称', 'Name'), 'DADC_vidInit interface integration test'],
             [T('测试方法', 'Test method'), T('接口测试', 'Interface test')], [T('设计方法', 'Design method'), T('需求分析、等价类、边界值', 'Requirement analysis, equivalence, boundary')],
             [T('测试目标', 'Test target'), T('架构锚点 ID 与约束', 'Anchor ID and constraint')], [T('预置条件', 'Precondition'), '...'],
             [T('测试步骤', 'Test steps'), '...'], [T('预期输出', 'Expected output'), '...'], [T('判定准则', 'Decision criteria'), '...']]}]},
-        {'match': r'(?i)附件b|traceability matrix', 'blocks': [{'fill_table': 0, 'rows': [['IF-xxx', 'SWIT-xxxxx', 'P/F/NA', 'test_swit_*.c::test_*', '']]}]},
+        {'match': r'(?i)附件b|traceability matrix', 'blocks': [{'fill_table': 0, 'rows': [[T('<架构ID>', '<architecture ID>'), case_ids(prj)[0], 'P/F/NA', 'test_swit_*.c::test_*', '']]}]},
         {'match': r'(?i)附件c|environment configuration record', 'blocks': [{'fill_table': 0, 'rows': [
             [r[2], r[4]] for r in tools_rows(prj)] + [[T('被测软件', 'Software under test'), f"{prj.get('project.software_name')} {prj.get('project.software_version')}"]]}]},
     ]

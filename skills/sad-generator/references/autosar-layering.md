@@ -117,7 +117,7 @@ AUTOSAR 标准架构图在 RTE 之上只有一层 SWC。照搬它，会在多产
 | 复杂驱动接口层 | MCAL层 | SPI/DIO/PWM/ADC/触发单元 |
 | 复杂驱动接口层 | 操作系统层 | **仅 SchM 临界区** |
 
-**组件表“依赖”列的写法**：SWC 写 `C-RTE` + 它所连接的平台 SWC（表示端口连接，不是 include）；
+**组件表“依赖”列的写法**：SWC 写 RTE 组件的 ID + 它所连接的平台 SWC（表示端口连接，不是 include）；
 同档 SWC 之间经 RTE 协作，**不写进依赖列**（写了就是同层耦合，`layer_check.py` 会报）。
 RTE 的依赖列写它转发到的 BSW 服务组件、IoHwAb 组件、CDD Server 组件和 OS 组件。
 
@@ -234,8 +234,9 @@ python3 scripts/draw_autosar_arch.py --example > arch.json     # 先导出示例
 `组件ID | 组件名/实现模块 | 层 | 复用属性 | 职责描述 | 端口/服务 | 依赖 | 实现需求`（需要时加 `ASIL`、`分期/来源` 列）
 
 - **复用属性**取值：产品专有 / 平台通用 / 平台通用·产品可配 / AUTOSAR 标准 / 器件相关 / 第三方。
-- **组件 ID 前缀**建议区分档位：产品 SWC 用产品缩写（如 `C-<PRD>-xxx`），平台 SWC 用 `C-PLT-xxx`，客户适配用 `C-CST-xxx`，
-  BSW 用 `C-BSW-xxx`，ECU 抽象层用 `C-IOHWAB-xxx` / `C-ECUAL-xxx`，CDD 用 `C-CDD-xxx`。
+- **组件 ID 的需求名**建议区分档位（ID 规则见 `template-structure.md`「条目编号」）：产品 SWC 直接用缩写（`BTN`），
+  平台 SWC 加 `PLT_`（`PLT_NVM`），客户适配加 `CST_`，BSW 加 `BSW_`，ECU 抽象层加 `IOHWAB_` / `ECUAL_`，CDD 加 `CDD_`；
+  例：`HODM-SWAD-GEN-DEMOFW-PLT_NVM-00001`。
 - **BSW 组件粒度**：按职责组（模式管理 / 通信 / 诊断 / 存储 / 加密）各一个组件即可，不必一个模块一行；
   通信组与存储组是服务层同层网关（R8）。
 - **CAN/LIN 变体、AMAL 等本产品不用但平台保留的组件**：可以列入，实现需求列写 `【预留-xxx 变体】`。

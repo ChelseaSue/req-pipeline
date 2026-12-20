@@ -576,6 +576,8 @@ def build_ut_job(task: dict[str, Any], module: str, source: str, build: str,
             "coverage_targets": {"statement": (s.get("statement") or 100) / 100, "branch": (s.get("branch") or 100) / 100},
             "strategy": next(iter((inputs.get("strategy") or {}).get("paths") or []), ""),
             "build_command": build, "judge": "whole_module", "deliverables": bool(s.get("deliverables")),
+            # case IDs by the configuration management guide (user decision 2026-12-20); "" -> the skill's default
+            "id_prefix": projects.id_prefix({"ids": s.get("ids")}, "SWUT", module),
             "templates": templates if templates is not None else
             {k: next(iter((inputs.get(f"tpl_{k}") or {}).get("paths") or []), "") for k in UT_TEMPLATES}}
 
@@ -616,6 +618,10 @@ def swit_project(task: dict[str, Any], existing: dict[str, Any] | None = None) -
                 "software_version": s.get("version", ""),
                 **{k: people.get(k) or f"【TBD-{v}】" for k, v in PEOPLE.items()}})
     prj.setdefault("asil", "QM")
+    # version of the Word documents (strategy, guide), typed with the task (user decision 2026-12-20)
+    prj["doc_version"] = projects.doc_version(s.get("doc_version", "")) or "V0.1"
+    if projects.id_ready({"ids": s.get("ids")}):    # case IDs by the configuration management guide
+        prj["id_scheme"] = projects.id_scheme({"ids": s.get("ids")})
     cfg["workspace"] = "swit_ws"
     cfg["content_language"] = s.get("language") or "zh"
     cfg.setdefault("sad", {})["path"] = next(iter((inputs.get("sad") or {}).get("paths") or []), "")

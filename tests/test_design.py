@@ -286,7 +286,7 @@ class SwddScripts(FakeScripts):
     def run(self, skill, script, args, path_first=None, timeout=900):
         self.calls.append((skill, script, args, path_first))
         if script == "md_to_docx.py":
-            folder = Path(args[1]) / args[2]
+            folder = Path(args[args.index("--swdd-root") + 1]) / args[-1]
             for md in folder.glob("*.md"):
                 md.with_suffix(".docx").write_bytes(b"docx")
         return 0, ""
