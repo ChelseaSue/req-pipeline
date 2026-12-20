@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Build the final SRS .docx from the rendered Markdown, without a company template (user decision 2026-12-19): the
+"""Build the final SRS .docx from the rendered Markdown, on the company template when one is given (套壳: its cover, revision pages, contents and styles; aligned with
+AU-QR-R&D-027 V3.1; another version stops with exit code 3), else in the built-in layout: the
 layout of AU-QR-R&D-027 (page, fonts, heading sizes and spacing) is written down in docx_builder.py, the document gets
 a generic cover, the document revision history and a table of contents. Diagrams must already be PNGs referenced
 via ![](path) — run render_diagrams.py first.
 
 Usage:
   python3 build_srs_docx.py <srs.rendered.md> --out <out.docx> [--img-base <dir>] \
-      [--project <项目或文档主题>] [--version V0.1] [--date 2026-12-19] [--author <编制人>]
+      [--template <模板 .doc/.docx>] [--project <项目或文档主题>] [--version V0.1] [--date 2026-12-19] [--author <编制人>]
 """
 import argparse
 import os
@@ -25,12 +26,16 @@ def main() -> None:
     ap.add_argument("--version", default="V0.1")
     ap.add_argument("--date", default="")
     ap.add_argument("--author", default="")
-    ap.add_argument("--template", default=None, help=argparse.SUPPRESS)      # older callers: no longer used
+    ap.add_argument("--template", default=None,
+                    help="公司模板（AU-QR-R&D-027 V3.1，.doc 或 .docx）：以它为壳；不给时用内置版式")
     args = ap.parse_args()
-    if args.template:
-        print("提示：--template 已不再使用，按内置格式（AU-QR-R&D-027 的版式）生成", file=sys.stderr)
-    out = build("srs", args.md, args.out, img_base=args.img_base, project=args.project, version=args.version,
-                date=args.date, author=args.author)
+    from template_shell import ShellError
+    try:
+        out = build("srs", args.md, args.out, img_base=args.img_base, project=args.project, version=args.version,
+                    date=args.date, author=args.author, template=args.template)
+    except ShellError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(3)
     print(f"已生成：{out}")
 
 

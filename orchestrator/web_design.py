@@ -17,7 +17,7 @@ from typing import Any
 from orchestrator import design as dz
 from orchestrator import folder_picker
 
-SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "工程引用": "green", "步骤传递": "blue"}
+SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "工程引用": "green", "步骤传递": "blue", "上次使用": "blue"}
 
 
 def hm(iso: str) -> str:
@@ -169,6 +169,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
             res = await run.io_bound(dz.scan, kind, st["root"], cur)
             st["busy"], st["error"], st["autosar"] = False, res["error"], res["autosar"]
             st["inputs"] = dz.merge_scan(st["inputs"], res["inputs"])
+            for key, path in dz.remembered_templates(backend.home).items():   # company forms live outside the project
+                row = st["inputs"].get(key)
+                if row is not None and not row.get("paths") and len(row.get("candidates") or []) <= 1:
+                    row.update(paths=[path], source="上次使用")
             st["decisions"] = {**remembered(st["root"]),
                                **{k: v for k, v in st["decisions"].items() if k not in dz.DECISIONS or k in st["touched"]}}
             # name and output folder follow the root unless the user typed them (a scan of another root once kept
@@ -254,7 +258,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             scope_head()
             actions.refresh()
 
-        def submit() -> None:
+        async def submit() -> None:
             root = (root_in.value or "").strip()
             if not root or not Path(root).is_dir():
                 ui.notify("请先选择存在的项目根目录", type="warning")
@@ -268,6 +272,15 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 ui.notify("；".join(probs), type="warning", multi_line=True)
                 actions.refresh()
                 return
+            if st["word"]:                            # a company form must be the version the skill is aligned with
+                for doc in dz.docs_of(kind):
+                    tpl = next(iter((st["inputs"].get(dz.TEMPLATE_KEY[doc]) or {}).get("paths") or []), "")
+                    if tpl:
+                        bad = await run.io_bound(dz.check_template, doc, tpl)
+                        if bad:
+                            ui.notify("；".join(bad), type="warning", multi_line=True, timeout=0, close_button="知道了")
+                            return
+                dz.remember_templates(backend.home, st["inputs"])
             outs = {d: Path(v).as_posix() for d, v in draft()["output_dirs"].items()}
             extra = {"prefix": st["prefix"]} if prefix_in is not None else {}
             inputs, decisions = draft()["inputs"], dict(st["decisions"])
@@ -335,7 +348,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                 w.chip("步骤传递", "blue")
                             with ui.element("td"):
                                 ui.label("—")
-                    for key in dz.shown_inputs(kind, st["trace"]):
+                    for key in dz.shown_inputs(kind, st["trace"], st["word"]):
                         spec, row = dz.INPUTS[key], st["inputs"].get(key) or {}
                         paths, cands = row.get("paths") or [], row.get("candidates") or []
                         if spec.get("pick"):
@@ -556,9 +569,11 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         w.banner(f"缺少 {t_}", n_, "amber")
                 ui.separator()
                 with ui.row().classes("w-full items-center gap-3"):
-                    ui.label(("Word 由 swdd-generator 自带脚本生成，不需要模板。追溯矩阵需要 042 模板，覆盖输出目录下的全部模块。"
+                    ui.label(("Word 选了 037 模板时套用模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵需要 042 模板，"
+                              "覆盖输出目录下的全部模块。"
                               "提交后按顺序为每个模块生成一份 SWDD，输出目录里已有的原地更新。") if kind == "swdd"
-                             else "Word 按 skill 内置的版式生成（封面、修订历史、目录），不需要模板；追溯矩阵需要对应的追溯矩阵模板。"
+                             else "Word 选了公司模板时套用模板的封面、修订页和样式（提交前核对模板版本），不选按内置版式生成；"
+                                  "追溯矩阵需要对应的追溯矩阵模板。"
                                   "提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
                              ).classes("wb-muted grow")
                     if base:

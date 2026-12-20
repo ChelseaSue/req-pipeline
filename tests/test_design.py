@@ -84,7 +84,8 @@ def test_scan_finds_inputs_with_the_skills_scripts_and_keeps_hand_picked_files(e
     found = scan("joint", root)
     ins = found["inputs"]
     assert ins["system_req"] == [(root / "系统需求/SYS-001 系统功能需求.docx").as_posix()]
-    assert "sad_template" not in ins and "srs_template" not in ins      # Word needs no template (2026-12-19)
+    assert ins["srs_template"] == [(root / "软件需求/AU-QR-R&D-027 软件需求规范模板.docx").as_posix()]   # company forms
+    assert ins["sad_template"] == [(root / "软件架构/AU-QR-R&D-032 软件架构设计.doc").as_posix()]
     assert ins["code_root"] == [(root / "src").as_posix()]              # a folder, from the main.c marker
     assert ins["comm_matrix"] and ins["hsi"]
     manual = {"system_req": {"paths": ["D:/other/SYS.docx"], "candidates": [], "source": "手动选择"}}
@@ -108,7 +109,11 @@ def test_gaps_block_start_until_required_inputs_and_decisions_are_there(env):
     with pytest.raises(ActionError):
         flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "采用 AUTOSAR Classic"}})
     word = make_task(store, root, kind="srs", word=True)
-    assert not any("027" in p or "模板" in p for p in problems_before_start(word))   # Word needs no template
+    word["inputs"]["srs_template"] = {"paths": [], "candidates": []}
+    assert not any("027" in p or "模板" in p for p in problems_before_start(word))   # the form is optional
+    keys = {r["key"]: r for r in gap_rows(word)}
+    assert keys["srs_template"]["choice"] == "na" and keys["srs_template"]["text"] == "按内置版式生成"
+    assert "srs_template" not in {r["key"] for r in gap_rows(make_task(store, root, kind="srs"))}   # no Word: hidden
 
 
 def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env):
@@ -134,20 +139,36 @@ def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env)
     assert not any(c[1] == "render_diagrams.py" for c in scripts.calls)   # no Word asked
 
 
-def test_word_output_uses_the_skills_own_layout_and_renders_with_the_plantuml_shim(env):
-    """User decision 2026-12-19: SRS / SAD Word files are written in the skills' own layout, no company template."""
+def test_word_output_is_built_on_the_chosen_company_form_and_renders_with_the_plantuml_shim(env):
+    """User decision 2026-12-19: a chosen 027 / 032 form is the shell of the Word file; none, the built-in layout."""
     h, root, store, flow, scripts = env
     task = make_task(store, root, kind="joint", word=True)
+    tpl = task["inputs"]["srs_template"]["paths"][0]
+    task["inputs"]["sad_template"] = {"paths": [], "candidates": []}      # no 032: the built-in layout
+    store.save(task)
     flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
     run_all(flow)
     t = store.load(task["id"])
     assert t["status"] == "done", t.get("fail_reason")
     assert Path(t["results"]["srs"]["docx"]).is_file() and Path(t["results"]["sad"]["docx"]).is_file()
-    builds = [c for c in scripts.calls if c[1].startswith("build_")]
-    assert [c[1] for c in builds] == ["build_srs_docx.py", "build_sad_docx.py"]
-    assert not any("--template" in c[2] for c in builds) and not any(c[0] == "convert" for c in scripts.calls)
+    builds = {c[1]: c[2] for c in scripts.calls if c[1].startswith("build_")}
+    assert list(builds) == ["build_srs_docx.py", "build_sad_docx.py"]
+    assert builds["build_srs_docx.py"][-2:] == ["--template", tpl] and "--template" not in builds["build_sad_docx.py"]
+    job = json.loads((h.runs / t["id"] / "srs_job.json").read_text(encoding="utf-8"))
+    assert not any("template" in i["key"] and "trace" not in i["key"] for i in job["inputs"])   # not the agent's
     renders = [c for c in scripts.calls if c[1] == "render_diagrams.py"]
     assert renders and all(c[3] == "C:/shim" for c in renders)
+
+
+def test_chosen_forms_are_remembered_and_checked_against_the_aligned_version(env, tmp_path):
+    from orchestrator.design import check_template, remember_templates, remembered_templates
+    from tests.test_template_shell import form
+    h, root, store, flow, _ = env
+    good, bad = form(tmp_path / "027.docx", "srs"), form(tmp_path / "037.docx", "swdd")
+    assert check_template("srs", str(good)) == []
+    assert check_template("srs", str(bad))                               # a 037 form is no SRS shell
+    remember_templates(h, {"srs_template": {"paths": [str(good)]}, "sad_template": {"paths": []}})
+    assert remembered_templates(h) == {"srs_template": str(good)}
 
 
 def test_a_failed_step_is_retried_from_that_step_and_cancel_stops_it(env):

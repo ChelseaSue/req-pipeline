@@ -1693,7 +1693,7 @@ MD文档中的表格必须符合标准Markdown格式：
 
 | 脚本 | 用途 | 命令 |
 |------|------|------|
-| `md_to_docx.py` | MD → DOCX 转换（自动多级标题编号、嵌入 PNG 图片） | `python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd [模块名]` |
+| `md_to_docx.py` | MD → DOCX 转换（自动多级标题编号、嵌入 PNG 图片）；`--template` 给 037 模板时套壳，见下 | `python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd [--template <037模板.doc/.docx>] [模块名]` |
 | `extract_diagrams.py` | 从 MD 提取 mermaid/plantuml 并渲染 PNG | `python ~/.claude/skills/swdd-generator/scripts/extract_diagrams.py --swdd-root ./swdd --module 模块名` |
 | `build_trace_matrix.py` | 按 AU-QR-R&D-042 模板输出追溯矩阵 xlsx（SAD 组件 ↔ 详设单元，正向 + 反向 + 覆盖率），读全部模块的 2.4.2 和 3.3 表 | `python ~/.claude/skills/swdd-generator/scripts/build_trace_matrix.py --swdd-root ./swdd --sad <sad.md> --template <042模板.xlsx> --out <软件详细设计追溯矩阵.xlsx>` |
 
@@ -1722,7 +1722,14 @@ MD文档中的表格必须符合标准Markdown格式：
 3. **生成 DOCX**：
    ```bash
    python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd 模块名
+   python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd --template <037模板.doc/.docx> 模块名   # 套公司模板
    ```
+   **套壳（`--template`）**：本 skill 对齐的是 **AU-QR-R&D-037 V1.4**，SWDD 的章节结构不变，只换外壳。
+   脚本先按 `template_shell.py` 核对模板的一级章节（概述、组件设计、附录），对不上就报"这个版本的模板还没有适配"，
+   退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"，加一行文档标题）、修订页（第一行填本稿）、
+   目录、页眉页脚、logo 和样式，删掉示例正文；Markdown 的 `#` 标题放到封面，`##` 起用模板的标题样式
+   （如 HR标题1、HR标题2，比模板更深的层级沿用模板最深一级的样式），模板写在标题文字上的加粗等格式一并套用，
+   多级编号照旧。`template_shell.py` 与 srs-generator、sad-generator 的同名文件必须一致；公司模板不随 skill 发布。
 
 ### 新项目启动检查清单
 

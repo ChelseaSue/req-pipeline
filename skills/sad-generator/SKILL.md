@@ -7,7 +7,7 @@ description: >
   design specification from SRS"，还是问"做软件架构还缺哪些文档/输入/信息"，都应使用本 skill。即使用户没明说
   "用模板"或"按 SAD"，只要是从软件需求规范往下推导软件架构（分层架构、组件分解、状态机、时序图），或询问软件
   架构需要哪些输入，也要触发。本 skill 会先做缺失输入提示，自动发现同项目补充文档，全力起草 SAD（缺信息处用
-  【TBD】标注），先出 Markdown（图统一用 PlantUML 源码），最终把图渲染成 PNG 并按内置版式（与 032 一致，不需要模板）输出 docx；并强制做
+  【TBD】标注），先出 Markdown（图统一用 PlantUML 源码），最终把图渲染成 PNG 输出 docx（给了 032 V2.1 模板就套用它的封面和样式，不给按与 032 一致的内置版式）；并强制做
   **双向追溯核验**（需求→架构、组件→需求，可按 044 模板出追溯矩阵 xlsx）与**分层自洽核验**（分层图/组件表/组件章节三处依赖交叉比对）。
   三类必含图：软件分层架构图、软件状态机图、各功能动态时序图（标注真实通信信号）。
   有 AUTOSAR 需求（需求/平台规划要求，或代码已有 ARXML/RTE/BSW）时按 AUTOSAR 合并模型分层（RTE 以上产品/平台
@@ -190,13 +190,17 @@ python3 scripts/trace_check.py --srs <srs.md> --sad <sad.md> --reverse \
 # 渲染图：rendered-md 要和 --outdir 在同一目录，否则图片相对路径对不上、贴不进 docx（踩过的坑）
 python3 scripts/render_diagrams.py <sad.md> --outdir 软件架构/sad_images \
     --rendered-md 软件架构/<同名>.rendered.md
-python3 scripts/build_sad_docx.py 软件架构/<同名>.rendered.md --out <输出.docx> [--project <项目>] [--version V0.1]
+python3 scripts/build_sad_docx.py 软件架构/<同名>.rendered.md --out <输出.docx> [--template <032模板.doc/.docx>] [--project <项目>] [--version V0.1]
 soffice --headless --convert-to pdf <输出.docx>                                    # "能否打开"烟雾测试
 python3 scripts/trace_check.py --srs <srs.md> --sad <sad.md> --reverse              # 必跑：双向追溯
 python3 scripts/layer_check.py --sad <sad.md>                                       # 必跑：分层自洽
 python3 scripts/layer_check.py --sad <sad.md> --emit-layers <layers.json>            # 交接给 code-generator
 ```
-`build_sad_docx.py` 不需要模板（2026-12-19 起）：按 `docx_builder.py` 里写定的 032 版式（A4、页边距、Arial / 宋体、各级标题字号和间距）从零生成——通用封面（不含公司名称和 logo）、文档修订历史、目录（Word 打开时按提示更新域）、页眉页脚和页码；正文照 Markdown 转换，标题编号沿用正文里手写的编号。`docx_builder.py` 与 srs-generator 的同名文件必须一致。
+`build_sad_docx.py` 有两种出法：
+- **给了 `--template`（套壳）**：本 skill 对齐的是 **AU-QR-R&D-032 V2.1**。脚本先按 `template_shell.py` 核对模板的一级章节（引言、术语和缩写、系统描述…时序管理），对不上就报"这个版本的模板还没有适配"，退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"，加一行项目名）、修订页（文档修订历史第一行填本稿，示例行清空）、目录、页眉页脚、logo 和样式；删掉说明页和示例正文，正文用模板的标题样式写入（取消样式自带的自动编号）。.doc 模板先用 LibreOffice 或 Word 转成 .docx。
+- **不给模板**：按 `docx_builder.py` 里写定的 032 版式（A4、页边距、Arial / 宋体、各级标题字号和间距）从零生成——通用封面（不含公司名称和 logo）、文档修订历史、目录（Word 打开时按提示更新域）、页眉页脚和页码。
+
+正文照 Markdown 转换，标题编号沿用正文里手写的编号。`docx_builder.py` 与 srs-generator 的同名文件必须一致，`template_shell.py` 与 srs-generator、swdd-generator 的同名文件必须一致；公司模板本身不随 skill 发布。
 要修一份以前按模板生成的 docx 的编号，单独跑 `python3 scripts/fix_heading_numbering.py <file.docx>`。
 **两个门禁都必须跑通**（需求 ID 前缀随 SRS，脚本默认前缀无关，自动识别常见写法）：
 - `trace_check.py --reverse`：未覆盖需求为 0，且无"来历不明"的组件（实现需求列留空的）。

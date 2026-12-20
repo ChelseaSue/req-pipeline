@@ -2,8 +2,14 @@
 """
 Convert SWDD Markdown files to DOCX, replacing mermaid/plantuml code blocks with PNG images.
 
+With --template (the company form AU-QR-R&D-037 V1.4, .doc or .docx; user decision 2026-12-19 "结构不动，只套壳")
+the template's cover, revision pages, contents, header / footer and styles are kept and the SWDD body goes in with
+its heading styles; the body's own structure and numbering stay as they are. Another version of the form stops with
+exit code 3 (template_shell.py).
+
 Usage:
   python md_to_docx.py --swdd-root ./swdd [module_name ...]
+  python md_to_docx.py --swdd-root ./swdd --template <037模板.doc/.docx> <模块名>
   python md_to_docx.py --swdd-root ./swdd              # convert all modules
   python md_to_docx.py --swdd-root ./swdd ABBSM ADESC  # convert specific modules
 """
@@ -289,8 +295,11 @@ def add_table_to_doc(doc, table_lines):
                     run.bold = True
 
 
-def process_text_block(doc, text, num_id=None):
-    """Process a text block, handling headings, tables, bold, italic, etc."""
+def process_text_block(doc, text, num_id=None, heading=None):
+    """Process a text block, handling headings, tables, bold, italic, etc.
+
+    `heading(level)`: on a company template, the template's style for a heading level (1 = chapter); the Markdown's
+    level-1 title is on the cover then and the body's level 2 is the template's chapter level."""
     lines = text.split('\n')
     i = 0
 
@@ -309,11 +318,20 @@ def process_text_block(doc, text, num_id=None):
             heading_text = heading_match.group(2).strip()
             heading_text = re.sub(r'\*\*(.*?)\*\*', r'\1', heading_text)
 
-            if num_id and level >= 2:
+            if heading is not None and level == 1:
+                pass                              # the document title: on the template's cover
+            elif num_id and level >= 2:
                 heading_text, had_number = strip_heading_number(heading_text)
-                para = doc.add_heading(heading_text, level=min(level, 4))
+                if heading is not None:
+                    para = doc.add_paragraph(heading_text, style=heading(level - 1))
+                    heading.dress(para, level - 1)
+                else:
+                    para = doc.add_heading(heading_text, level=min(level, 4))
                 if had_number:
                     apply_numbering_to_paragraph(para, num_id, level - 2)
+            elif heading is not None:
+                para = doc.add_paragraph(heading_text, style=heading(max(level - 1, 1)))
+                heading.dress(para, max(level - 1, 1))
             else:
                 doc.add_heading(heading_text, level=min(level, 4))
             i += 1
@@ -336,6 +354,11 @@ def process_text_block(doc, text, num_id=None):
             run = para.add_run(fig_match.group(1))
             run.bold = True
             run.font.size = Pt(10)
+            i += 1
+            continue
+
+        # A Markdown rule (---) is not text
+        if re.fullmatch(r'(-{3,}|\*{3,}|_{3,})', stripped):
             i += 1
             continue
 
@@ -411,8 +434,8 @@ def add_image_to_doc(doc, img_path):
         run.add_text(f"[Image: {os.path.basename(img_path)}]")
 
 
-def convert_module(module_dir):
-    """Convert a single module's MD to DOCX."""
+def convert_module(module_dir, template=None):
+    """Convert a single module's MD to DOCX (on the company template when one is given)."""
     md_files = list(module_dir.glob("*.md"))
     if not md_files:
         return None
@@ -426,18 +449,25 @@ def convert_module(module_dir):
     md_text = md_file.read_text(encoding='utf-8')
     blocks = parse_markdown_to_blocks(md_text, module_dir)
 
-    doc = Document()
+    heading = None
+    if template:
+        from template_shell import open_shell
+        title = next((m.group(1).strip() for m in [re.match(r'^#\s+(.*)$', ln.strip()) for ln in md_text.splitlines()]
+                      if m), module_name)
+        doc, heading = open_shell(template, "swdd", {"project": title}, workdir=module_dir / ".template")
+    else:
+        doc = Document()
 
-    style = doc.styles['Normal']
-    font = style.font
-    font.name = 'Calibri'
-    font.size = Pt(10)
+        style = doc.styles['Normal']
+        font = style.font
+        font.name = 'Calibri'
+        font.size = Pt(10)
 
-    for section in doc.sections:
-        section.top_margin = Cm(2.0)
-        section.bottom_margin = Cm(2.0)
-        section.left_margin = Cm(2.0)
-        section.right_margin = Cm(2.0)
+        for section in doc.sections:
+            section.top_margin = Cm(2.0)
+            section.bottom_margin = Cm(2.0)
+            section.left_margin = Cm(2.0)
+            section.right_margin = Cm(2.0)
 
     num_id = setup_heading_numbering(doc)
 
@@ -446,7 +476,7 @@ def convert_module(module_dir):
 
     for block_type, content in blocks:
         if block_type == 'text':
-            process_text_block(doc, content, num_id=num_id)
+            process_text_block(doc, content, num_id=num_id, heading=heading)
         elif block_type == 'image':
             add_image_to_doc(doc, content)
             img_count += 1
@@ -475,7 +505,13 @@ def main():
         "modules", nargs="*",
         help="Module names to convert (default: all modules)"
     )
+    parser.add_argument(
+        "--template", default=None,
+        help="company template AU-QR-R&D-037 V1.4 (.doc/.docx): its cover, revision pages, contents and styles are kept"
+    )
     args = parser.parse_args()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from template_shell import ShellError
 
     swdd_dir = args.swdd_root.resolve()
     if not swdd_dir.is_dir():
@@ -502,7 +538,11 @@ def main():
     print(f"Converting {len(modules)} modules...\n")
     results = []
     for mod_dir in modules:
-        result = convert_module(mod_dir)
+        try:
+            result = convert_module(mod_dir, args.template)
+        except ShellError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(3)
         if result:
             results.append(result)
         print()

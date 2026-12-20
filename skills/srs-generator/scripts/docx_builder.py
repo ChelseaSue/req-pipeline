@@ -7,6 +7,9 @@ Front matter: a generic cover (document type, project, version, date, prepared /
 document revision history and a table of contents (a TOC field: Word asks to update the fields when the file is
 opened). The company's name, ownership statement and logo are not part of it (the skills are published).
 
+With a company template (`template=`, user decision 2026-12-19: "对齐定版模板 + 套壳") the template's cover, revision
+pages, contents and styles are used instead (template_shell.py), and the body goes in with the template's styles.
+
 Shared by srs-generator and sad-generator; the two copies must stay identical (a test checks it).
 
 Markdown supported: ATX headings (#..######), GFM pipe tables, '- '/'* ' bullets, blockquotes, images ![alt](path),
@@ -272,9 +275,22 @@ def parse_table_block(lines: list[str], start: int) -> tuple[list[str], list[lis
     return header, rows, i
 
 
+def _named(doc: docx.Document, name: str, fallback: str = "Normal"):
+    """A style by its display name; a template may lack some (python-docx indexes by name only for built-ins)."""
+    for s in doc.styles:
+        try:
+            if s.name == name:
+                return s
+        except Exception:
+            pass
+    return doc.styles[fallback] if fallback else None
+
+
 def add_table(doc: docx.Document, header: list[str], rows: list[list[str]]) -> None:
     t = doc.add_table(rows=1, cols=len(header))
-    t.style = doc.styles["Table Grid"]
+    grid = _named(doc, "Table Grid", "")
+    if grid is not None:
+        t.style = grid
     for j, h in enumerate(header):
         cell = t.rows[0].cells[j]
         cell.text = strip_inline(h)
@@ -296,21 +312,30 @@ def is_caption(alt: str) -> bool:
 
 
 def usable_width(doc: docx.Document):
-    sec = doc.sections[0]
+    sec = doc.sections[-1]                   # the body's section (a template's first one may be its cover)
     return sec.page_width - sec.left_margin - sec.right_margin
 
 
-def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: str) -> None:
+def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: str, heading=None,
+                    numbered_text: bool = False) -> None:
+    """`heading(level)`: the style of a heading (default: Heading n). `numbered_text`: the headings carry their section
+    numbers in the text, so a template style's own auto-number is cancelled."""
+    heading = heading or (lambda level: doc.styles[f"Heading {level}"])
     lines = md_text.splitlines()
     i = 0
     while i < len(lines):
         stripped = lines[i].strip()
-        if not stripped:
+        if not stripped or re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", stripped):     # blank, or a Markdown rule
             i += 1
             continue
         m = re.match(r"^(#{1,6})\s+(.*)$", stripped)
         if m:
-            doc.add_paragraph(strip_inline(m.group(2)), style=doc.styles[f"Heading {len(m.group(1))}"])
+            p = doc.add_paragraph(strip_inline(m.group(2)), style=heading(len(m.group(1))))
+            if hasattr(heading, "dress"):
+                heading.dress(p, len(m.group(1)))
+            if numbered_text:
+                from template_shell import no_numbering
+                no_numbering(p)
             i += 1
             continue
         mi = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$", stripped)
@@ -324,7 +349,8 @@ def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: st
                     doc.add_picture(path, width=usable_width(doc))
                     doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
                     if is_caption(mi.group(1)):
-                        doc.add_paragraph(strip_inline(mi.group(1)), style=doc.styles["Caption"])
+                        cap = doc.add_paragraph(strip_inline(mi.group(1)), style=_named(doc, "Caption"))
+                        cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 except Exception as e:
                     doc.add_paragraph(f"[图片插入失败 {path}: {e}]")
             else:
@@ -337,7 +363,9 @@ def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: st
             continue
         mb = re.match(r"^[-*]\s+(.*)$", stripped)
         if mb:
-            doc.add_paragraph(strip_inline(mb.group(1)), style=doc.styles["List Bullet"])
+            bullet = _named(doc, "List Bullet", "")
+            doc.add_paragraph(strip_inline(mb.group(1)) if bullet is not None else "• " + strip_inline(mb.group(1)),
+                              style=bullet or doc.styles["Normal"])
             i += 1
             continue
         if stripped.startswith(">"):
@@ -362,19 +390,28 @@ def split_title(md_text: str) -> tuple[str, str]:
 
 
 def build(kind: str, md_path: str, out_path: str, *, img_base: str | None = None, project: str = "",
-          version: str = "V0.1", date: str = "", author: str = "", change: str = "") -> str:
-    """Write the .docx of an SRS ("srs") or SAD ("sad") from its rendered Markdown; returns the output path."""
+          version: str = "V0.1", date: str = "", author: str = "", change: str = "",
+          template: str | None = None) -> str:
+    """Write the .docx of an SRS ("srs") or SAD ("sad") from its rendered Markdown; returns the output path.
+    With `template` the company form is the shell (raises template_shell.ShellError when it is not the aligned
+    version); without it the built-in layout."""
     layout = LAYOUTS[kind]
     with open(md_path, encoding="utf-8") as f:
         title, body = split_title(f.read())
-    doc = docx.Document()
-    apply_layout(doc, layout)
     meta = {"project": project or title, "version": version, "date": date or dt.date.today().isoformat(),
             "author": author}
     if change:
         meta["change"] = change
-    front_matter(doc, layout, meta)
-    render_markdown(doc, body, img_base or (os.path.dirname(os.path.abspath(md_path)) or "."),
-                    os.path.dirname(os.path.abspath(out_path)) or ".")
+    img_base = img_base or (os.path.dirname(os.path.abspath(md_path)) or ".")
+    out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+    if template:
+        from template_shell import open_shell
+        doc, heading = open_shell(template, kind, meta, workdir=os.path.join(out_dir, ".template"))
+        render_markdown(doc, body, img_base, out_dir, heading=heading, numbered_text=True)
+    else:
+        doc = docx.Document()
+        apply_layout(doc, layout)
+        front_matter(doc, layout, meta)
+        render_markdown(doc, body, img_base, out_dir)
     doc.save(out_path)
     return out_path

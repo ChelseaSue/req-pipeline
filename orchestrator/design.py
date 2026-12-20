@@ -60,7 +60,6 @@ INPUTS: dict[str, dict[str, Any]] = {
     "system_req": {"label": "系统需求", "docs": ("srs",), "required": ("srs",), "cats": {"srs": "system_req"},
                    "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx")},
     # missing_text: an optional row whose absence has one fixed consequence (no TBD / 本期不涉及 to choose)
-    # no 027 / 032 template rows: the skills write the Word files in their own layout (user decision 2026-12-19)
     "srs": {"label": "软件需求规范 SRS", "docs": ("sad",), "required": ("sad",), "cats": {"sad": "srs"},
             "exts": (".md", ".docx"), "exclude": ("模板", "template")},
     "code_root": {"label": "已有源码目录", "docs": ("sad",), "required": (), "cats": {"sad": "code_root"}, "dir": True,
@@ -97,7 +96,23 @@ INPUTS: dict[str, dict[str, Any]] = {
                            "cats": {"sad": "sad_trace_template"}, "exts": (".xlsx",)},
     "swdd_trace_template": {"label": "042 软件详细设计追溯矩阵模板", "docs": ("swdd",), "required": (), "trace_only": True,
                             "cats": {}, "exts": (".xlsx",)},
+    # the company forms the Word files are built on ("对齐定版模板 + 套壳", user decision 2026-12-19): each skill is
+    # aligned with one version (form); shown only when Word is asked for, optional (none: the skill's built-in layout),
+    # never handed to the agent
+    "srs_template": {"label": "027 软件需求规格说明书模板", "docs": ("srs",), "required": (), "word_only": True,
+                     "form": "srs", "cats": {"srs": "srs_template"}, "exts": (".docx", ".doc"),
+                     "exclude": ("032", "037", "架构", "architecture", "追溯", "trace"),
+                     "missing_text": "按内置版式生成", "hint": "AU-QR-R&D-027 V3.1：保留模板的封面、修订页、目录和样式"},
+    "sad_template": {"label": "032 软件架构设计规格说明书模板", "docs": ("sad",), "required": (), "word_only": True,
+                     "form": "sad", "cats": {"sad": "sad_template"}, "exts": (".docx", ".doc"),
+                     "exclude": ("027", "037", "需求", "requirement", "追溯", "trace"),
+                     "missing_text": "按内置版式生成", "hint": "AU-QR-R&D-032 V2.1：保留模板的封面、修订页、目录和样式"},
+    "swdd_template": {"label": "037 软件详细设计规格说明书模板", "docs": ("swdd",), "required": (), "word_only": True,
+                      "form": "swdd", "cats": {}, "exts": (".docx", ".doc"),
+                      "missing_text": "按内置版式生成", "hint": "AU-QR-R&D-037 V1.4：保留模板的封面、修订页、目录和样式，正文结构不变"},
 }
+TEMPLATE_KEY = {"srs": "srs_template", "sad": "sad_template", "swdd": "swdd_template"}
+FORM_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-generator"}
 TRACE_CODE = {"srs": "056", "sad": "044", "swdd": "042"}
 # ------------------------------------------------------------------ gaps that are decisions, not files
 # (from the skills' references/input-checklist.md); default: what happens when nobody changes it
@@ -166,7 +181,7 @@ def decision_keys(kind: str, inputs: dict[str, Any] | None = None) -> list[str]:
 
 
 def required_inputs(kind: str, word: bool, trace: bool = False) -> list[str]:
-    """`word` no longer adds anything (Word needs no template since 2026-12-19); kept for the callers."""
+    """`word` adds nothing: the company forms are optional (none: the skill's built-in layout)."""
     docs = set(docs_of(kind))
     out = [k for k in input_keys(kind) if set(INPUTS[k]["required"]) & docs]
     if trace:
@@ -174,9 +189,53 @@ def required_inputs(kind: str, word: bool, trace: bool = False) -> list[str]:
     return out
 
 
-def shown_inputs(kind: str, trace: bool) -> list[str]:
-    """The input rows to show: the 追溯矩阵 templates only when the matrix is asked for."""
-    return [k for k in input_keys(kind) if trace or not INPUTS[k].get("trace_only")]
+def shown_inputs(kind: str, trace: bool, word: bool = False) -> list[str]:
+    """The input rows to show: the 追溯矩阵 templates only when the matrix is asked for, the company forms only when
+    Word is."""
+    return [k for k in input_keys(kind) if (trace or not INPUTS[k].get("trace_only"))
+            and (word or not INPUTS[k].get("word_only"))]
+
+
+def template_code(name: str) -> str:
+    """'027' / '032' / '037' when a file name is one of the forms the Word files are built on."""
+    import re as _re
+    m = _re.search(r"Q[RW]-R&D-0*(27|32|37)(?!\d)", name, _re.I)
+    return m.group(1).zfill(3) if m else ""
+
+
+def remembered_templates(h: Home) -> dict[str, str]:
+    """The company forms used last (they usually live outside the project, so a scan of the root misses them)."""
+    try:
+        data = json.loads(h.design_templates.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if k in TEMPLATE_KEY.values() and Path(v).is_file()}
+
+
+def remember_templates(h: Home, inputs: dict[str, Any]) -> None:
+    data = remembered_templates(h)
+    for key in TEMPLATE_KEY.values():
+        p = next(iter((inputs.get(key) or {}).get("paths") or []), "")
+        if p:
+            data[key] = p
+    h.design_templates.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(h.design_templates, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def check_template(form: str, path: str) -> list[str]:
+    """Problems that keep `path` from being the shell of a `form` ("srs" / "sad" / "swdd") document: the skill's
+    template_shell.py checks its chapters against the version the skill is aligned with."""
+    script = SKILLS / FORM_SKILL[form] / "scripts" / "template_shell.py"
+    try:
+        r = subprocess.run([sys.executable, "-X", "utf8", str(script), "--check", form, path], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=300,
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    except subprocess.TimeoutExpired:
+        return [f"检查模板超时：{Path(path).name}"]
+    data = _json_in(r.stdout)
+    if "ok" not in data:
+        return [f"检查模板失败：{(r.stderr or r.stdout).strip()[-300:]}"]
+    return data.get("problems") or []
 
 
 def trace_template_code(name: str) -> str:
@@ -266,8 +325,11 @@ def _scan_swdd(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
         sads += sorted(p.as_posix() for p in folder.glob("*.md") if not p.name.endswith(".rendered.md"))
     out["sad_doc"] = list(dict.fromkeys(sads))
     try:
-        out["swdd_trace_template"] = [(root / f).as_posix() for f in _files_in(root)
+        files = _files_in(root)
+        out["swdd_trace_template"] = [(root / f).as_posix() for f in files
                                       if f.lower().endswith(".xlsx") and trace_template_code(Path(f).name) == "042"]
+        out["swdd_template"] = [(root / f).as_posix() for f in files
+                                if f.lower().endswith((".doc", ".docx")) and template_code(Path(f).name) == "037"]
     except OSError:
         pass
     return {"inputs": out, "autosar": "", "error": ""}
@@ -375,7 +437,7 @@ def gap_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
     if kind == "joint":
         rows.append({"key": "srs", "label": "软件需求规范 SRS", "stage": "SWE.2", "state": "passed",
                      "choice": "provided", "text": "使用本次生成的 SRS", "required": True, "kind": "input"})
-    for key in shown_inputs(kind, task.get("trace", False)):
+    for key in shown_inputs(kind, task.get("trace", False), task.get("word", False)):
         spec, row = INPUTS[key], inputs.get(key) or {}
         paths = row.get("paths") or []
         stage = _stage(kind, spec["docs"])
@@ -563,6 +625,8 @@ def tools_status(h: Home, cfg: dict[str, Any], kind: str = "") -> list[tuple[str
         why = python_package(m)
         out.append((PIP_NAME[m], not why, why + f"：重新运行安装脚本，或 pip install {PIP_NAME[m]}" if why
                     else "可以使用"))
+    office = shutil.which("soffice") or shutil.which("libreoffice")
+    out.append((".doc 模板转换", True, "LibreOffice" if office else "选了 .doc 模板时用 Word 转换（没装 Word 时请先另存为 .docx）"))
     return out
 
 
@@ -619,7 +683,7 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
     inputs, decisions = task.get("inputs") or {}, task.get("decisions") or {}
     job_inputs = []
     for key in input_keys(task["kind"]):
-        if doc not in INPUTS[key]["docs"] or INPUTS[key].get("trace_only"):
+        if doc not in INPUTS[key]["docs"] or INPUTS[key].get("trace_only") or INPUTS[key].get("word_only"):
             continue
         for p in (inputs.get(key) or {}).get("paths") or []:
             job_inputs.append({"key": key, "label": INPUTS[key]["label"], "path": p,
@@ -632,7 +696,7 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
         if r["kind"] == "decision" and doc in DECISIONS[r["key"]]["docs"]:
             job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]})
         elif r["kind"] == "input" and r["key"] in INPUTS and doc in INPUTS[r["key"]]["docs"] and not r.get("paths") \
-                and not INPUTS[r["key"]].get("trace_only"):
+                and not INPUTS[r["key"]].get("trace_only") and not INPUTS[r["key"]].get("word_only"):
             job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"],
                                   "text": "没有这份输入"})
     names = out_names(task, doc)
@@ -986,9 +1050,11 @@ class DesignFlow:
             if code != 0 or not rendered.is_file():
                 problems.append(f"{DOC_NAME[doc]}渲染图失败：{out[-400:]}")
                 continue
-            # the skill's own layout (027 / 032), no template (user decision 2026-12-19)
+            # on the chosen company form (套壳), else the skill's built-in layout (user decisions 2026-12-19)
             docx = folder / names["docx"]
-            code, out = self.scripts.run(DOC_SKILL[doc], f"build_{doc}_docx.py", [str(rendered), "--out", str(docx)])
+            tpl = next(iter((task["inputs"].get(TEMPLATE_KEY[doc]) or {}).get("paths") or []), "")
+            code, out = self.scripts.run(DOC_SKILL[doc], f"build_{doc}_docx.py",
+                                         [str(rendered), "--out", str(docx)] + (["--template", tpl] if tpl else []))
             if code != 0 or not docx.is_file():
                 problems.append(f"{DOC_NAME[doc]}生成 Word 失败：{out[-400:]}")
                 continue
@@ -1058,7 +1124,9 @@ class DesignFlow:
             if code != 0:                           # without pictures the diagrams stay as code: still worth a Word file
                 warn.insert(0, f"出图失败：{out[-300:]}")
             docx = md.with_suffix(".docx")
-            code, out = self.scripts.run("swdd-generator", "md_to_docx.py", ["--swdd-root", str(swdd_root), md.parent.name])
+            tpl = next(iter((task["inputs"].get("swdd_template") or {}).get("paths") or []), "")
+            code, out = self.scripts.run("swdd-generator", "md_to_docx.py", ["--swdd-root", str(swdd_root)]
+                                         + (["--template", tpl] if tpl else []) + [md.parent.name])
             if code != 0 or not docx.is_file():
                 problems.append(f"模块 {name} 生成 Word 失败：{out[-400:]}")
                 continue

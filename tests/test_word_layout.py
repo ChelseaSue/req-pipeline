@@ -1,4 +1,5 @@
-"""SRS / SAD Word files in the skills' own layout, without a company template (user decision 2026-12-19).
+"""SRS / SAD Word files in the skills' own layout when no company template is chosen (user decision 2026-12-19;
+with one, see test_template_shell.py).
 
 The layout of AU-QR-R&D-027 / 032 (page, margins, fonts, heading sizes) lives in docx_builder.py, shared by
 srs-generator and sad-generator; the document gets a generic cover (no company name or logo), the document revision
@@ -50,10 +51,9 @@ def test_word_output_has_cover_revision_history_contents_and_the_forms_layout(tm
     Image.new("RGB", (40, 20), "white").save(img)
     out = tmp_path / "doc.docx"
     r = subprocess.run([sys.executable, "-X", "utf8", str(SKILLS / skill / "scripts" / f"build_{kind}_docx.py"), str(md), "--out", str(out),
-                        "--version", "V0.2", "--date", "2026-12-19", "--author", "张工", "--template", "old.docx"],
+                        "--version", "V0.2", "--date", "2026-12-19", "--author", "张工"],
                        capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    assert "--template 已不再使用" in r.stderr                         # an older caller still works
     d = docx.Document(out)
     texts = [p.text for p in d.paragraphs]
     name = {"srs": "软件需求规格说明书", "sad": "软件架构设计规格说明书"}[kind]

@@ -7,7 +7,7 @@ description: >
   specification from system requirements"，还是问"做软件需求还缺哪些文档/输入/信息"，都应使用本 skill。
   即使用户没明说"用模板"或"按 SRS"，只要是从系统需求/产品需求文档往下推导软件层需求、或询问 SRS 需要哪些输入，
   也要触发。本 skill 会先做缺失输入提示，自动发现同项目补充文档，全力起草 SRS（缺信息处用【TBD】标注），先出
-  Markdown（图用 mermaid/plantuml），最终可渲染成 PNG 并按内置版式（与 027 一致，不需要模板）输出 docx；可按 AU-QR-R&D-056 模板输出
+  Markdown（图用 mermaid/plantuml），最终可渲染成 PNG 并输出 docx（给了 027 V3.1 模板就套用它的封面和样式，不给按与 027 一致的内置版式）；可按 AU-QR-R&D-056 模板输出
   与系统需求 / 系统架构的双向追溯矩阵（xlsx）。区分：`swdd-generator`
   产出的是软件"详细设计"（SWDD），`stakeholder-requirements-extractor` 回填的是干系人需求 Excel；
   本 skill 产出的是软件"需求规范"（SRS）文档。
@@ -23,7 +23,7 @@ description: >
 NVM、Bootloader、编码规范……）。所以这不是简单格式转换：**先盘点缺什么，再起草，缺的地方明确标 TBD。**
 
 ## 何时用、产出什么
-- 输入：一份系统需求 docx（必给）+ 同项目其它文档（本 skill 自动发现）；SRS 模板 docx 可选（027 的结构已写在 `references/template-structure.md`，出 Word 也不需要它）；
+- 输入：一份系统需求 docx（必给）+ 同项目其它文档（本 skill 自动发现）；SRS 模板可选（027 的结构已写在 `references/template-structure.md`；出 Word 时给了 027 V3.1 模板就套用它的封面和样式，见第 6 步）；
   可选：系统架构文档（带系统架构元素 ID）、056 软件需求追溯矩阵模板（xlsx）。
 - 中间产物：**中文 Markdown 版 SRS**（图用 mermaid/plantuml 代码块）。
 - 最终产物（按需）：把图渲染成 PNG、按内置版式生成的 `.docx`；按 056 模板生成的**追溯矩阵 `.xlsx`**
@@ -110,9 +110,13 @@ Req ID 默认沿用模板的 `HOD_SRS_<MODULE>_NNN`（模块名按 SWC 取，如
 用户说"出 docx / 转成 Word / 生成最终文档"时：
 ```bash
 python3 scripts/render_diagrams.py <srs.md> --outdir <图片目录>      # mermaid/plantuml/vsdx → PNG
-python3 scripts/build_srs_docx.py <srs.rendered.md> --out <输出.docx> [--project <项目>] [--version V0.1] [--author <编制人>]
+python3 scripts/build_srs_docx.py <srs.rendered.md> --out <输出.docx> [--template <027模板.doc/.docx>] [--project <项目>] [--version V0.1] [--author <编制人>]
 ```
-`build_srs_docx.py` 不需要模板（2026-12-19 起）：按 `docx_builder.py` 里写定的 027 版式（A4、页边距、Arial / 宋体、各级标题字号和间距）从零生成——通用封面（文档类型、项目、版本、日期、编制 / 审核 / 批准，不含公司名称和 logo）、文档修订历史、目录（Word 打开时按提示更新域）、页眉页脚和页码；正文的标题、表格、列表、图片照 Markdown 转换，开头不带编号的 `# 标题` 放到封面。完成后用
+`build_srs_docx.py` 有两种出法：
+- **给了 `--template`（套壳）**：本 skill 对齐的是 **AU-QR-R&D-027 V3.1**。脚本先按 `template_shell.py` 核对模板的一级章节（引言、产品总览、软件总体…行业要求），对不上就报"这个版本的模板还没有适配"，退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板"二字，下面加一行项目名）、模板修订记录、文档修订历史（第一行填本稿，示例行清空）、目录、页眉页脚、logo 和样式；删掉说明页和模板的示例正文，正文用模板自己的标题样式写入（标题编号用正文里手写的，取消样式自带的自动编号）。.doc 模板先用 LibreOffice 或 Word 转成 .docx。
+- **不给模板**：按 `docx_builder.py` 里写定的 027 版式（A4、页边距、Arial / 宋体、各级标题字号和间距）从零生成——通用封面（文档类型、项目、版本、日期、编制 / 审核 / 批准，不含公司名称和 logo）、文档修订历史、目录（Word 打开时按提示更新域）、页眉页脚和页码。
+
+两种出法的正文都照 Markdown 转换，开头不带编号的 `# 标题` 放到封面。`template_shell.py` 与 sad-generator、swdd-generator 的同名文件必须一致；公司模板本身不随 skill 发布。完成后用
 `soffice --headless --convert-to pdf <输出.docx>` 做一次"能否打开"的烟雾测试。
 
 用户要追溯矩阵时（"出追溯矩阵""按 056 模板生成追溯矩阵"），从 SRS Markdown 生成：
