@@ -14,23 +14,24 @@ from __future__ import annotations
 
 import argparse
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from common import Project, load_json, save_json, utf8_console  # noqa: E402
+from common import Project, host_tool, load_json, save_json, utf8_console  # noqa: E402
 
 
 def tool_version(cmd):
-    exe = shutil.which(cmd[0])
+    exe = host_tool(cmd[0])
     if not exe:
         return ''
     try:
         r = subprocess.run([exe] + cmd[1:], capture_output=True, text=True, timeout=60, encoding='utf-8', errors='replace',
                            shell=sys.platform == 'win32' and exe.lower().endswith(('.bat', '.cmd')))
+        if r.returncode:
+            return ''
         out = (r.stdout + r.stderr)
         m = re.search(r'(\d+\.\d+(?:\.\d+)?)', out.split('Ceedling =>')[-1] if 'Ceedling' in out else out)
         return m.group(1) if m else ''

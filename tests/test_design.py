@@ -27,8 +27,8 @@ def project_dir(tmp_path: Path) -> Path:
 
 
 class FakeScripts:
-    def __init__(self, gates_ok=True):
-        self.calls, self.gates_ok = [], gates_ok
+    def __init__(self, gates_ok=True, render_code=0):
+        self.calls, self.gates_ok, self.render_code = [], gates_ok, render_code
 
     def run(self, skill, script, args, path_first=None, timeout=900):
         self.calls.append((skill, script, args, path_first))
@@ -36,6 +36,8 @@ class FakeScripts:
             return (0 if self.gates_ok else 1), ("PASS" if self.gates_ok else "未覆盖需求 2 条")
         if script == "render_diagrams.py":
             Path(args[args.index("--rendered-md") + 1]).write_text("rendered", encoding="utf-8")
+            if self.render_code:
+                return self.render_code, "WARN mermaid 渲染失败 (diagram_02.mmd)\nERROR: 1 个图未渲染，见上方 WARN"
             return 0, ""
         if script.startswith("build_"):
             Path(args[args.index("--out") + 1]).write_bytes(b"docx")
@@ -159,6 +161,26 @@ def test_word_output_is_built_on_the_chosen_company_form_and_renders_with_the_pl
     assert not any("template" in i["key"] and "trace" not in i["key"] for i in job["inputs"])   # not the agent's
     renders = [c for c in scripts.calls if c[1] == "render_diagrams.py"]
     assert renders and all(c[3] == "C:/shim" for c in renders)
+
+
+def test_a_diagram_that_did_not_render_still_gives_the_word_file_with_a_warning(env):
+    """The skills return 1 when a diagram was not rendered (WSL2 support, 2026-12-22): the Word file is still built,
+    the diagram stays as code and is listed first (user decision 2026-12-22); no rendered Markdown fails the export."""
+    h, root, store, flow, scripts = env
+    scripts.render_code = 1
+    task = make_task(store, root, kind="joint", word=True)
+    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t.get("fail_reason")
+    for doc in ("srs", "sad"):
+        assert Path(t["results"][doc]["docx"]).is_file()
+        assert t["results"][doc]["render_warnings"][0].startswith("1 个图未渲染：Word 里这些图保留为代码")
+    scripts.render_code = 2                                                   # the script itself failed
+    task = make_task(store, root, kind="srs", word=True)
+    flow.confirm(task["id"], {})
+    run_all(flow)
+    assert store.load(task["id"])["status"] == "failed"
 
 
 def test_chosen_forms_are_remembered_and_checked_against_the_aligned_version(env, tmp_path):

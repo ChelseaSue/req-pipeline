@@ -1091,7 +1091,14 @@ class DesignFlow:
             warn = [x for x in out.splitlines() if "WARN" in x or "跳过" in x]
             if puml_problem:
                 warn.insert(0, puml_problem)
-            if code != 0 or not rendered.is_file():
+            # exit 1 with the rendered Markdown written: some diagrams were not rendered (the skills since the WSL2
+            # support, 2026-12-22). They stay as code in the Word file, listed first -- as for the SWDD; only a run
+            # that wrote no rendered Markdown fails the export (user decision 2026-12-22)
+            if code == 1 and rendered.is_file():
+                n = re.search(r"(\d+) 个图未渲染", out)
+                warn = [x for x in warn if not x.startswith("ERROR")]
+                warn.insert(0, f"{n.group(1) if n else '有'} 个图未渲染：Word 里这些图保留为代码，请检查图的写法或出图工具")
+            elif code != 0 or not rendered.is_file():
                 problems.append(f"{DOC_NAME[doc]}渲染图失败：{out[-400:]}")
                 continue
             # on the chosen company form (套壳), else the skill's built-in layout (user decisions 2026-12-19)

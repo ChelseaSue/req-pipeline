@@ -104,8 +104,6 @@ TEMPLATE = """---
   :utilities:
     - gcovr
   # No :reports: on purpose - coverage reporting is owned by build_evidence.py.
-  :gcovr:
-    :branches: TRUE
 
 :plugins:
   :enabled:

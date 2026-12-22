@@ -22,6 +22,14 @@ description: >
 两者的组织维度不同，且模板里有很多系统需求文档没有的信息（ASIL/功能安全、网络安全、软件架构分解、
 NVM、Bootloader、编码规范……）。所以这不是简单格式转换：**先盘点缺什么，再起草，缺的地方明确标 TBD。**
 
+## Windows 和 WSL2
+
+下文 `python`、`python3` 均指当前系统的 Python 3.10+。按实际 SKILL.md 位置定位脚本，`$S` 表示同级 scripts 目录。
+在 skill 目录可用 `python -m pip install -r requirements.txt` 安装 Python 依赖。配置优先使用带 `/` 的相对路径，含空格的路径加引号。
+Mermaid 使用本系统的 `mmdc` 和 Chrome，PlantUML 使用本系统的启动器或 Java + `PLANTUML_JAR`。
+Visio 转图需要 LibreOffice 和 pdftoppm。有图未渲染时 `render_diagrams.py` 返回 1，未渲染的代码块不能当成已嵌图。
+完整仓库的安装说明见 `tools/SWE.md`，在仓库根目录运行 `python tools/check_swe.py` 可对五个 skill 做回归验证。
+
 ## 何时用、产出什么
 - 输入：一份系统需求 docx（必给）+ 同项目其它文档（本 skill 自动发现）；SRS 模板可选（027 的结构已写在 `references/template-structure.md`；出 Word 时给了 027 V3.1 模板就套用它的封面和样式，见第 6 步）；
   可选：系统架构文档（带系统架构元素 ID）、056 软件需求追溯矩阵模板（xlsx）。

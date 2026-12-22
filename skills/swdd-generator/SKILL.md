@@ -7,6 +7,14 @@ description: 软件详细设计文档（SWDD）生成工具。用于根据嵌入
 
 用于根据嵌入式模块源代码自动生成符合汽车电子行业ASPICE标准的软件详细设计文档。
 
+## Windows 和 WSL2
+
+下文 `python`、`python3` 均指当前系统的 Python 3.10+。按实际 SKILL.md 位置定位脚本，`$S` 表示同级 scripts 目录。
+在 skill 目录可用 `python -m pip install -r requirements.txt` 安装 Python 依赖。配置优先使用带 `/` 的相对路径，含空格的路径加引号。
+渲染前可运行 `python "$S/extract_diagrams.py" --check-tools`。有图未渲染时脚本删除旧 PNG 并返回 1。WSL2 使用 Linux 版 Node、浏览器、Java 和 Cairo。
+Windows 可把 PlantUML JAR 完整路径放入 PATH，优先使用 `PLANTUML_JAR`。切换系统或源码路径后重建 cscope 索引。
+完整仓库的安装说明见 `tools/SWE.md`，在仓库根目录运行 `python tools/check_swe.py` 可对五个 skill 做回归验证。
+
 ## §0 模块信息发现（每次生成 SWDD 的第 0 步，必须完成）
 
 本 skill 不假设任何固定项目名、目录结构或文件命名模式（如 `*_prg.c` / `*_int.h` 等 APP 层惯例）。开始生成前，按以下步骤**自动发现**模块信息：
@@ -1689,15 +1697,15 @@ MD文档中的表格必须符合标准Markdown格式：
 
 ## 工具集成
 
-本 skill 自带两个通用脚本，位于 `~/.claude/skills/swdd-generator/scripts/`，可在任意项目中使用。
+本 skill 自带的通用脚本位于 `$S`，可在任意项目中使用。
 
 ### 自带脚本
 
 | 脚本 | 用途 | 命令 |
 |------|------|------|
-| `md_to_docx.py` | MD → DOCX 转换（自动多级标题编号、嵌入 PNG 图片）；`--template` 给 037 模板时套壳，见下 | `python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd [--template <037模板.doc/.docx>] [模块名]` |
-| `extract_diagrams.py` | 从 MD 提取 mermaid/plantuml 并渲染 PNG | `python ~/.claude/skills/swdd-generator/scripts/extract_diagrams.py --swdd-root ./swdd --module 模块名` |
-| `build_trace_matrix.py` | 按 AU-QR-R&D-042 模板输出追溯矩阵 xlsx（SAD 组件 ↔ 详设单元，正向 + 反向 + 覆盖率），读全部模块的 2.4.2 和 3.3 表 | `python ~/.claude/skills/swdd-generator/scripts/build_trace_matrix.py --swdd-root ./swdd --sad <sad.md> --template <042模板.xlsx> --out <软件详细设计追溯矩阵.xlsx>` |
+| `md_to_docx.py` | MD → DOCX 转换（自动多级标题编号、嵌入 PNG 图片）；`--template` 给 037 模板时套壳，见下 | `python "$S/md_to_docx.py" --swdd-root ./swdd [--template <037模板.doc/.docx>] [模块名]` |
+| `extract_diagrams.py` | 从 MD 提取 mermaid/plantuml 并渲染 PNG | `python "$S/extract_diagrams.py" --swdd-root ./swdd --module 模块名` |
+| `build_trace_matrix.py` | 按 AU-QR-R&D-042 模板输出追溯矩阵 xlsx（SAD 组件 ↔ 详设单元，正向 + 反向 + 覆盖率），读全部模块的 2.4.2 和 3.3 表 | `python "$S/build_trace_matrix.py" --swdd-root ./swdd --sad <sad.md> --template <042模板.xlsx> --out <软件详细设计追溯矩阵.xlsx>` |
 
 ### 外部工具依赖
 
@@ -1711,20 +1719,20 @@ MD文档中的表格必须符合标准Markdown格式：
 | Graphviz (dot) | PlantUML 渲染非序列图依赖 | `GRAPHVIZ_DOT`（可选） |
 | Node.js 18+ / npm | 运行 mermaid-cli | - |
 | @mermaid-js/mermaid-cli | 渲染 .mmd → .png | `PUPPETEER_EXECUTABLE_PATH`（可选） |
-| Python 3.9+ | 运行脚本 | - |
-| python-docx, Pillow | Python 包 | `pip install -r ~/.claude/skills/swdd-generator/requirements.txt` |
+| Python 3.10+ | 运行脚本 | - |
+| python-docx, Pillow, CairoSVG, openpyxl | Python 包 | `python -m pip install -r "$S/../requirements.txt"` |
 
 ### SWDD 生成完整工作流
 
 1. **生成 MD**：Claude 根据源码分析生成 SWDD markdown 文件
 2. **提取并渲染图表**：
    ```bash
-   python ~/.claude/skills/swdd-generator/scripts/extract_diagrams.py --swdd-root ./swdd --module 模块名
+   python "$S/extract_diagrams.py" --swdd-root ./swdd --module 模块名
    ```
 3. **生成 DOCX**：
    ```bash
-   python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd 模块名
-   python ~/.claude/skills/swdd-generator/scripts/md_to_docx.py --swdd-root ./swdd --template <037模板.doc/.docx> [--version V0.1] 模块名   # 套公司模板
+   python "$S/md_to_docx.py" --swdd-root ./swdd 模块名
+   python "$S/md_to_docx.py" --swdd-root ./swdd --template <037模板.doc/.docx> [--version V0.1] 模块名   # 套公司模板
    ```
    **套壳（`--template`）**：本 skill 对齐的是**软件详细设计规格说明书 V1.4**（公司 037 表单），SWDD 的章节结构不变，只换外壳。
    脚本先按 `template_shell.py` 核对模板的一级章节（概述、组件设计、附录），对不上就报"这个版本的模板还没有适配"，
@@ -1740,7 +1748,7 @@ MD文档中的表格必须符合标准Markdown格式：
 Windows 与 Linux 通用，不必自己记两套命令：
 
 ```bash
-python ~/.claude/skills/swdd-generator/scripts/extract_diagrams.py --check-tools
+python "$S/extract_diagrams.py" --check-tools
 ```
 
 全部就绪时退出码为 0；缺哪个工具会直接给出该系统对应的安装/配置命令。典型输出：

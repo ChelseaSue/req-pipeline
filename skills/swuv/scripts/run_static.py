@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 from datetime import datetime
 from pathlib import Path
 
@@ -43,16 +44,22 @@ MANDATORY = {
 
 
 def find_addon(spec_path: str | None) -> str | None:
-    if spec_path and Path(spec_path).is_file():
-        return spec_path
+    if spec_path:
+        return spec_path if Path(spec_path).is_file() else None
     exe = shutil.which('cppcheck')
     if not exe:
         return None
-    for base in (Path(exe).resolve().parent.parent, Path(exe).resolve().parent):
-        for cand in (base / 'share' / 'cppcheck' / 'addons' / 'misra.py',
-                     base / 'addons' / 'misra.py'):
-            if cand.is_file():
-                return str(cand)
+    bindir = Path(exe).resolve().parent
+    prefix = bindir.parent
+    dirs = [prefix / 'share' / 'cppcheck', prefix, bindir, prefix / 'lib' / 'cppcheck']
+    # Debian/Ubuntu install add-ons under lib/<architecture>-linux-gnu.
+    multiarch = sysconfig.get_config_var('MULTIARCH')
+    if multiarch:
+        dirs.append(prefix / 'lib' / multiarch / 'cppcheck')
+    for directory in dirs:
+        candidate = directory / 'addons' / 'misra.py'
+        if candidate.is_file():
+            return str(candidate)
     return None
 
 
@@ -60,16 +67,16 @@ def run_cppcheck(spec: dict, root: Path) -> tuple[list[dict], str]:
     cfg = spec.get('static', {})
     sources = [str(root / s) for s in spec.get('source_dirs', [])]
     if not sources:
-        return [], 'no source_dirs configured'
+        raise RuntimeError('no source_dirs configured')
     if not shutil.which('cppcheck'):
-        return [], 'cppcheck not found on PATH'
+        raise RuntimeError('cppcheck not found on PATH')
 
     cmd = ['cppcheck', '--quiet', '--inline-suppr', f'--template={TEMPLATE}',
            '--enable=style,warning']
     addon = find_addon(cfg.get('misra_addon'))
     if cfg.get('misra', True):
         if not addon:
-            return [], 'misra addon (misra.py) not found; set static.misra_addon'
+            raise RuntimeError('misra.py not found, check static.misra_addon')
         rule_texts = cfg.get('misra_rule_texts')
         if rule_texts and Path(rule_texts).is_file():
             cmd += [f'--addon={addon}', f'--rule-texts={rule_texts}']
@@ -93,12 +100,16 @@ def run_cppcheck(spec: dict, root: Path) -> tuple[list[dict], str]:
     cmd += sources
 
     proc = subprocess.run(cmd, capture_output=True, text=True, errors='replace')
+    if proc.returncode:
+        raise RuntimeError((proc.stderr or proc.stdout or f'cppcheck exit {proc.returncode}').strip())
     findings = []
     for line in (proc.stderr or '').splitlines():
         parts = line.split('|')
         if len(parts) < 5:
             continue
         file, ln, severity, rid, message = parts[0], parts[1], parts[2], parts[3], '|'.join(parts[4:])
+        if rid in {'internalError', 'addonError'}:
+            raise RuntimeError(message.strip())
         m = MISRA_ID_RE.search(rid)
         level = ''
         if m:
@@ -166,8 +177,9 @@ def write_static_report(result: dict, spec: dict, root: Path, out: Path) -> None
     p.append('<h2>1. 结果/Summary</h2><table><tr><th>项/Item</th><th>值/Value</th><th>判定/Verdict</th></tr>')
     p.append(f'<tr><td>工具/Tool</td><td>{_esc(result["tool"])}, MISRA C:2012 addon</td><td></td></tr>')
     p.append(f'<tr><td>验证对象/Object</td><td>{_esc("; ".join(spec.get("source_dirs", [])))}</td><td></td></tr>')
+    verdict = ('PASS' if mand == 0 else 'FAIL') if result['misra_enabled'] else 'NOT RUN'
     p.append(f'<tr><td>MISRA mandatory</td><td class="num">{mand}</td>'
-             f'<td class="{"pass" if mand == 0 else "fail"}">{"PASS" if mand == 0 else "FAIL"}</td></tr>')
+             f'<td class="{"pass" if result["misra_ok"] else "fail"}">{verdict}</td></tr>')
     p.append(f'<tr><td>MISRA required/advisory</td><td class="num">{req}</td><td>需逐条给出理由/justify each</td></tr>')
     p.append(f'<tr><td>其他 cppcheck 发现/Other findings</td><td class="num">{oth}</td><td></td></tr>')
     p.append(f'<tr><td>最大圈复杂度/Max CCN</td><td class="num">{result["cyclomatic_max_found"]} '
@@ -220,20 +232,25 @@ def main() -> int:
     cfg = spec.get('static', {})
     limit = int(cfg.get('cyclomatic_max', 15))
 
-    findings, cmdline = run_cppcheck(spec, args.root)
+    try:
+        findings, cmdline = run_cppcheck(spec, args.root)
+    except (RuntimeError, OSError) as exc:
+        print(f'cppcheck failed: {exc}', file=sys.stderr)
+        return 2
+    misra_enabled = cfg.get('misra', True)
     ccn_rows, worst, ccn_ok = complexity_from_model(model, limit)
 
     # The verification object is the module's own source; cppcheck also reports
     # on every header it pulls in (vendor MCAL, other modules).  Those belong to
     # other objects' verification, so keep them out of the judgement but record
     # how many were dropped so the report stays honest.
-    obj_dirs = [str((args.root / d).resolve()).lower() for d in spec.get('source_dirs', [])]
+    obj_dirs = [(args.root / d).resolve() for d in spec.get('source_dirs', [])]
     def _in_object(f):
         try:
-            fp = str(Path(f['file']).resolve()).lower()
+            fp = Path(f['file']).resolve()
         except OSError:
             return False
-        return any(fp.startswith(d) for d in obj_dirs)
+        return any(fp.is_relative_to(d) for d in obj_dirs)
     outside = [f for f in findings if not _in_object(f)]
     findings = [f for f in findings if _in_object(f)]
 
@@ -249,7 +266,8 @@ def main() -> int:
         'cyclomatic_limit': limit,
         'cyclomatic_ok': ccn_ok,
         'cyclomatic_rows': ccn_rows,
-        'misra_ok': len(mandatory) == 0,
+        'misra_enabled': misra_enabled,
+        'misra_ok': misra_enabled and not mandatory,
         'misra_summary': f"mandatory({len(mandatory)}) required/advisory({len(other)}) other({len(non_misra)})",
         'summary': (f"cppcheck+MISRA: mandatory={len(mandatory)}, "
                     f"required/advisory={len(other)}, other={len(non_misra)}; "
@@ -260,6 +278,10 @@ def main() -> int:
                                          'modules / vendor MCAL; not part of this verification object'),
     }
 
+    if not misra_enabled:
+        result['misra_summary'] = 'NOT RUN'
+        result['summary'] = f"cppcheck: other={len(non_misra)}, MISRA NOT RUN; max CCN={worst} (limit {limit})"
+
     report = args.root / spec.get('output_dir', 'unit_test') / 'report' / 'static_verification_report.html'
     write_static_report(result, spec, args.root, report)
     result['report'] = report.as_posix()
@@ -269,8 +291,6 @@ def main() -> int:
     print(f"wrote {report}")
 
     print(result['summary'])
-    if not cmdline or 'not found' in cmdline:
-        print(f"note: {cmdline}")
     over = [r for r in ccn_rows if not r['ok']]
     if over:
         print(f"units above the CCN limit: {[(r['unit'], r['ccn']) for r in over]}")

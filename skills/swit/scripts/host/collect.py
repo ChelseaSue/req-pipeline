@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,7 +30,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
-from common import Project, load_json, save_json, utf8_console  # noqa: E402
+from common import Project, host_tool, load_json, save_json, utf8_console  # noqa: E402
 from gen_ceedling import MARK_RE, comp_dirs, host_dir, scope_components  # noqa: E402
 
 FUNC_DEF_RE = re.compile(r'^\s*void\s+(test\w*)\s*\(\s*void\s*\)', re.M)
@@ -42,9 +43,10 @@ def norm_path(p: str, base: Path) -> str:
     if not q.is_absolute():
         q = base / q
     try:
-        return str(q.resolve()).replace('\\', '/').lower()
+        q = q.resolve()
     except OSError:
-        return str(q).replace('\\', '/').lower()
+        pass
+    return os.path.normcase(str(q)).replace('\\', '/')
 
 
 # --------------------------------------------------------------------------- tests
@@ -112,19 +114,38 @@ def test_results(hd: Path):
 
 # --------------------------------------------------------------------------- coverage
 
+def add_call_counts(report, text, hd):
+    """gcov JSON v1 omits calls. Join the -b -c text counts by source and line."""
+    lines = {(norm_path(f['file'], hd), ln['line_number']): ln
+             for f in report.get('files', []) for ln in f.get('lines', [])}
+    source = current = None
+    for row in text.splitlines():
+        loc = re.match(r'^\s*[^:]+:\s*(\d+):(.*)$', row)
+        if loc:
+            n = int(loc[1])
+            if n == 0 and loc[2].startswith('Source:'):
+                source = norm_path(loc[2][7:], hd)
+            current = lines.get((source, n))
+        elif current is not None:
+            call = re.match(r'^\s*call\s+\d+\s+(?:returned (\d+)|never executed)', row)
+            if call:
+                current.setdefault('calls', []).append({'returned': int(call[1] or 0)})
+
+
 def gcov_json(hd: Path, gcov: str):
-    data = []
+    def read(gcda, flag):
+        r = subprocess.run([gcov, flag, '--stdout', '--branch-probabilities', str(gcda)],
+                           cwd=hd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           env={**os.environ, 'LC_ALL': 'C'})
+        if r.returncode:
+            raise SystemExit(f'gcov failed for {gcda}: {r.stderr.strip()}')
+        return r.stdout
+
     for gcda in (hd / 'build' / 'gcov' / 'out').rglob('*.gcda'):
-        r = subprocess.run([gcov, '--json-format', '--stdout', '--branch-probabilities', str(gcda)],
-                           cwd=hd, capture_output=True, text=True, encoding='utf-8', errors='replace')
-        for ln in r.stdout.splitlines():
-            ln = ln.strip()
-            if ln.startswith('{'):
-                try:
-                    data.append(json.loads(ln))
-                except json.JSONDecodeError:
-                    pass
-    return data
+        report = json.loads(read(gcda, '--json-format'))
+        if str(report.get('format_version')) == '1':
+            add_call_counts(report, read(gcda, '--branch-counts'), hd)
+        yield report
 
 
 def call_graph(hd: Path):
@@ -252,11 +273,20 @@ def coverage(prj, model, hd: Path):
 def collect(prj, model, reg, rnd_name, rnd_type, selection=None, run=False):
     hd = host_dir(prj)
     if run:
-        exe = prj.get('toolchain.ceedling', 'ceedling')
-        r = subprocess.run([exe, 'gcov:all'], cwd=hd, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           shell=sys.platform == 'win32')
+        exe = host_tool(prj.get('toolchain.ceedling', 'ceedling'))
+        if not exe:
+            raise SystemExit('Ceedling missing. Install native Ruby and Ceedling in this OS or set toolchain.ceedling.')
+        # A failing assertion can also return non-zero. Only accept failure
+        # records written by this invocation, never an old build after a launch error.
+        results_dir = hd / 'build' / 'gcov' / 'results'
+        old_failures = {p: p.stat().st_mtime_ns for p in results_dir.glob('*.fail')}
+        r = subprocess.run([exe, 'gcov:all'], cwd=hd, capture_output=True, text=True, encoding='utf-8', errors='replace')
         (hd / 'build').mkdir(exist_ok=True)
-        (hd / 'build' / 'swit_ceedling.log').write_text(r.stdout + r.stderr, encoding='utf-8')
+        log = hd / 'build' / 'swit_ceedling.log'
+        log.write_text(r.stdout + r.stderr, encoding='utf-8')
+        if r.returncode and not any(p.stat().st_mtime_ns != old_failures.get(p)
+                                    for p in results_dir.glob('*.fail')):
+            raise SystemExit(f'Ceedling failed (exit {r.returncode}), see {log}')
     marks, unmarked = test_markers(hd / 'test')
     tres = test_results(hd)
     by_case = {}

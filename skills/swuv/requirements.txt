@@ -1,0 +1,2 @@
+openpyxl
+gcovr>=8.6

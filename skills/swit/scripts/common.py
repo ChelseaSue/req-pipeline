@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import unicodedata
 from pathlib import Path
@@ -21,6 +22,14 @@ ASSETS = SKILL_DIR / 'assets'
 # a case ID: by the configuration management guide (<product>-SWIT-<project>-<component or SYS>-00001), or the
 # older SWIT-00001 of an existing case register
 CASE_ID_RE = re.compile(r'^(?:SWIT-\d{5}|[A-Z][A-Z0-9]*-SWIT-[A-Z0-9][A-Z0-9.]*(?:-[A-Z0-9][A-Z0-9.]*)*-[A-Z0-9][A-Z0-9_]*-\d{5})$')
+
+
+def host_tool(name: str) -> str | None:
+    """Resolve Windows batch launchers, excluding inherited Windows PATH entries in WSL."""
+    path = os.get_exec_path()
+    if sys.platform == 'linux' and 'microsoft' in os.uname().release.lower():
+        path = [d for d in path if not re.match(r'^/mnt/[a-zA-Z]/', d)]
+    return shutil.which(name, path=os.pathsep.join(path))
 
 
 def utf8_console() -> None:

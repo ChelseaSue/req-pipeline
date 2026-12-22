@@ -101,18 +101,19 @@ npx @mermaid-js/mermaid-cli -V
 
 Python is used for DOCX generation and diagram extraction scripts.
 
-**Dependencies:** Python 3.9+
+**Dependencies:** Python 3.10+
 
 **Installation:**
 ```bash
-pip install -r ~/.claude/skills/swdd-generator/requirements.txt
+# From the swdd-generator directory
+python -m pip install -r requirements.txt
 ```
 
-This installs: `python-docx`, `Pillow`, `requests`
+This installs `python-docx`, `Pillow`, `requests`, `CairoSVG` and `openpyxl`. CairoSVG also needs a native Cairo library (Ubuntu package `libcairo2`).
 
 **Verify:**
 ```bash
-python -c "import docx; import PIL; print('OK')"
+python -c "import docx, PIL, cairosvg, openpyxl; print('OK')"
 ```
 
 ## 5. Environment Variables Summary

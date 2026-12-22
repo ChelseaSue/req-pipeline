@@ -16,6 +16,15 @@ description: >
 
 # 软件集成测试 SWE.5（SAD + 源码 → 策略/指南/用例/追溯/记录/报告）
 
+## Windows 和 WSL2
+
+下文 `python`、`python3` 均指当前系统的 Python 3.10+。按实际 SKILL.md 位置定位脚本，`$S` 表示同级 scripts 目录。
+在 skill 目录可用 `python -m pip install -r requirements.txt` 安装 Python 依赖。配置优先使用带 `/` 的相对路径，含空格的路径加引号。
+宿主测试使用当前系统的 Ruby、Ceedling、配套的 GCC/gcov 和 gcovr。WSL2 里先用 `command -v ceedling` 确认命中 Linux 版本。
+跨系统使用独立的构建目录，保留用例注册表及基线。旧工程先核对手改配置，再用 `host --project "$P" yml --force` 更新 project.yml 和 swit-gcovr.cfg。
+gcov JSON v1 缺少调用记录时，脚本用同一工具的文本输出补齐。工具执行失败时查看本轮日志，不复用旧轮次证据。
+完整仓库的安装说明见 `tools/SWE.md`，在仓库根目录运行 `python tools/check_swe.py` 可对五个 skill 做回归验证。
+
 ## V 模型定位
 
 ```
@@ -46,17 +55,19 @@ SWE.3 详细设计 SWDD     ←→  SWE.4 单元验证（swuv）
 ## 工作流
 
 ```bash
-S=~/.claude/skills/swit/scripts; P=<项目>/swit/swit_project.json
-python $S/swit.py status  --project $P            # 判定模式与应出交付物
-python $S/swit.py ingest  --project $P            # SAD -> ws/sad/arch_model.json（+ 与基线 diff）
-python $S/swit.py design  --project $P            # 锚点 -> 用例注册表 ws/cases/cases.json
-#   Claude：写 ws/cases/case_text.json -> python $S/cases/apply_text.py --project $P
-python $S/swit.py docs    --project $P            # 起草 050/056 内容 JSON（Claude 复核措辞、补项目理由）
-python $S/swit.py host    --project $P yml        # 以及 standins / boundary / probe / skeleton
+# Bash，替换两个占位路径。PowerShell 用 $S="..." 和 $P="..." 赋值。
+S="<skill目录>/scripts"
+P="<项目>/swit/swit_project.json"
+python "$S/swit.py" status  --project "$P"            # 判定模式与应出交付物
+python "$S/swit.py" ingest  --project "$P"            # SAD -> ws/sad/arch_model.json（+ 与基线 diff）
+python "$S/swit.py" design  --project "$P"            # 锚点 -> 用例注册表 ws/cases/cases.json
+#   Claude：写 ws/cases/case_text.json -> python "$S/cases/apply_text.py" --project "$P"
+python "$S/swit.py" docs    --project "$P"            # 起草 050/056 内容 JSON（Claude 复核措辞、补项目理由）
+python "$S/swit.py" host    --project "$P" yml        # 以及 standins / boundary / probe / skeleton
 #   Claude：probe 无错 -> 写测试（每个测试函数上方 /* SWIT: SWIT-xxxxx */）
-python $S/swit.py run     --project $P --round 1 --ceedling
-python $S/swit.py build   --project $P --mode full --round 1
-python $S/swit.py check   --project $P --mode full --round 1
+python "$S/swit.py" run     --project "$P" --round 1 --ceedling
+python "$S/swit.py" build   --project "$P" --mode full --round 1
+python "$S/swit.py" check   --project "$P" --mode full --round 1
 ```
 回归：`regress --previous <上一轮记录.xlsx> --round R1 [--svn ...]` → `run --round R1 --selection --ceedling` → `build --mode regression --rounds 1 R1` → `check --mode regression --rounds 1 R1`。
 

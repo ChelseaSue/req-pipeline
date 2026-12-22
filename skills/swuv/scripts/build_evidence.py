@@ -42,7 +42,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from collect_coverage import _gcovr_cmd          # same filter contract, on purpose
+from collect_coverage import _gcovr_cmd, source_filters
 
 # Marker comments above each test, in the three shapes the deliverables use:
 #   /* O2_UpdatePressGate.004 - covers branch 1: why this case exists */
@@ -61,13 +61,6 @@ MARKER_BRANCH_RE = re.compile(r'covers\s+branch(?:es)?\s+([\d/,\s]+)')
 MARKER_ADDS_RE = re.compile(r'adds\s+branch(?:es)?\s+([\d/,\s]+)')
 MARKER_SUPP_RE = re.compile(r'supplementary|补充测试', re.I)
 TEST_DEF_RE = re.compile(r'^\s*(?:static\s+)?void\s+(test_\w+)\s*\(')
-
-
-def source_filters(spec: dict) -> list[str]:
-    """Identical to collect_coverage: full path, never a bare directory name."""
-    filters = [f'.*{re.escape(Path(d).as_posix())}/.*\\.c$'
-               for d in spec.get('source_dirs', [])]
-    return filters or ['.*\\.c$']
 
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess:
@@ -283,8 +276,11 @@ def _resolve_tool(name: str) -> str | None:
     a tool that works fine when typed in a terminal.
     """
     suffixes = ("", ".bat", ".cmd", ".exe") if os.name == "nt" else ("",)
+    path = os.get_exec_path()
+    if sys.platform == 'linux' and 'microsoft' in os.uname().release.lower():
+        path = [d for d in path if not re.match(r'^/mnt/[a-zA-Z]/', d)]
     for suffix in suffixes:
-        found = shutil.which(name + suffix)
+        found = shutil.which(name + suffix, path=os.pathsep.join(path))
         if found:
             return found
     return None
@@ -339,7 +335,7 @@ def tool_versions(spec: dict) -> list[tuple[str, str]]:
             if not Path(exe).exists():
                 rows.append((name, f'配置的路径不存在/pinned path missing: {exe}'))
                 continue
-            cmd = [exe] + cmd[1:]
+            cmd = [exe, "--version"] if name == "gcovr" else [exe] + cmd[1:]
         elif cmd[0] != sys.executable:
             resolved = _resolve_tool(cmd[0])
             if resolved is None:
@@ -350,7 +346,10 @@ def tool_versions(spec: dict) -> list[tuple[str, str]]:
         try:
             proc = _run(cmd)
             text = (proc.stdout or '') + (proc.stderr or '')
-            rows.append((name, _version_text(name, text)))
+            if proc.returncode:
+                rows.append((name, f'调用失败/exit {proc.returncode}: {text.strip()[:200]}'))
+            else:
+                rows.append((name, _version_text(name, text)))
         except OSError as exc:
             rows.append((name, f'调用失败/call failed: {exc}'))
     return rows
@@ -634,7 +633,7 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
 
     title = f"{spec.get('component', '')} 软件单元验证报告 / Unit Verification Report"
-    filters = source_filters(spec)
+    filters = source_filters(spec, args.root)
     errors: list[str] = []
 
     index, err = annotated_source(args.build, args.root, filters, out.parent, title)

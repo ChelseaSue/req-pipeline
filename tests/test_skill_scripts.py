@@ -35,7 +35,9 @@ def test_a_script_shared_by_several_skills_is_the_same_everywhere(name, skills):
 
 def test_render_diagrams_runs_tools_by_their_resolved_path():
     text = (SKILLS / "srs-generator" / "scripts" / "render_diagrams.py").read_text(encoding="utf-8")
-    assert "shutil.which(cmd[0])" in text            # mmdc.cmd / plantuml.cmd are not run by bare name on Windows
+    # mmdc.cmd / plantuml.cmd are not run by bare name on Windows; resolve_tool is which() without the Windows PATH
+    # entries WSL inherits (WSL2 support, 2026-12-22)
+    assert "resolved = resolve_tool(cmd[0])" in text and "return shutil.which(name, path=" in text
 
 
 @pytest.mark.parametrize("script", sorted(

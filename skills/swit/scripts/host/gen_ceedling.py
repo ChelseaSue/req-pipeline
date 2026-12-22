@@ -109,7 +109,9 @@ YML = """---
     - HtmlDetailed
     - JSON
   :gcovr:
-    :branches: TRUE
+    :report_root: "{report_root}"
+    :config_file: swit-gcovr.cfg
+    :merge_mode_function: ~
 
 :plugins:
   :enabled:
@@ -117,6 +119,15 @@ YML = """---
     - report_tests_raw_output_log
     - gcov
 ...
+"""
+
+# gcovr 8.9 requires sources under --root. Limit the input data to this
+# harness even when the project root also contains other test builds.
+GCOVR_CONFIG = r"""search-path = build/gcov
+exclude = .*build/.+\.c$
+exclude = .*test/test_.+\.c$
+exclude = .*support/.+\.c$
+merge-mode-functions = merge-use-line-max
 """
 
 BASE_FLAGS = ['-std=gnu99', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
@@ -195,12 +206,14 @@ def cmd_yml(prj, model, force):
     incs = list(dict.fromkeys(([extra_sup] if extra_sup else []) + srcs + include_dirs(prj)))
     flags = BASE_FLAGS + list(prj.get('sources.host_flags', []))
     text = YML.format(
+        report_root=rel(prj.resolve(prj.get('sources.root')) or prj.root, hd),
         sources='\n'.join(f'    - {rel(d, hd)}' for d in srcs + [g.parent for g in glue if g]),
         includes='\n'.join(f'    - {rel(d, hd)}' for d in incs),
         defines='\n'.join(f'    - {d}' for d in dict.fromkeys(['SWIT_HOST_TEST'] + list(prj.get('sources.defines', [])))),
         flags='\n'.join(f'        - {f}' for f in flags),
         treat_as='\n'.join(f'    {k}: {v}' for k, v in (prj.get('sources.cmock_treat_as') or {}).items()),
     )
+    (hd / 'swit-gcovr.cfg').write_text(GCOVR_CONFIG, encoding='utf-8', newline='\n')
     target.write_text(text, encoding='utf-8', newline='\n')
     missing = [c['short'] for c in comps if c['short'] not in cdirs]
     print(f'wrote {target}: {len(srcs)} component dirs, {len(incs)} include dirs')

@@ -25,6 +25,13 @@ import sys
 from pathlib import Path
 
 
+def source_filters(spec: dict, root: Path) -> list[str]:
+    # An unanchored "src" also matches build/vendor/unity/src. Use the
+    # absolute source tree on both platforms, with gcovr's forward slashes.
+    dirs = [(root / d).resolve().as_posix().rstrip('/') for d in spec.get('source_dirs', [])]
+    return [re.escape(d) + r'/.*\.c$' for d in dirs] or [r'.*\.c$']
+
+
 def _gcovr_cmd(build: Path, root: Path, filters: list[str]) -> list[str]:
     exe = shutil.which('gcovr')
     cmd = [exe] if exe else [sys.executable, '-m', 'gcovr']
@@ -169,15 +176,7 @@ def main() -> int:
     args = ap.parse_args()
 
     spec = json.loads(args.spec.read_text(encoding='utf-8'))
-    # Filter on the full source path, not just its last segment: the Ceedling
-    # build tree usually lives under a directory named after the component too
-    # (unit_test/<component>/build/...), and a bare name would match the mocks
-    # and vendor sources as well.
-    filters = [f'.*{re.escape(Path(d).as_posix())}/.*\\.c$'
-               for d in spec.get('source_dirs', [])]
-    if not filters:
-        filters = ['.*\\.c$']
-
+    filters = source_filters(spec, args.root)
     cov = gcovr_summary(args.build, args.root, filters)
     counts = test_counts(args.build)
 

@@ -17,9 +17,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import cairosvg
-from PIL import Image
-
 
 IS_WINDOWS = os.name == "nt"
 
@@ -38,8 +35,11 @@ def resolve_exe(name: str) -> str | None:
     On POSIX the extra candidates simply never match.
     """
     suffixes = ("", ".cmd", ".exe", ".bat", ".ps1") if IS_WINDOWS else ("",)
+    path = os.get_exec_path()
+    if sys.platform == "linux" and "microsoft" in os.uname().release.lower():
+        path = [d for d in path if not re.match(r"^/mnt/[a-zA-Z]/", d)]
     for suffix in suffixes:
-        found = shutil.which(name + suffix)
+        found = shutil.which(name + suffix, path=os.pathsep.join(path))
         if found:
             return found
     return None
@@ -117,6 +117,11 @@ def _plantuml_jar_candidates() -> list[Path]:
         roots += [Path("/usr/share/plantuml"), Path("/usr/local/share/plantuml"),
                   Path("/opt/plantuml")]
     found: list[Path] = []
+    if IS_WINDOWS:
+        for entry in os.get_exec_path():
+            p = Path(entry.strip('"'))
+            if p.match("plantuml*.jar") and p.is_file():
+                found.append(p)
     for root in roots:
         if root.is_dir():
             found.extend(sorted(root.glob("plantuml*.jar")))
@@ -132,7 +137,7 @@ def find_plantuml_cmd() -> list[str]:
     reports what to install rather than an opaque "file not found".
     """
     jar = os.environ.get("PLANTUML_JAR")
-    if jar and Path(jar).exists():
+    if jar and Path(jar).is_file():
         java = resolve_exe("java")
         if not java:
             raise ToolMissingError(
@@ -191,7 +196,7 @@ def check_tools() -> int:
         import cairosvg as _cairosvg          # noqa: F401
         from PIL import Image as _Image       # noqa: F401
         print("  python pkgs : cairosvg, Pillow OK")
-    except ImportError as exc:
+    except (ImportError, OSError) as exc:
         failures += 1
         print(f"  python pkgs : MISSING ({exc}); pip install cairosvg Pillow")
 
@@ -300,7 +305,7 @@ def render_mermaid(mmd_file: Path, png_file: Path) -> None:
     subprocess.run(
         mermaid_cmd() + ["-i", str(mmd_file), "-o", str(png_file), "-w", "4000", "-s", "2"],
         check=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         capture_output=True,
         timeout=180,
         env=env,
@@ -320,7 +325,7 @@ def render_plantuml(puml_file: Path, png_file: Path) -> None:
     subprocess.run(
         cmd + ["-charset", "UTF-8", "-tsvg", str(puml_file)],     # the .puml is UTF-8; Java < 18 reads GBK
         check=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         capture_output=True,
         timeout=180,
         env=env,
@@ -328,7 +333,9 @@ def render_plantuml(puml_file: Path, png_file: Path) -> None:
     if not svg_file.exists():
         raise FileNotFoundError(f"PlantUML SVG output missing: {svg_file}")
 
-    cairosvg.svg2png(url=str(svg_file), write_to=str(png_file))
+    import cairosvg
+    from PIL import Image
+    cairosvg.svg2png(bytestring=svg_file.read_bytes(), write_to=str(png_file))
 
     with Image.open(png_file) as img:
         if img.mode == "RGBA":
@@ -338,6 +345,7 @@ def render_plantuml(puml_file: Path, png_file: Path) -> None:
 
 
 _REPORTED: set[str] = set()
+_FAILED: list[str] = []
 
 
 def process_md(md_path: Path, render: bool = True) -> list[Path]:
@@ -362,6 +370,10 @@ def process_md(md_path: Path, render: bool = True) -> list[Path]:
         png_file = img_dir / f"{diagram_name}.png"
         source_file.write_text(code, encoding="utf-8")
         if render:
+            # A PNG left over from an earlier run (or the other OS on a shared tree) has the same
+            # stable name; keeping it after a failed render would embed an outdated diagram.
+            for old in (png_file, source_file.with_suffix(".svg")):
+                old.unlink(missing_ok=True)
             try:
                 if lang == "mermaid":
                     render_mermaid(source_file, png_file)
@@ -379,7 +391,11 @@ def process_md(md_path: Path, render: bool = True) -> list[Path]:
                     print(f"  skipped {source_file.name} ({lang} renderer missing)",
                           flush=True)
             except Exception as exc:
-                print(f"warning: failed to render {source_file.name}: {exc}", flush=True)
+                detail = getattr(exc, "stderr", None) or getattr(exc, "stdout", None) or ""
+                print(f"warning: failed to render {source_file.name}: {exc}"
+                      + (f"\n    {detail.strip()[-400:]}" if detail else ""), flush=True)
+            if not png_file.exists():
+                _FAILED.append(f"{md_path.name}: {source_file.name}")
         generated.append(source_file)
         if png_file.exists():
             generated.append(png_file)
@@ -450,6 +466,13 @@ def main() -> None:
         print(f"processing {md_path.relative_to(swdd_root.parent)}", flush=True)
         for output in process_md(md_path, render=not args.extract_only):
             print(f"  {output.relative_to(swdd_root.parent)}", flush=True)
+
+    if _FAILED:
+        # Non-zero so a caller (the workbench, an agent) cannot treat a missing diagram as embedded.
+        print(f"error: {len(_FAILED)} diagram(s) not rendered, no PNG for them:", flush=True)
+        for name in _FAILED:
+            print(f"  {name}", flush=True)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

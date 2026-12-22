@@ -20,6 +20,16 @@ description: >
 
 # 软件单元验证（SWE.4：SWDD + 源码 → 用例 / 报告 / 追溯矩阵）
 
+## Windows 和 WSL2
+
+下文 `python`、`python3` 均指当前系统的 Python 3.10+。按实际 SKILL.md 位置定位脚本，`$S` 表示同级 scripts 目录。
+在 skill 目录可用 `python -m pip install -r requirements.txt` 安装 Python 依赖。配置优先使用带 `/` 的相对路径，含空格的路径加引号。
+执行前检查 `ruby -v`、`ceedling version`、`gcc --version`、`gcov --version`、`gcovr --version` 和 `cppcheck --version`。
+在 WSL2 使用 Linux 原生工具。若 `command -v ceedling` 指向 Windows Ruby 目录，先安装 Linux Ruby 和 Ceedling 并将 gem 的 bin 目录放在 PATH 前面。
+`run_static.py` 支持 Windows 和 Debian/Ubuntu 多架构插件目录，也可设置 `static.misra_addon`。脚本非零退出时停止引用旧的静态报告。
+跨系统迁移时使用独立构建目录，重新生成 project.yml 并编译，避免复用旧平台的 gcda。
+完整仓库的安装说明见 `tools/SWE.md`，在仓库根目录运行 `python tools/check_swe.py` 可对五个 skill 做回归验证。
+
 ## V 模型定位（先确认对位关系，别做错层）
 
 ```

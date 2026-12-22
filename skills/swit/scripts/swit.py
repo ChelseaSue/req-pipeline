@@ -40,7 +40,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from common import ASSETS, Project, file_sha256, load_json, save_json, utf8_console  # noqa: E402
 
-PY = [sys.executable, '-I']
+# -I hides pip --user installations on a normal system interpreter.
+# Keep isolation in venvs and when the caller explicitly disabled user packages.
+isolated = sys.flags.no_user_site or sys.prefix != sys.base_prefix
+PY = [sys.executable, '-I' if isolated else '-E', '-X', 'utf8']
 
 
 def sh(script, *args):

@@ -28,6 +28,14 @@ description: >
 CPU 负载、内存映射、NVM 设计、中断/任务划分、看门狗、组件 API、部署视图……）是**设计决策**，SRS 里没有。
 所以**先盘点缺什么，再起草，缺的地方明确标 TBD**，并把判断权交还用户。
 
+## Windows 和 WSL2
+
+下文 `python`、`python3` 均指当前系统的 Python 3.10+。按实际 SKILL.md 位置定位脚本，`$S` 表示同级 scripts 目录。
+在 skill 目录可用 `python -m pip install -r requirements.txt` 安装 Python 依赖。配置优先使用带 `/` 的相对路径，含空格的路径加引号。
+出图使用本系统的 PlantUML 或 Java + `PLANTUML_JAR`，Mermaid 使用本系统的 `mmdc` 和 Chrome。
+AUTOSAR 架构图需要 matplotlib 与中文字体。WSL2 可安装 `fonts-noto-cjk`。有图未渲染时 `render_diagrams.py` 返回 1，未渲染的代码块不能当成已嵌图。
+完整仓库的安装说明见 `tools/SWE.md`，在仓库根目录运行 `python tools/check_swe.py` 可对五个 skill 做回归验证。
+
 ## 通用性（务必保持——本 skill 适用于任意嵌入式项目，不绑定任何单一项目）
 层数、层名、组件名、需求 ID 前缀、功能清单、输出路径**一律来自输入文档**，不得把某个项目的取值写进
 流程正文。参考资料里出现的具体功能名/信号名/引脚都标注为**示例**，照抄进产出即为缺陷。

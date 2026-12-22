@@ -18,9 +18,39 @@ import argparse
 import hashlib
 import os
 import re
+from pathlib import Path
 import shutil
 import subprocess
 import sys
+
+
+def resolve_tool(name):
+    # WSL inherits Windows PATH, including extensionless npm shell wrappers.
+    path = os.get_exec_path()
+    if sys.platform == "linux" and "microsoft" in os.uname().release.lower():
+        path = [d for d in path if not re.match(r"^/mnt/[a-zA-Z]/", d)]
+    return shutil.which(name, path=os.pathsep.join(path))
+
+
+def plantuml_cmd():
+    java = resolve_tool("java")
+    jar = os.environ.get("PLANTUML_JAR")
+    if java and jar and Path(jar).is_file():
+        return [java, "-jar", jar]
+    launcher = resolve_tool("plantuml")
+    if launcher:
+        return [launcher]
+    if java:
+        # Some Windows installations put the jar itself on PATH.
+        for entry in os.get_exec_path() if os.name == "nt" else []:
+            p = Path(entry.strip('"'))
+            if p.match("plantuml*.jar") and p.is_file():
+                return [java, "-jar", str(p)]
+        local = Path.home() / ".local" / "share" / "plantuml"
+        for p in sorted(local.glob("plantuml*.jar")):
+            if p.is_file():
+                return [java, "-jar", str(p)]
+    return []
 
 
 def sh(cmd):
@@ -32,7 +62,7 @@ def sh(cmd):
     two consistent on every platform.
     """
     cmd = list(cmd)
-    resolved = shutil.which(cmd[0])
+    resolved = resolve_tool(cmd[0])
     if resolved:
         cmd[0] = resolved
     # Decode as UTF-8 with replacement: these tools emit UTF-8 diagnostics, while text=True would
@@ -43,7 +73,7 @@ def sh(cmd):
 
 
 def have(tool):
-    return shutil.which(tool) is not None
+    return resolve_tool(tool) is not None
 
 
 def render_mermaid(code, out_png):
@@ -63,8 +93,9 @@ def render_mermaid(code, out_png):
 
 
 def render_plantuml(code, out_png):
-    if not have("plantuml"):
-        print("WARN: plantuml 不可用，跳过一个 plantuml 图", file=sys.stderr)
+    cmd = plantuml_cmd()
+    if not cmd:
+        print("WARN: 请安装 plantuml 或配置 Java 和 PLANTUML_JAR，跳过一个 plantuml 图", file=sys.stderr)
         return False
     if "@startuml" not in code:
         code = "@startuml\n" + code + "\n@enduml\n"
@@ -73,7 +104,7 @@ def render_plantuml(code, out_png):
         f.write(code)
     # -charset: Java before 18 reads the .puml in the system code page (GBK on Chinese Windows) and every
     # Chinese label came out garbled (demo-fw run, 2026-12-20)
-    r = sh(["plantuml", "-charset", "UTF-8", "-tpng", src])  # writes <src without ext>.png next to src
+    r = sh(cmd + ["-charset", "UTF-8", "-tpng", src])  # writes <src without ext>.png next to src
     produced = src.replace(".puml", ".png")
     if r.returncode != 0 or not os.path.exists(produced):
         print(f"WARN plantuml 渲染失败 ({os.path.basename(src)}): "
@@ -116,7 +147,7 @@ def process_markdown(md_path, outdir, rendered_md):
     with open(md_path, encoding="utf-8") as f:
         text = f.read()
 
-    counter = {"n": 0}
+    counter = {"n": 0, "ok": 0}
 
     def repl(m):
         kind, code = m.group(1), m.group(2)
@@ -125,15 +156,20 @@ def process_markdown(md_path, outdir, rendered_md):
         png = os.path.join(outdir, f"diagram_{counter['n']:02d}_{h}.png")
         ok = render_mermaid(code, png) if kind == "mermaid" else render_plantuml(code, png)
         if ok:
+            counter["ok"] += 1
             rel = os.path.relpath(png, os.path.dirname(os.path.abspath(rendered_md)) or ".")
-            return f"![diagram_{counter['n']:02d}]({rel})\n"
+            return f"![diagram_{counter['n']:02d}]({Path(rel).as_posix()})\n"
         return m.group(0)  # leave the fence in place on failure
 
     new_text = FENCE_RE.sub(repl, text)
     with open(rendered_md, "w", encoding="utf-8") as f:
         f.write(new_text)
-    print(f"渲染 {counter['n']} 个图 → {outdir}")
-    print(f"已生成可供 build_srs_docx 使用的 Markdown：{rendered_md}")
+    print(f"成功渲染 {counter['ok']}/{counter['n']} 个图 → {outdir}")
+    print(f"已生成 Markdown：{rendered_md}")
+    if counter["ok"] < counter["n"]:
+        # 失败的图仍以代码块留在 Markdown 里；返回非零，调用方（工作台、Agent）不能把它当成已嵌图
+        print(f"ERROR: {counter['n'] - counter['ok']} 个图未渲染，见上方 WARN", file=sys.stderr)
+    return counter["ok"] == counter["n"]
 
 
 def main():
@@ -155,7 +191,7 @@ def main():
     if not args.md:
         ap.error("需要 <md> 或 --vsdx")
     rendered = args.rendered_md or (os.path.splitext(args.md)[0] + ".rendered.md")
-    process_markdown(args.md, args.outdir, rendered)
+    sys.exit(0 if process_markdown(args.md, args.outdir, rendered) else 1)
 
 
 if __name__ == "__main__":
