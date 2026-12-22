@@ -164,8 +164,10 @@ def strategy(prj: Project):
     units = {}
     for c in model['components']:
         d = prj.get('sources.component_dirs', {}).get(c['short'])
-        if d and src_root and (src_root / d).is_dir():
-            units[c['short']] = ', '.join(p.name for p in sorted((src_root / d).glob('*.c')))
+        dirs = [src_root / x for x in ([d] if isinstance(d, str) else d or [])] if src_root else []
+        files = [p.name for x in dirs if x.is_dir() for p in sorted(x.glob('*.c'))]   # one component, several folders
+        if files:
+            units[c['short']] = ', '.join(files)
     obj_rows = [[str(n), c['module'], c['short'], units.get(c['short'], T('【TBD-源文件】', '【TBD-source files】'))]
                 for n, c in enumerate(model['components'], 1)]
     order = prj.get('integration.sequence') or [

@@ -56,6 +56,8 @@ class Home:
     @property
     def verify_settings(self) -> Path: return self.root / "verify_settings.json"   # remembered templates, people
     @property
+    def integrations(self) -> Path: return self.root / "integrations"           # 集成板块: IN-xxx.json
+    @property
     def projects_dir(self) -> Path: return self.root / "projects"       # one <name>.yaml per project registered from the web page
 
 

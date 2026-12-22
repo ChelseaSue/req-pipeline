@@ -115,6 +115,94 @@ def schema_file(name: str) -> dict[str, Any]:
     return json.loads((SCHEMAS / name).read_text(encoding="utf-8"))
 
 
+def check_module(wt: Path, ut_root: str, m: dict[str, Any],
+                 changed: dict[str, set[int]], diff: str) -> tuple[list[str], list[str]]:
+    """Verify one module from swuv's own result files instead of trusting the agent's summary.
+
+    Judged on the lines this item changed (`changed`, from git), not on the whole module: the module's
+    untouched code is its baseline, reported in the second list but never a failure (lesson 37)."""
+    name = m["module"]
+    d = wt / ut_root / name
+    problems: list[str] = []
+    baseline: list[str] = []
+    try:
+        cov = json.loads((d / "coverage.json").read_text(encoding="utf-8"))
+        static = json.loads((d / "static.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise FileNotFoundError(f"{name}：缺少或无法读取 static.json / coverage.json（{e}）")
+    try:
+        targets = json.loads((d / "ut_spec.json").read_text(encoding="utf-8")).get("coverage_targets", {})
+    except (OSError, ValueError):
+        targets = {}
+    executed, failed = cov.get("executed") or 0, cov.get("failed") or 0
+    if executed == 0:
+        problems.append(f"{name}：没有执行任何测试")
+    if failed:
+        problems.append(f"{name}：{failed} 个测试失败")
+    explained = "\n".join(m.get("coverage_gaps") or [])
+    whole = f"整个模块覆盖率：语句 {(cov.get('statement') or 0):.1%}、分支 {(cov.get('branch') or 0):.1%}"
+
+    if "coverage_files" in cov:
+        sc = scope.coverage(cov, changed, wt)
+        st, bt = targets.get("statement", 1.0), targets.get("branch", 1.0)
+        if sc["uncovered"] and st is not None and (
+                not sc["line_detail"] or sc["lines_covered"] + 1e-9 < st * sc["lines_total"]):
+            where = "；".join(f"{f} 第 {scope.ranges_text(n)} 行" for f, n in sc["uncovered"].items())
+            got = f"{sc['lines_covered']}/{sc['lines_total']} 行，" if sc["line_detail"] else ""
+            problems.append(f"{name}：本次改动的代码有 {sum(map(len, sc['uncovered'].values()))} 行没有被测试执行"
+                            f"（{got}目标 {st:.0%}）：{where}")
+        if (bt is not None and sc["branches_total"] and sc["branches_covered"] + 1e-9 < bt * sc["branches_total"]
+                and not explained):            # gcov is condition-level; explained short-circuit gaps are accepted
+            where = "；".join(f"{f} 第 {scope.ranges_text(n)} 行" for f, n in sc["partial_branches"].items())
+            problems.append(f"{name}：本次改动的代码分支覆盖 {sc['branches_covered']}/{sc['branches_total']}"
+                            f"（目标 {bt:.0%}），未覆盖的分支在：{where}；不可达的要在 coverage_gaps 里逐条说明")
+        for f in sc["no_data"]:
+            if Path(f).name.lower() in explained.lower():
+                baseline.append(f"{name}：改动的 {f} 没有覆盖率数据，agent 已说明原因")
+            else:
+                problems.append(f"{name}：改动的源文件 {f} 没有覆盖率数据（没有纳入单元测试构建），"
+                                "要纳入测试，或在 coverage_gaps 里说明为什么无法纳入")
+        m["changed_scope"] = {k: v for k, v in sc.items() if k not in ("line_detail", "branch_detail")}
+        if sc["line_detail"] and sc["branch_detail"]:
+            mine = (f"语句 {sc['lines_covered']}/{sc['lines_total']} 行，"
+                    f"分支 {sc['branches_covered']}/{sc['branches_total']}")
+        else:
+            mine = (f"有 {sum(map(len, sc['uncovered'].values()))} 行没有执行"
+                    "（coverage.json 没有逐行的已覆盖 / 分支数据，请更新 swuv）")
+        baseline.append(f"{name}：{whole}，只作参考；判定按本次改动的代码：{mine}")
+    else:                                       # no per-file data: only the module totals can be judged
+        for kind in ("statement", "branch"):
+            target, got = targets.get(kind, 1.0), cov.get(kind)
+            if target is not None and got is not None and got + 1e-9 < target:
+                if kind == "branch" and explained:
+                    continue
+                problems.append(f"{name}：{kind} 覆盖率 {got:.1%} 低于目标 {target:.0%}"
+                                "（coverage.json 没有逐文件数据，只能按整个模块判定）")
+
+    ms = scope.misra(static, changed, wt)
+    if ms is None:
+        if static.get("misra_ok") is False:
+            problems.append(f"{name}：MISRA mandatory 违规（{static.get('misra_summary', '')}）")
+    else:
+        mine, old = ms
+        if mine:
+            problems.append(f"{name}：本次改动的代码有 MISRA mandatory 违规：{'；'.join(mine)}")
+        if old:
+            baseline.append(f"{name}：模块原有 {old} 条 MISRA mandatory 违规，不在本次改动的代码里，不计入判定")
+    cc = scope.ccn(static, diff)
+    if cc is None:
+        if static.get("cyclomatic_ok") is False:
+            problems.append(f"{name}：圈复杂度超限（最大 {static.get('cyclomatic_max_found')}，"
+                            f"限值 {static.get('cyclomatic_limit')}）")
+    else:
+        mine, old = cc
+        if mine:
+            problems.append(f"{name}：本次改动的函数圈复杂度超限（限值 {static.get('cyclomatic_limit')}）：{'、'.join(mine)}")
+        if old:
+            baseline.append(f"{name}：本次没有改动、原本就超过圈复杂度限值的函数：{'、'.join(old)}")
+    return problems, baseline
+
+
 class AgentSteps:
     def __init__(self, cfg: dict[str, Any], home: Home, on_event: EventCallback | None = None,
                  runner: Callable[..., AgentResult] = run_agent):
@@ -758,90 +846,7 @@ class AgentSteps:
 
     def _check_module(self, wt: Path, ut_root: str, m: dict[str, Any],
                       changed: dict[str, set[int]], diff: str) -> tuple[list[str], list[str]]:
-        """Verify one module from swuv's own result files instead of trusting the agent's summary.
-
-        Judged on the lines this item changed (`changed`, from git), not on the whole module: the module's
-        untouched code is its baseline, reported in the second list but never a failure (lesson 37)."""
-        name = m["module"]
-        d = wt / ut_root / name
-        problems: list[str] = []
-        baseline: list[str] = []
-        try:
-            cov = json.loads((d / "coverage.json").read_text(encoding="utf-8"))
-            static = json.loads((d / "static.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            raise FileNotFoundError(f"{name}：缺少或无法读取 static.json / coverage.json（{e}）")
-        try:
-            targets = json.loads((d / "ut_spec.json").read_text(encoding="utf-8")).get("coverage_targets", {})
-        except (OSError, ValueError):
-            targets = {}
-        executed, failed = cov.get("executed") or 0, cov.get("failed") or 0
-        if executed == 0:
-            problems.append(f"{name}：没有执行任何测试")
-        if failed:
-            problems.append(f"{name}：{failed} 个测试失败")
-        explained = "\n".join(m.get("coverage_gaps") or [])
-        whole = f"整个模块覆盖率：语句 {(cov.get('statement') or 0):.1%}、分支 {(cov.get('branch') or 0):.1%}"
-
-        if "coverage_files" in cov:
-            sc = scope.coverage(cov, changed, wt)
-            st, bt = targets.get("statement", 1.0), targets.get("branch", 1.0)
-            if sc["uncovered"] and st is not None and (
-                    not sc["line_detail"] or sc["lines_covered"] + 1e-9 < st * sc["lines_total"]):
-                where = "；".join(f"{f} 第 {scope.ranges_text(n)} 行" for f, n in sc["uncovered"].items())
-                got = f"{sc['lines_covered']}/{sc['lines_total']} 行，" if sc["line_detail"] else ""
-                problems.append(f"{name}：本次改动的代码有 {sum(map(len, sc['uncovered'].values()))} 行没有被测试执行"
-                                f"（{got}目标 {st:.0%}）：{where}")
-            if (bt is not None and sc["branches_total"] and sc["branches_covered"] + 1e-9 < bt * sc["branches_total"]
-                    and not explained):            # gcov is condition-level; explained short-circuit gaps are accepted
-                where = "；".join(f"{f} 第 {scope.ranges_text(n)} 行" for f, n in sc["partial_branches"].items())
-                problems.append(f"{name}：本次改动的代码分支覆盖 {sc['branches_covered']}/{sc['branches_total']}"
-                                f"（目标 {bt:.0%}），未覆盖的分支在：{where}；不可达的要在 coverage_gaps 里逐条说明")
-            for f in sc["no_data"]:
-                if Path(f).name.lower() in explained.lower():
-                    baseline.append(f"{name}：改动的 {f} 没有覆盖率数据，agent 已说明原因")
-                else:
-                    problems.append(f"{name}：改动的源文件 {f} 没有覆盖率数据（没有纳入单元测试构建），"
-                                    "要纳入测试，或在 coverage_gaps 里说明为什么无法纳入")
-            m["changed_scope"] = {k: v for k, v in sc.items() if k not in ("line_detail", "branch_detail")}
-            if sc["line_detail"] and sc["branch_detail"]:
-                mine = (f"语句 {sc['lines_covered']}/{sc['lines_total']} 行，"
-                        f"分支 {sc['branches_covered']}/{sc['branches_total']}")
-            else:
-                mine = (f"有 {sum(map(len, sc['uncovered'].values()))} 行没有执行"
-                        "（coverage.json 没有逐行的已覆盖 / 分支数据，请更新 swuv）")
-            baseline.append(f"{name}：{whole}，只作参考；判定按本次改动的代码：{mine}")
-        else:                                       # no per-file data: only the module totals can be judged
-            for kind in ("statement", "branch"):
-                target, got = targets.get(kind, 1.0), cov.get(kind)
-                if target is not None and got is not None and got + 1e-9 < target:
-                    if kind == "branch" and explained:
-                        continue
-                    problems.append(f"{name}：{kind} 覆盖率 {got:.1%} 低于目标 {target:.0%}"
-                                    "（coverage.json 没有逐文件数据，只能按整个模块判定）")
-
-        ms = scope.misra(static, changed, wt)
-        if ms is None:
-            if static.get("misra_ok") is False:
-                problems.append(f"{name}：MISRA mandatory 违规（{static.get('misra_summary', '')}）")
-        else:
-            mine, old = ms
-            if mine:
-                problems.append(f"{name}：本次改动的代码有 MISRA mandatory 违规：{'；'.join(mine)}")
-            if old:
-                baseline.append(f"{name}：模块原有 {old} 条 MISRA mandatory 违规，不在本次改动的代码里，不计入判定")
-        cc = scope.ccn(static, diff)
-        if cc is None:
-            if static.get("cyclomatic_ok") is False:
-                problems.append(f"{name}：圈复杂度超限（最大 {static.get('cyclomatic_max_found')}，"
-                                f"限值 {static.get('cyclomatic_limit')}）")
-        else:
-            mine, old = cc
-            if mine:
-                problems.append(f"{name}：本次改动的函数圈复杂度超限（限值 {static.get('cyclomatic_limit')}）：{'、'.join(mine)}")
-            if old:
-                baseline.append(f"{name}：本次没有改动、原本就超过圈复杂度限值的函数：{'、'.join(old)}")
-        return problems, baseline
+        return check_module(wt, ut_root, m, changed, diff)
 
     @staticmethod
     def _baseline_note(d: dict[str, Any]) -> str:

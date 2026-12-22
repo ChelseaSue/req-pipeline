@@ -177,6 +177,75 @@ def verify_items(h: Home, repo: Path) -> list[str]:
     return ids
 
 
+def integrate_items(h: Home, repo: Path) -> list[str]:
+    """Integration tasks (集成板块, 2026-12-21) in every state."""
+    from orchestrator.integrate import IntegrateStore
+    s = IntegrateStore(h)
+    hexf = repo / "aspice/release/V1.0.0/fw.hex"
+    hexf.parent.mkdir(parents=True, exist_ok=True)
+    hexf.write_text(":00000001FF", encoding="utf-8")
+    inputs = {"target": "main", "branches": ["featA", "featB"], "base_ref": "V0.1", "base_commit": "abc1234",
+              "components": [], "previous_record": ""}
+    work = {"branch": "integ-V1.0.0", "worktree": (repo.parent / "wt/IN-001").as_posix(), "start": "abc1234",
+            "merged": ["featA", "featB"], "shas": {"featA": "a" * 40, "featB": "b" * 40},
+            "it_rounds": [{"mode": "full", "summary": "6 条", "cases": {"total": 6, "executed": 5, "passed": 4, "failed": 1,
+                                                                          "na": 1},
+                           "failures": [{"id": "C1", "title": "按键切换", "why": "期望亮，实际灭"}], "gate": {"ok": False,
+                                                                                                    "output": "TBD 人员"}},
+                          {"mode": "regression", "summary": "回归 2 条", "cases": {"total": 6, "executed": 2, "passed": 2,
+                                                                               "failed": 0, "na": 1}, "gate": {"ok": True},
+                           "outcome": {"round": "R1", "failed": [],
+                                       "not_run": [{"id": "SYS-2", "title": "ROM 预算", "component": "", "kind": "target",
+                                                    "reason": "map 未配置"},
+                                                   {"id": "HAL-4", "title": "节拍接口", "component": "HAL",
+                                                    "kind": "missing", "reason": "缺 TickHal"}]},
+                           "accepted": ["HAL-4"]}]}
+    results = {"merges": [{"ref": "featA", "sha": "a" * 40, "note": "已合并"},
+                          {"ref": "featB", "sha": "b" * 40, "note": "已合并，解决了 1 个文件的冲突",
+                           "conflicts": [{"path": "src/button/button.c", "how": "两边都保留"}]}],
+               "fixes": [{"kind": "it", "summary": "修正 LED 切换", "cause": "组合后的时序问题", "changes": ["src/led/led.c"],
+                          "commit": "c" * 40}],
+               "unit": {"rounds": [{"modules": ["button"], "problems": []}]},
+               "release": {"dir": hexf.parent.as_posix(), "files": [{"name": "fw.hex", "size": 11, "md5": "0" * 32,
+                                                                     "crc32": "DEADBEEF", "path": hexf.as_posix()}]},
+               "docs": {"files": [hexf.as_posix()], "builtin": True, "tbd": ["接收人"]},
+               "accepted": [{"ids": ["HAL-4"], "title": "代码缺节拍接口", "detail": "", "note": "节拍接口下个版本补",
+                             "time": "2026-12-22T10:00:00"}],
+               "it_reviews": [{"round": 1, "time": "2026-12-22T10:00:00",
+                               "problems": [{"id": "P1", "title": "代码缺节拍接口", "cases": ["HAL-4"], "strategy": "ignore",
+                                             "note": "节拍接口下个版本补"}]}]}
+    ids = []
+    for status, extra in (("draft", {}), ("queued", {}), ("resolving", {"work": {**work, "conflict": {"ref": "featB"}}}),
+                          ("fixing", {"work": {**work, "pending_fix": {"kind": "it", "detail": "C1"}}}),
+                          ("pending_confirm", {"work": work, "results": results}),
+                          ("blocked", {"work": work, "results": results, "blocked_step": "fixing",
+                                       "block_reason": "集成测试未通过需要人决定：SAD 与代码不一致"}),
+                          ("it_review", {"work": {**work, "it_summary": "2 个问题",
+                                                  "it_issues": [{"id": "HAL-4", "title": "节拍接口", "verdict": "not_run",
+                                                                 "kind": "missing", "reason": "缺 TickHal"},
+                                                                {"id": "SYS-2", "title": "ROM 预算", "verdict": "not_run",
+                                                                 "kind": "target", "reason": "map 未配置"}],
+                                                  "it_problems": [{"id": "P1", "title": "代码缺 SAD 的节拍接口",
+                                                                   "cases": ["HAL-4"], "cause": "TickHal 没有实现",
+                                                                   "suggestion": "code", "why": "SAD 已定义"},
+                                                                  {"id": "P2", "title": "没有目标机 map", "cases": ["SYS-2"],
+                                                                   "cause": "", "suggestion": "input", "why": ""}]},
+                                         "results": results}),
+                          ("failed", {"failed_step": "gen_it", "fail_reason": "交付物没有找到"}),
+                          ("done", {"work": work, "results": {**results, "final": {"merge_commit": "d" * 40, "tag": "V1.0.0",
+                                                                                   "pushed": [], "push_errors": ["main：拒绝"],
+                                                                                   "remote": "origin"}},
+                                    "push_pending": True}),
+                          ("cancelled", {})):
+        t = s.create(title=f"in-{status}", project="demo", root=str(repo), inputs=dict(inputs),
+                     settings={"version": "V1.0.0", "doc_version": "V0.1"})
+        t.update(extra)
+        if status != "draft":
+            s.transition(t, status, "orchestrator", f"to {status}")
+        ids.append(t["id"])
+    return ids
+
+
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
     home = tmp_path_factory.mktemp("pages") / "home"
@@ -186,7 +255,7 @@ def server(tmp_path_factory):
     h.config.write_text(yaml.safe_dump({"projects": {"demo": {"repo": str(repo), "target_branch": "main"}},
                                         "agents": {"agent1": {"cli": "claude"}, "agent2": {"cli": "codex"}}}),
                         encoding="utf-8")
-    ids = items(h) + design_items(h, repo) + verify_items(h, repo)
+    ids = items(h) + design_items(h, repo) + verify_items(h, repo) + integrate_items(h, repo)
     port = free_port()
     log = home / "serve-test.log"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST", "NICEGUI"))}   # else NiceGUI's test mode
@@ -219,13 +288,15 @@ PAGES = ["/", "/?tab=history", "/?tab=current&status=blocked", "/new", "/new?kin
          "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design?kind=swdd",
          "/verify", "/verify/new", "/verify/new/ut", "/verify/new/it", "/verify/new/qt", "/verify/new/xx",
          "/verify/new/ut?from=UT-001&edit=1", "/verify/new/it?from=IT-001&edit=1", "/verify/new/it?from=IT-003",
-         "/?board=verify", "/?board=verify&kind=ut"]
+         "/?board=verify", "/?board=verify&kind=ut", "/integrate", "/integrate/new", "/integrate/new?from=IN-001&edit=1",
+         "/?board=integrate"]
 
 
 def test_every_page_builds(server):
     base, ids, log = server
     urls = PAGES + [f"/design/{rid}" if rid.startswith("DS-") else f"/verify/{rid}" if rid.startswith(("UT-", "IT-"))
-                    else f"/req/{rid}" for rid in ids] + ["/verify/UT-999"]
+                    else f"/integrate/{rid}" if rid.startswith("IN-") else f"/req/{rid}" for rid in ids] + \
+        ["/verify/UT-999", "/integrate/IN-999"]
     bad = []
     for u in urls:
         code, body = get(base + u)
@@ -243,7 +314,7 @@ def test_every_page_has_the_four_blocks_and_the_current_project(server):
     for u in ("/", "/new", "/project", "/stats", f"/req/{ids[0]}"):
         code, body = get(base + u)
         assert code == 200, u
-        for text in ("任务列表", "开发", "设计", "验证", "集成", "项目信息", "当前工程", "建设中，后续版本提供"):
+        for text in ("任务列表", "开发", "设计", "验证", "集成", "项目信息", "当前工程"):
             assert text in body, (u, text)
     assert "录入使用的工程" not in get(base + "/project")[1]
 
@@ -350,3 +421,31 @@ def test_the_id_rule_is_set_on_the_project_page_and_asked_for_by_new_tasks(serve
         assert "当前工程还没有设置 ID 规则" in body, url
     for url in ("/design/new/srs", "/design/new/swdd", "/verify/new/it"):     # typed with the task (2026-12-20)
         assert "文档版本" in get(base + url)[1], url
+
+
+def test_the_integration_board(server):
+    """User request 2026-12-21: 集成 opens 新建集成; IN-xxx tasks are in the shared list; the one human step is 确认合入
+    (or 退回修改); a blocked task says why and offers 处理后继续; a failed push offers 重新推送."""
+    base, ids, _ = server
+    body = get(base + "/")[1]
+    assert "建设中，后续版本提供" not in body and "新建集成" in body
+    ins = [i for i in ids if i.startswith("IN-")]
+    pages = {i: get(base + f"/integrate/{i}")[1] for i in ins}
+    confirm = next(b for b in pages.values() if "等待确认" in b)
+    for text in ("确认合入", "退回修改", "fw.hex", "DEADBEEF", "修正 LED 切换", "第 2 轮", "两边都保留", "button"):
+        assert text in confirm, text
+    blocked = next(b for b in pages.values() if "需要人工介入" in b)
+    assert "处理后继续" in blocked and "SAD 与代码不一致" in blocked
+    # an integration test that does not pass waits for the person's strategy per problem (2026-12-22)
+    review = next(b for b in pages.values() if "集成测试没有通过，等待审核" in b)
+    for text in ("P1 代码缺 SAD 的节拍接口", "建议：改代码", "建议：补充输入后重测", "未执行 HAL-4 节拍接口", "提交处理决定",
+                 "补充输入（map / 组件对应）"):
+        assert text in review, text
+    assert "待审核测试问题" in get(base + "/?board=integrate")[1]
+    rid = next(i for i, b in pages.items() if "集成测试没有通过，等待审核" in b)
+    assert "保存输入，回到审核" in get(base + f"/integrate/new?from={rid}&edit=1")[1]   # 补充输入: map / components only
+    for text in ("目标机用例缺输入（map 文件）", "未执行（已忽略） HAL-4", "节拍接口下个版本补", "→ 忽略（写进遗留问题）"):
+        assert text in confirm, text
+    assert any("重新推送" in b for b in pages.values())
+    lst = get(base + "/?board=integrate")[1]
+    assert "软件集成" in lst or "in-draft" in lst

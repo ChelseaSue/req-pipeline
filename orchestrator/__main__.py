@@ -86,6 +86,17 @@ def make_verify_flow(fake_agents: bool = False):
     return VerifyFlow(VerifyStore(home()), load_config(), runner=runner, scripts=scripts, on_event=print_progress)
 
 
+def make_integrate_flow(fake_agents: bool = False):
+    """The integration board (IN-xxx tasks); shares the processing slot too."""
+    from orchestrator.integrate import IntegrateFlow, IntegrateStore
+    runner = scripts = None
+    if fake_agents:
+        from orchestrator.fake import FakeIntegrateScripts, fake_integrate_runner
+        runner, scripts = fake_integrate_runner, FakeIntegrateScripts()
+    return IntegrateFlow(IntegrateStore(home()), load_config(), runner=runner, scripts=scripts, on_event=print_progress,
+                         reqs=lambda: make_store().all())
+
+
 def cmd_init(a) -> None:
     h = home()
     created = init_home(h)
@@ -509,7 +520,8 @@ def code_updated(check_code=None):
 def cmd_run(a) -> None:
     from orchestrator.scheduler import Scheduler
     wf = make_workflow(a.fake, a.fake_agents)
-    sched = Scheduler(wf, make_design_flow(a.fake or a.fake_agents), make_verify_flow(a.fake or a.fake_agents))
+    sched = Scheduler(wf, make_design_flow(a.fake or a.fake_agents), make_verify_flow(a.fake or a.fake_agents),
+                      make_integrate_flow(a.fake or a.fake_agents))
     why = run_loop(sched, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True),
                    updated=code_updated())
     if why == "updated":
@@ -524,6 +536,9 @@ def cmd_run(a) -> None:
         return
     waiting = [f"{r['id']} {dict(pending_approval='待审核（不会自动通过）', blocked='blocked').get(r['status'])}"
                for r in wf.store.all() if r["status"] in ("pending_approval", "blocked")]
+    from orchestrator.integrate import IntegrateStore
+    waiting += [f"{t['id']} {dict(pending_confirm='待确认合入', blocked='需人工介入', it_review='待审核测试问题').get(t['status'])}"
+                for t in IntegrateStore(home()).all() if t["status"] in ("pending_confirm", "blocked", "it_review")]
     print(f"{time.strftime('%H:%M:%S')}  停止：" + ("等待人工：" + "，".join(waiting) if waiting else "队列已空"), flush=True)
 
 

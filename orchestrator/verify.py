@@ -632,7 +632,9 @@ def swit_project(task: dict[str, Any], existing: dict[str, Any] | None = None) -
     tpl["files"] = {k: Path(p).name for k, p in (inputs.get("template_files") or {}).items() if p in have.get(k, [])}
     src = cfg.setdefault("sources", {})
     src["root"] = root.as_posix()
-    src["component_dirs"] = {c["short"]: rel(c["dir"]) for c in comps if c.get("dir") and c.get("source") != "不在范围"}
+    src["component_dirs"] = {c["short"]: ([rel(c["dir"]), *(rel(x) for x in c["extra_dirs"])] if c.get("extra_dirs")
+                                          else rel(c["dir"]))
+                             for c in comps if c.get("dir") and c.get("source") != "不在范围"}
     cfg.setdefault("scope", {})["components"] = sorted(src["component_dirs"])
     cfg.setdefault("target", {})["map_file"] = next(iter((inputs.get("map") or {}).get("paths") or []), "")
     cfg.setdefault("output", {})["dir"] = "."

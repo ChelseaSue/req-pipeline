@@ -284,11 +284,13 @@ CHAINED = ("srs", "sad_doc")        # a design step's input that an earlier desi
 
 
 def is_output(path: str | Path) -> bool:
-    """A file the workbench wrote (aspice/swe.N/...) or one of the skills' caches (.template/ ...). Their names
-    look like inputs (a deliverable "...-Trace the matrix-SWE.5.xlsx" was taken for a communication matrix, the
-    converted template copies under aspice/swe.3/<module>/.template/ for the 037 form; demo-fw run, 2026-12-20)."""
+    """A file the workbench wrote (aspice/swe.N/..., the 集成 board's aspice/release/<版本>/...) or one of the
+    skills' caches (.template/ ...). Their names look like inputs (a deliverable "...-Trace the matrix-SWE.5.xlsx" was
+    taken for a communication matrix, the converted template copies under aspice/swe.3/<module>/.template/ for the 037
+    form; demo-fw run, 2026-12-20; the integration test deliverables copied into aspice/release/V1.0.0/集成测试/ for
+    the SWE.5 template folder, integration demo, 2026-12-21)."""
     p = Path(path).as_posix().lower()
-    return bool(re.search(r"(^|/)aspice/swe\.\d(/|$)", p) or re.search(r"(^|/)\.[^/]+/", p))
+    return bool(re.search(r"(^|/)aspice/(swe\.\d|release)(/|$)", p) or re.search(r"(^|/)\.[^/]+/", p))
 
 
 def drop_outputs(found: dict[str, list[str]]) -> dict[str, list[str]]:

@@ -213,3 +213,117 @@ def fake_verify_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
             "failures": [], "na": [{"id": "SWIT-00006", "title": "任务执行时间", "why": "依赖目标硬件，转 SWE.6"}],
             "notes": ""}
     return AgentResult(ok=True, data=data, attempts=1, duration_s=1.0, logs=[])
+
+
+# ------------------------------------------------------------------ 集成板块 (IN-xxx)
+class FakeIntegrateScripts:
+    """The integration board's scripts without tools: a build that always passes and leaves a release file, swit's
+    gate that passes, conversion by copying, the SAD mode from the workspace only, pushes that are recorded."""
+
+    def __init__(self, build_codes: list[int] | None = None):
+        self.build_codes = list(build_codes or [])
+        self.pushed: list[tuple[str, str]] = []
+
+    def build(self, wt: Any, command: str, clean: str, timeout_s: float, log: Any) -> Any:
+        from pathlib import Path
+        from orchestrator.gitops import BuildResult
+        code = self.build_codes.pop(0) if self.build_codes else 0
+        Path(log).parent.mkdir(parents=True, exist_ok=True)
+        Path(log).write_text(f"$ {command}\n（假）编译{'通过' if code == 0 else '失败：error: x undeclared'}\n", encoding="utf-8")
+        if code == 0:
+            out = Path(wt) / "build"
+            out.mkdir(exist_ok=True)
+            (out / "fw.hex").write_text(":00000001FF\n", encoding="utf-8")
+        return BuildResult(code, 0.1, Path(log), "（假）编译" + ("通过" if code == 0 else "失败：error: x undeclared"))
+
+    def check(self, project_file: Any, mode: str, rounds: list[str]) -> tuple[int, str]:
+        return 0, f"（假）check --mode {mode} 通过"
+
+    def convert(self, src: Any, out_dir: Any) -> tuple[str, str]:
+        return FakeVerifyScripts().convert(src, out_dir)
+
+    def sad_mode(self, h: Any, out: Any, sad: str) -> tuple[str, str]:
+        from orchestrator.verify import detect_mode
+        return detect_mode(out, sad, None)
+
+    def push(self, repo: Any, remote: str, branch: str) -> None:
+        self.pushed.append((remote, branch))
+
+    def push_tag(self, repo: Any, remote: str, tag: str) -> None:
+        self.pushed.append((remote, f"tag:{tag}"))
+
+
+def fake_integrate_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, timeout_s: float, schema: dict[str, Any],
+                          log_base: Any, policy: Any = None, rules: Any = None, retries: int = 1, on_event: Any = None,
+                          stop_requested: Any = None) -> Any:
+    """The integration board's agent steps without an agent (the step is the log's name): conflicts resolved by
+    keeping both sides, a fix that adds a comment, unit test result files, swit (as the verification fake) and the
+    delivery documents copied from their templates."""
+    import json
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from orchestrator.agents import AgentResult
+    step = Path(log_base).name.split(".")[0]
+    wd = Path(workdir)
+
+    def ok(data: dict[str, Any]) -> Any:
+        return AgentResult(ok=True, data=data, attempts=1, duration_s=0.5, logs=[])
+    if step == "resolving":
+        files = re.findall(r"^- `(.+?)`$", prompt, re.M)
+        for f in files:
+            p = wd / f
+            text = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            p.write_text("".join(x for x in text if not x.startswith(("<<<<<<< ", "=======", ">>>>>>> "))), encoding="utf-8")
+        return ok({"summary": f"（假）保留两边的改动，解决了 {len(files)} 个文件的冲突",
+                   "files": [{"path": f, "how": "两边都保留"} for f in files], "needs_human": "", "notes": ""})
+    if step == "fixing":
+        tracked = subprocess.run(["git", "-C", str(wd), "ls-files", "*.c"], capture_output=True, text=True).stdout.split()
+        target = wd / (tracked[0] if tracked else "fix.c")
+        with open(target, "a", encoding="utf-8") as f:
+            f.write("/* (fake) integration fix */\n")
+        return ok({"summary": "（假）修正了导致问题的代码", "cause": "（假）两个分支的改动组合后的问题",
+                   "changes": [target.relative_to(wd).as_posix()], "needs_human": "", "notes": ""})
+    if step == "unit_verify":
+        mods = re.findall(r"^- `([^`]+)`：源码 `", prompt, re.M)
+        ut_root = re.search(r"在 `(.+?)/<模块>/` 下更新并执行单元测试", prompt).group(1)
+        swdd_dir = re.search(r"更新 `(.+?)/<模块>/` 下的 SWDD", prompt).group(1)
+        for m in mods:
+            ws = wd / ut_root / m
+            ws.mkdir(parents=True, exist_ok=True)
+            (ws / "coverage.json").write_text(json.dumps({"statement": 1.0, "branch": 1.0, "executed": 4, "tests_run": 4,
+                                                          "passed": 4, "failed": 0}), encoding="utf-8")
+            (ws / "static.json").write_text(json.dumps({"misra_ok": True, "cyclomatic_ok": True}), encoding="utf-8")
+            (ws / "ut_spec.json").write_text(json.dumps({"coverage_targets": {"statement": 1.0, "branch": 1.0}}),
+                                             encoding="utf-8")
+            sd = wd / swdd_dir / m
+            sd.mkdir(parents=True, exist_ok=True)
+            (sd / f"{m}_Software_Detailed_Design_Document_EN.md").write_text(f"# {m}（假）\n", encoding="utf-8")
+        return ok({"summary": f"（假）{len(mods)} 个模块的单元测试通过", "passed": True, "design_deviation": [],
+                   "modules": [{"module": m, "coverage_gaps": [], "defects": []} for m in mods], "notes": []})
+    if step == "gen_it":
+        return fake_verify_runner(agent, spec, prompt, workdir=workdir, timeout_s=timeout_s, schema=schema,
+                                  log_base=log_base)
+    if step == "it_analysis":
+        # the failed cases as one problem; the not-run ones left for the workbench to group by their reason class
+        failed = re.findall(r"^- `([^`]+)`.*?：\*\*失败\*\*", prompt, re.M)
+        return ok({"summary": f"（假）{len(failed)} 条失败是同一个原因",
+                   "problems": [{"title": "（假）代码没有按 SAD 实现", "cases": failed, "cause": "（假）分析",
+                                 "suggestion": "code", "why": "（假）"}] if failed else []})
+    if step == "doc_fix":
+        files = re.findall(r"「增量更新模式」修改 `(.+?)`", prompt)
+        for f in files:
+            with open(f, "a", encoding="utf-8") as fh:
+                fh.write("\n（假）按集成测试审核意见修改\n")
+        return ok({"summary": f"（假）改了 {len(files)} 份文档", "changes": files, "notes": ""})
+    if step == "gen_docs":
+        pairs = re.findall(r"^- 模板 `(.+?)` → 输出 `(.+?)`$", prompt, re.M)
+        for src, dst in pairs:
+            Path(dst).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+        return ok({"summary": f"（假）按模板生成了 {len(pairs)} 份交付文件",
+                   "files": [{"template": s, "output": d} for s, d in pairs], "tbd": ["接收人"]})
+    return AgentResult(ok=False, error=f"（假）没有这一步：{step}", error_kind="agent_error", attempts=1, duration_s=0.0,
+                       logs=[])

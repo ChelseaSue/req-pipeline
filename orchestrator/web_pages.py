@@ -30,14 +30,15 @@ from orchestrator.web_style import CSS, PRIMARY
 # who holds it and who comes next); the blocks keep their own pages (new task, statistics, documents)
 BLOCKS = (("dev", "开发", "code", "/new"), ("design", "设计", "account_tree", "/design/new"),
           ("verify", "验证", "task_alt", "/verify/new"),
-          ("integrate", "集成", "merge_type", ""))
+          ("integrate", "集成", "merge_type", "/integrate/new"))
 # the pages of each block, as tabs at the top; a page not listed here (task details) belongs to the block of its tab
 BLOCK_TABS = {"tasks": (("任务列表", "/"),),
               "dev": (("新建任务", "/new"), ("数据统计", "/stats")),
               "design": (("新建设计", "/design/new"),),       # 设计文档 removed: documents are on the task pages
               "verify": (("新建验证", "/verify/new"),),       # 单元测试 / 集成测试 / 合格性测试 are tabs of that page
+              "integrate": (("新建集成", "/integrate/new"),),  # 软件集成 (2026-12-21)
               "project": (("项目信息", "/project"),)}
-BOARD_TEXT = {"dev": "开发", "design": "设计", "verify": "验证"}
+BOARD_TEXT = {"dev": "开发", "design": "设计", "verify": "验证", "integrate": "集成"}
 # fields shown outside "其他…属性" on the entry form and in 修改任务信息 (the rest is folded away)
 PRIMARY_FIELDS = {"requirement": ("type", "nfr_category", "function_module"),
                   "bug": ()}
@@ -492,7 +493,7 @@ def register_pages(backend: Any) -> None:
             from orchestrator.design import KIND_TITLE
             from orchestrator.verify import CREATABLE, KIND_TITLE as VERIFY_TITLE
             per_board = {"dev": {"requirement": "需求", "bug": "问题"}, "design": dict(KIND_TITLE),
-                         "verify": {k: VERIFY_TITLE[k] for k in CREATABLE}}
+                         "verify": {k: VERIFY_TITLE[k] for k in CREATABLE}, "integrate": {"integrate": "软件集成"}}
             out = {"": "全部类型"}
             for b, ks in per_board.items():
                 if not st["board"] or st["board"] == b:
@@ -531,9 +532,10 @@ def register_pages(backend: Any) -> None:
 
         with page():
             with ui.row().classes("w-full items-center gap-3"):
-                ui.label("开发、设计、验证任务共用一个处理位置，同一时间只处理一个；排队的按实际执行顺序标出第几位。"
+                ui.label("开发、设计、验证、集成任务共用一个处理位置，同一时间只处理一个；排队的按实际执行顺序标出第几位。"
                          ).classes("wb-muted")        # no page title: the tab above says it (user request 2026-12-19)
                 ui.space()
+                btn("新建集成", lambda: ui.navigate.to("/integrate/new"))
                 btn("新建验证", lambda: ui.navigate.to("/verify/new"))
                 btn("新建设计", lambda: ui.navigate.to("/design/new"))
                 btn("新建任务", lambda: ui.navigate.to("/new"), "primary")
@@ -581,7 +583,8 @@ def register_pages(backend: Any) -> None:
                     if st["tab"] != "current":
                         return
                     def board_of(url: str) -> str:
-                        return "design" if url.startswith("/design/") else "verify" if url.startswith("/verify/") else "dev"
+                        return ("design" if url.startswith("/design/") else "verify" if url.startswith("/verify/")
+                                else "integrate" if url.startswith("/integrate/") else "dev")
                     items = [it for it in backend.attention()      # the board chosen in the filter only
                              if not st["board"] or board_of(it["url"]) == st["board"]]
                     if not items:
@@ -2317,6 +2320,10 @@ def register_pages(backend: Any) -> None:
     # ================================================================== 验证板块 (web_verify.py)
     from orchestrator.web_verify import register_verify_pages
     register_verify_pages(backend, blocks)
+
+    # ================================================================== 集成板块 (web_integrate.py)
+    from orchestrator.web_integrate import register_integrate_pages
+    register_integrate_pages(backend, blocks)
 
 def _hm(iso: str) -> str:
     try:
