@@ -192,3 +192,15 @@ def test_codex_runs_unit_verification_at_medium_and_the_rest_at_the_configured_e
         ["xhigh", "high", "low"]
     claude = {"agents": {"agent2": {"cli": "claude", "step_effort": {"unit_verify": "low"}}}}
     assert spec_from_config(claude, "agent2", "unit_verify").effort is None   # Claude takes no effort option
+
+
+def test_codex_gets_the_extra_writable_folders(tmp_path):
+    """Lesson 109: add_dirs went to claude only, so codex (agent2) could not write outside its workdir, e.g. the
+    integration test's <工程>/aspice/swe.5 beside the integration worktree. Tried with codex-cli 0.177.4 (--add-dir)."""
+    from orchestrator.agents import StepPolicy, _codex_args
+    args = _codex_args(AgentSpec(cli="codex"), StepPolicy(codex_sandbox="workspace-write", add_dirs=["D:/a", "D:/b"]),
+                       tmp_path, tmp_path / "s.json", tmp_path / "o.json")
+    assert [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"] == ["D:/a", "D:/b"] and args[-1] == "-"
+    read_only = _codex_args(AgentSpec(cli="codex"), StepPolicy(add_dirs=["D:/a"]), tmp_path, tmp_path / "s.json",
+                            tmp_path / "o.json")
+    assert "--add-dir" not in read_only

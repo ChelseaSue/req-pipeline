@@ -131,6 +131,11 @@ def _codex_args(spec: AgentSpec, policy: StepPolicy, workdir: Path, schema_path:
         args += ["-m", spec.model]
     if spec.effort:                            # explicit, so it does not depend on each machine's ~/.codex/config.toml
         args += ["-c", f'model_reasoning_effort="{spec.effort}"']
+    if policy.codex_sandbox == "workspace-write":
+        # folders it may write besides the workdir (swit's workspace <工程>/aspice/swe.5 for the integration test);
+        # until 2026-12-23 only claude got them (lesson 109). A read-only sandbox reads everywhere anyway.
+        for d in policy.add_dirs:
+            args += ["--add-dir", d]
     for image in policy.images:                # one option each, joined with "=": a bare -i also takes the arguments after it
         if "," not in image:                   # codex splits the value at commas; such a file is only named in the prompt
             args.append(f"--image={image}")
