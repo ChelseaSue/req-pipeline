@@ -357,10 +357,10 @@ def test_develop_leaving_conflict_markers_blocks(env, repo):
 
 
 # ------------------------------------------------------------------ 4d: unit_verify
-def uv_edit(wd, module="button", failed=0, branch=1.0, gaps=(), deviation=(), stray=False, files=True):
+def uv_edit(wd, module="button", failed=0, branch=1.0, gaps=(), deviation=(), stray=False, files=True, swdd="docs/swdd"):
     import json as _json
-    (wd / "docs" / "swdd" / module).mkdir(parents=True, exist_ok=True)
-    (wd / "docs" / "swdd" / module / f"demo_{module}_Software_Detailed_Design_Document_EN.md").write_text("# SWDD\n", encoding="utf-8")
+    (wd / swdd / module).mkdir(parents=True, exist_ok=True)
+    (wd / swdd / module / f"demo_{module}_Software_Detailed_Design_Document_EN.md").write_text("# SWDD\n", encoding="utf-8")
     d = wd / UT / module
     (d / "test").mkdir(parents=True, exist_ok=True)
     (d / "test" / f"test_{module}.c").write_text("/* tests */\n", encoding="utf-8")
@@ -418,8 +418,9 @@ def test_unit_verify_failing_tests_go_back_to_develop_with_report(env, repo, fol
     if not folders_filled:                # left empty on the 项目信息 page: the defaults are protected just the same
         cfg["projects"]["demo"]["docs"]["swdd_dir"] = ""
         cfg["projects"]["demo"]["unit_test"] = {"root": "", "deliverables": False}
+    swdd = "docs/swdd" if folders_filled else projects.DEFAULT_SWDD_DIR      # aspice/swe.3 since 2026-12-23
     to_unit_verify(wf, store, rid, runner)
-    runner.results["unit_verify"] = lambda wd: uv_edit(wd, failed=2)
+    runner.results["unit_verify"] = lambda wd: uv_edit(wd, failed=2, swdd=swdd)
     wf.tick()
     req = store.load(rid)
     assert req["status"] == "develop" and req["counters"]["unit_verify_fail"] == 1
@@ -431,7 +432,7 @@ def test_unit_verify_failing_tests_go_back_to_develop_with_report(env, repo, fol
 
     def dev_touching_tests(wd):
         (wd / UT / "button" / "test" / "test_button.c").write_text("/* weakened */\n", encoding="utf-8")
-        (wd / "docs" / "swdd" / "button" / "extra.md").write_text("x", encoding="utf-8")
+        (wd / swdd / "button" / "extra.md").write_text("x", encoding="utf-8")
         return code_edit(wd, "int button(void) { return 7; }\n")
     runner.results["develop"] = dev_touching_tests
     wf.tick()

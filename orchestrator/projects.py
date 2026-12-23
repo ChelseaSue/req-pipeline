@@ -25,8 +25,8 @@ MODULE_ROOT_CANDIDATES = ("src", "Source", "source", "code", "app", "Sources")
 PREFERRED_DOC_DIRS = ("docs/", "doc/", "文档/", "design/")
 # keywords in file names, most specific first (the first keyword that matches decides the ranking)
 DOC_KINDS: dict[str, dict[str, Any]] = {
-    "srs": {"label": "SRS 软件需求规范", "keywords": ("srs", "软件需求", "需求规范", "需求", "requirement")},
-    "sad": {"label": "SAD 软件架构设计", "keywords": ("sad", "软件架构", "架构", "architecture")},
+    "srs": {"label": "软件需求规范", "keywords": ("srs", "软件需求", "需求规范", "需求", "requirement")},
+    "sad": {"label": "软件架构设计", "keywords": ("sad", "软件架构", "架构", "architecture")},
 }
 SKIP_DIRS = {"node_modules", "venv", "build", "out", "dist", "__pycache__", "worktrees"}
 SCAN_DEPTH, SCAN_MAX_DIRS, SCAN_MAX_REPOS = 3, 4000, 20
@@ -239,6 +239,23 @@ def unit_test_root(project: dict[str, Any]) -> str:
     return Path(str((project.get("unit_test") or {}).get("root") or "").strip() or DEFAULT_UNIT_TEST["root"]).as_posix()
 
 
+def it_root(project: dict[str, Any]) -> str:
+    """软件集成测试 folder (swit's workspace and deliverables), repository-relative (user request 2026-12-23)."""
+    return Path(str((project.get("integration_test") or {}).get("root") or "").strip() or DEFAULT_IT_ROOT).as_posix()
+
+
+def abs_dir(project: dict[str, Any], rel: str) -> str:
+    """A project folder setting as an absolute path in the repository's working copy."""
+    repo = project.get("repo") or ""
+    return (Path(repo) / rel).as_posix() if repo and rel else ""
+
+
+def doc_file(project: dict[str, Any], kind: str) -> str:
+    """The registered SRS / SAD (项目信息) as an absolute path in the working copy, "" when none."""
+    rel = (project.get("docs") or {}).get(kind) or ""
+    return abs_dir(project, rel)
+
+
 def _quote(path: str) -> str:
     return f'"{path}"' if " " in path else path
 
@@ -347,9 +364,10 @@ def repo_dir(repo: str | Path, path: str) -> str:
 
 
 def output_dirs(entry: dict[str, Any]) -> list[tuple[str, str]]:
-    """(label, folder) of the two folders the workflow writes to besides the sources."""
+    """(label, folder) of the three folders the workflow writes to besides the sources."""
     return [(SWDD_LABEL, (entry.get("docs") or {}).get("swdd_dir") or ""),
-            (SWUV_LABEL, (entry.get("unit_test") or {}).get("root") or "")]
+            (SWUV_LABEL, (entry.get("unit_test") or {}).get("root") or ""),
+            (SWIT_LABEL, (entry.get("integration_test") or {}).get("root") or "")]
 
 
 def dir_state(repo: str | Path, branch: str, path: str) -> str:
@@ -391,7 +409,8 @@ def last_commit(repo: str | Path, branch: str) -> str:
 
 
 def _swdd_dir(tracked: list[str]) -> str:
-    """Existing folder named swdd (any level) in the branch, else the default docs/swdd (created by unit_verify)."""
+    """Existing folder named swdd (any level) in the branch, else the default aspice/swe.3 (created when needed;
+    docs/swdd before 2026-12-23)."""
     for p in sorted(tracked):
         parts = p.split("/")
         for i, s in enumerate(parts[:-1]):
@@ -440,6 +459,7 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
         "docs": doc_info(repo, target),
         "swdd_dir": "", "swdd_default": _swdd_dir(tracked),         # left empty: the default is used
         "unit_test": {"root": "", "deliverables": False},
+        "integration_test": {"root": ""},
         "worktree_root": default_worktree_root(repo.name).as_posix(),
         "ids": {"product": "", "project": ""},
     })
@@ -477,10 +497,12 @@ def local_branches(repo: str | Path) -> list[str]:
     return [b for b in out.splitlines() if b]
 
 
-# The 编译与模块 card and the two output folders (SWDD / 单元验证) of the 项目信息 page: read fresh by the build gate / unit verification each time
-SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "unit_test.root", "worktree_root", "ids")
-DEFAULT_SWDD_DIR = "docs/swdd"
-SWDD_LABEL, SWUV_LABEL = "SWDD 软件详设", "SWUV 软件单元验证"      # names on the page and in messages
+# The 编译与模块 card and the output folders (详细设计 / 单元测试 / 集成测试) of the 项目信息 page: read fresh each time
+SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "unit_test.root", "integration_test.root", "worktree_root", "ids")
+DEFAULT_SWDD_DIR = "aspice/swe.3"           # like the design board's SWDD output (user decision 2026-12-23)
+DEFAULT_IT_ROOT = "aspice/swe.5"            # swit's workspace and deliverables, as the verification board had it
+# names on the page and in messages, without the SRS / SAD / SWDD / SWUV prefixes (user request 2026-12-23)
+SWDD_LABEL, SWUV_LABEL, SWIT_LABEL = "软件详细设计", "软件单元测试", "软件集成测试"
 # shared with the 验证板块 (user decision 2026-12-19: unit tests live in <工程>/aspice/swe.4/<模块>/ for both)
 DEFAULT_UNIT_TEST = {"root": "aspice/swe.4", "deliverables": False}
 
@@ -567,7 +589,7 @@ def detect_project(path: str | Path, home: Home) -> dict[str, Any]:
     if info["fatal"]:
         return {**info, "problems": [info["fatal"]], "note": s["note"]}
     entry = {k: info[k] for k in ("name", "repo", "branches", "target_branch", "worktree_root", "build",
-                                  "module_roots", "unit_test")}
+                                  "module_roots", "unit_test", "integration_test")}
     entry["docs"] = {"srs": info["docs"]["srs"]["suggested"], "sad": info["docs"]["sad"]["suggested"], "swdd_dir": ""}
     return {**entry, "fatal": "", "note": s["note"], "problems": info["problems"]}
 
@@ -592,18 +614,18 @@ def validate_project(entry: dict[str, Any], pending: set[str] | frozenset[str] =
     # The build command and the documents are optional (no command: develop recognises it or the gate is
     # skipped; no SRS / SAD: develop from the requirement and the code, and do not update documents).
     docs = entry.get("docs") or {}
-    for key, label in (("srs", "SRS"), ("sad", "SAD")):
+    for key, label in (("srs", DOC_KINDS["srs"]["label"]), ("sad", DOC_KINDS["sad"]["label"])):
         path = docs.get(key) or ""
         if not path:
             continue
         if not path.lower().endswith(".md"):
-            problems.append(f"{label} 在工作流里必须是 Markdown（.md）文件（Word 版在项目信息页保存时会转换）：{path}")
+            problems.append(f"{label}在工作流里必须是 Markdown（.md）文件（Word 版在项目信息页保存时会转换）：{path}")
         elif branch_ok and path not in pending and not gitops.exists_in(repo, branch, path):
-            problems.append(f"{label} 文件不存在（开发分支 {branch} 里没有）：{path}")
+            problems.append(f"{label}文件不存在（开发分支 {branch} 里没有）：{path}")
     for label, path in output_dirs(entry):
         state = dir_state(repo, branch if branch_ok else "", path)
         if state == "bad":
-            problems.append(f"{label}的目录要在仓库里面，写相对路径（例如 docs/swdd），不能是仓库根目录：{path}")
+            problems.append(f"{label}的目录要在仓库里面，写相对路径（例如 aspice/swe.3），不能是仓库根目录：{path}")
         elif state == "file":
             problems.append(f"{label}的目录不能用，这个路径（或它的上一级）已经是一个文件：{path}")
     # module roots and worktree root are optional: recognised in the branch / the default folder
@@ -670,7 +692,8 @@ def id_prefix(entry: dict[str, Any] | None, area: str, name: str) -> str:
 
 
 def save_project(home: Home, name: str, entry: dict[str, Any]) -> Path:
-    keep = ("repo", "target_branch", "worktree_root", "build", "docs", "module_roots", "unit_test", "ids", "push", "remote")
+    keep = ("repo", "target_branch", "worktree_root", "build", "docs", "module_roots", "unit_test", "integration_test",
+            "ids", "push", "remote")
     data = {k: entry[k] for k in keep if k in entry}
     home.projects_dir.mkdir(parents=True, exist_ok=True)
     path = home.projects_dir / f"{safe_name(name)}.yaml"

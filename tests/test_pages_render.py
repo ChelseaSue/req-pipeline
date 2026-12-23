@@ -317,15 +317,16 @@ def test_every_page_builds(server):
     assert "Traceback" not in text, text[-4000:]
 
 
-def test_every_page_has_the_four_blocks_and_the_current_project(server):
-    """UI v5 frame (2026-12-18): side bar 开发 / 设计 / 验证 / 集成 + 项目信息; 当前工程 in the top bar replaces
-    「录入使用的工程」 on the 项目信息 page; the blocks not built yet are greyed out, not links."""
+def test_every_page_has_the_four_blocks_and_no_current_project(server):
+    """UI v5 frame (2026-12-18): side bar 开发 / 设计 / 验证 / 集成 + 项目信息. The 当前工程 of the top bar was
+    removed (user request 2026-12-23): every new task chooses its 所属工程, by default the last one used."""
     base, ids, _ = server
     for u in ("/", "/new", "/project", "/stats", f"/req/{ids[0]}"):
         code, body = get(base + u)
         assert code == 200, u
-        for text in ("任务列表", "开发", "设计", "验证", "集成", "项目信息", "当前工程"):
+        for text in ("任务列表", "开发", "设计", "验证", "集成", "项目信息"):
             assert text in body, (u, text)
+        assert "当前工程" not in body and "wb-current-select" not in body, u
     assert "录入使用的工程" not in get(base + "/project")[1]
 
 
@@ -336,8 +337,10 @@ def test_one_task_list_for_every_board(server):
     dev = [i for i in ids if not i.startswith("DS-")]
     design = [i for i in ids if i.startswith("DS-")]
     body = get(base + "/")[1]
-    for text in ("任务列表", "板块", "新建设计", dev[0], design[2]):         # DS-003: a queued joint design
+    for text in ("任务列表", "板块", dev[0], design[2]):                    # DS-003: a queued joint design
         assert text in body, text
+    for gone in ("新建任务", "新建设计", "新建验证", "新建集成"):           # buttons removed (user request 2026-12-23)
+        assert gone not in body, gone
     only = get(base + "/?board=design")[1]
     assert design[2] in only and not any(f'"{i}"' in only for i in dev)
     code, landed = get(base + "/design?kind=swdd")                       # followed to /?board=design&kind=swdd
@@ -391,7 +394,7 @@ def test_the_verification_board_has_three_tabs_and_submits_in_one_step(server):
     stays on screen, each queued with one 提交并入队 (at the bottom right, 2026-12-20); 合格性测试 is a placeholder."""
     base, ids, _ = server
     body = get(base + "/")[1]
-    assert "/verify/new" in body and "新建验证" in body                    # the side bar block is a link now
+    assert "/verify/new" in body                                          # the side bar block is a link now
     body = get(base + "/verify/new")[1]                                    # followed to /verify/new/ut
     for text in ("软件单元测试", "软件集成测试", "软件合格性测试", "模块与详细设计", "提交并入队", "项待处理"):
         assert text in body, text
@@ -441,7 +444,7 @@ def test_the_id_rule_is_set_on_the_project_page_and_asked_for_by_new_tasks(serve
     base, _, _ = server
     for url in ("/design/new/srs", "/design/new/swdd", "/verify/new/ut", "/verify/new/it"):
         body = get(base + url)[1]
-        assert "当前工程还没有设置 ID 规则" in body, url
+        assert "所属工程还没有设置 ID 规则" in body, url
     for url in ("/design/new/srs", "/design/new/swdd", "/verify/new/it"):     # typed with the task (2026-12-20)
         assert "文档版本" in get(base + url)[1], url
 
@@ -451,7 +454,7 @@ def test_the_integration_board(server):
     (or 退回修改); a blocked task says why and offers 处理后继续; a failed push offers 重新推送."""
     base, ids, _ = server
     body = get(base + "/")[1]
-    assert "建设中，后续版本提供" not in body and "新建集成" in body
+    assert "建设中，后续版本提供" not in body and "/integrate/new" in body     # the side bar block
     ins = [i for i in ids if i.startswith("IN-")]
     pages = {i: get(base + f"/integrate/{i}")[1] for i in ins}
     confirm = next(b for b in pages.values() if "等待确认" in b)
@@ -493,3 +496,25 @@ def test_the_integration_board(server):
     assert "还没有选择分支" in empty and "wb-empty" in empty
     lst = get(base + "/?board=integrate")[1]
     assert "软件集成" in lst or "in-draft" in lst
+
+
+def test_project_documents_are_named_plainly_and_the_boards_read_them_from_project_info(server):
+    """User request 2026-12-23: 项目文档 without the SRS / SAD / SWDD / SWUV prefixes, 软件集成测试 added; the boards
+    show 项目信息's documents and folders read-only, and every new task has a 所属工程."""
+    base, _, _ = server
+    from orchestrator import projects          # the 项目信息 page draws its cards after loading: the names it uses
+    assert [projects.DOC_KINDS[k]["label"] for k in ("srs", "sad")] == ["软件需求规范", "软件架构设计"]
+    assert [label for label, _ in projects.output_dirs({})] == ["软件详细设计", "软件单元测试", "软件集成测试"]
+    sad = get(base + "/design/new/sad")[1]
+    # the demo project is written in projects.yaml: committed, not registered by itself
+    for text in ("所属工程", "项目信息里没有登记", "去项目信息登记", "生成后不自动登记", "完成后提交到开发分支"):
+        assert text in sad, text
+    swdd = get(base + "/design/new/swdd")[1]
+    assert "项目信息的软件详细设计目录" in swdd and "选择目录" not in swdd.split("项目根目录")[1].split("任务名称")[0]
+    it = get(base + "/verify/new/it")[1]
+    for text in ("所属工程", "项目信息里没有登记", "项目信息的软件集成测试目录", "路径要改请到「项目信息」"):
+        assert text in it, text
+    assert "项目信息的软件单元测试目录" in get(base + "/verify/new/ut")[1]
+    integ = get(base + "/integrate/new")[1]
+    assert "所属工程" in integ and "工程仓库" in integ and "去项目信息登记" in integ
+    assert "所属工程" in get(base + "/new")[1]

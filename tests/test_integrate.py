@@ -302,7 +302,7 @@ def test_problems_before_start(env):
     t["settings"]["version"] = "V 1"
     assert any("不能用作 git 标签" in x for x in iz.problems_before_start(t, p))
     assert iz.problems_before_start(t, {**p, "build": {}})[0].startswith("工程还没有编译命令")
-    assert iz.problems_before_start(t, None) == ["当前工程还没有登记：请先在「项目信息」里保存工程"]
+    assert iz.problems_before_start(t, None) == ["所属工程还没有登记：请先在「项目信息」里保存工程"]
 
 
 def test_the_boards_share_one_slot_and_one_task_list(env, tmp_path):

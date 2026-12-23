@@ -439,18 +439,17 @@ class Backend:
             self.set_ui_state(unsaved_repo=view["repo"])
 
     def default_project(self) -> str | None:
-        """The project new tasks go into (「当前工程」 in the top bar of every page); before one is set, the last one
-        used, else the first registered."""
+        """The 所属工程 a new task starts with: the last one used (chosen on a new-task page, a task submitted, the
+        项目信息 page saved), else the first registered. The 当前工程 of the top bar was removed (user request
+        2026-12-23): every task has its own project."""
         names = list(self.cfg()["projects"])
-        state = self.ui_state()
-        for name in (state.get("entry_project"), state.get("last_project")):
-            if name in names:
-                return name
-        return names[0] if names else None
+        last = self.ui_state().get("last_project")
+        return last if last in names else (names[0] if names else None)
 
-    def set_entry_project(self, name: str) -> None:
+    def use_project(self, name: str) -> None:
+        """Remember the project chosen on a new-task page as the default of the next one."""
         if name in self.cfg()["projects"]:
-            self.set_ui_state(entry_project=name)
+            self.set_ui_state(last_project=name)
 
     # ---------------------------------------------------------- UI v4 data (see webdata.py)
     def agent_names(self) -> dict[str, str]:
@@ -597,7 +596,8 @@ class Backend:
                 r, b = info["repo"], info["target_branch"]
                 gitops.ahead(*(partial(projects.doc_state, r, b, d["value"]) for d in info["docs"].values()),
                              partial(projects.dir_state, r, b, info["swdd_dir"]),
-                             partial(projects.dir_state, r, b, info["unit_test"].get("root") or ""))
+                             partial(projects.dir_state, r, b, info["unit_test"].get("root") or ""),
+                             partial(projects.dir_state, r, b, info["integration_test"].get("root") or ""))
             return info
 
     def _project_view(self, repo: str, target: str | None) -> dict[str, Any]:
@@ -607,7 +607,7 @@ class Backend:
         info["registered"], info["readonly"] = name or "", bool(name and name in self.handwritten())
         if entry and not info["fatal"]:
             info["name"] = name
-            for k in ("build", "worktree_root", "unit_test", "ids"):
+            for k in ("build", "worktree_root", "unit_test", "integration_test", "ids"):
                 if entry.get(k):
                     info[k] = entry[k]
             if "module_roots" in entry:               # may be left empty on purpose: recognised automatically
@@ -634,8 +634,9 @@ class Backend:
         entry = {**entry, "docs": dict(entry.get("docs") or {})}
         if entry["docs"].get("swdd_dir"):             # a full path inside the repository is stored as a relative one
             entry["docs"]["swdd_dir"] = projects.repo_dir(entry["repo"], entry["docs"]["swdd_dir"])
-        if (entry.get("unit_test") or {}).get("root"):
-            entry["unit_test"] = {**entry["unit_test"], "root": projects.repo_dir(entry["repo"], entry["unit_test"]["root"])}
+        for key in ("unit_test", "integration_test"):
+            if (entry.get(key) or {}).get("root"):
+                entry[key] = {**entry[key], "root": projects.repo_dir(entry["repo"], entry[key]["root"])}
         repo, branch, files = entry["repo"], entry.get("target_branch", ""), {}
         for kind in projects.DOC_KINDS:
             p = entry["docs"].get(kind) or ""

@@ -27,7 +27,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, projects
+from orchestrator import control, gitops, projects
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 
@@ -158,6 +158,39 @@ def out_dir(task: dict[str, Any], doc: str) -> str:
     """The output folder of one document of the task (joint design writes the SRS and the SAD to different
     folders); tasks from before per-document folders have only output_dir."""
     return ((task.get("output_dirs") or {}).get(doc) or task.get("output_dir") or "").strip()
+
+
+# the inputs a design task takes from 项目信息 (read-only on the page, user request 2026-12-23): key -> document
+PROJECT_INPUTS = {"srs": "srs", "sad_doc": "sad"}
+
+
+def bind_project(task: dict[str, Any], project: dict[str, Any] | None) -> dict[str, Any]:
+    """Point a design task at its project's 项目信息 (user request 2026-12-23): the root is the repository; the SRS
+    / SAD go into the registered file (updated in place, `targets`), else aspice/swe.1 / swe.2 (registered when
+    done); the SWDD into the project's 软件详细设计 folder; the registered SRS (for a SAD) / SAD (for an SWDD) is the
+    input. Done on the page and again when the task starts, so a later change in 项目信息 is followed. A task
+    without a registered project (made before 2026-12-23 for any folder) keeps its own paths."""
+    repo = (project or {}).get("repo") or ""
+    if not repo:
+        return task
+    task["root"] = Path(repo).as_posix()
+    outs, targets = {}, {}
+    for doc in docs_of(task["kind"]):
+        if doc == "swdd":
+            outs[doc] = projects.abs_dir(project, projects.swdd_dir(project, repo, project.get("target_branch") or ""))
+            continue
+        f = projects.doc_file(project, doc)
+        if f:
+            outs[doc], targets[doc] = Path(f).parent.as_posix(), Path(f).as_posix()
+        else:
+            outs[doc] = default_out(repo, doc)
+    task["output_dirs"], task["targets"] = outs, targets
+    inputs = task.setdefault("inputs", {})
+    for key, doc in PROJECT_INPUTS.items():
+        if key in input_keys(task["kind"]):
+            f = projects.doc_file(project, doc)
+            inputs[key] = {"paths": [f] if f else [], "candidates": [], "source": "项目信息" if f else ""}
+    return task
 
 
 def input_keys(kind: str) -> list[str]:
@@ -706,9 +739,12 @@ SWDD_SCHEMA = {
 
 
 def out_names(task: dict[str, Any], doc: str) -> dict[str, str]:
-    stem = safe_filename(f"{task['title']}_{doc.upper()}") or doc.upper()
-    return {"md": f"{stem}.md", "docx": f"{stem}.docx", "images_dir": f"{doc}_images", "stem": stem,
-            "trace": f"{stem}_追溯矩阵.xlsx"}
+    """File names of a document: the registered SRS / SAD's own (updated in place, its Word file next to it is
+    overwritten), else <名称>_SRS.md and so on."""
+    target = (task.get("targets") or {}).get(doc)
+    stem = Path(target).stem if target else (safe_filename(f"{task['title']}_{doc.upper()}") or doc.upper())
+    return {"md": Path(target).name if target else f"{stem}.md", "docx": f"{stem}.docx", "images_dir": f"{doc}_images",
+            "stem": stem, "trace": f"{stem}_追溯矩阵.xlsx"}
 
 
 def trace_path(task: dict[str, Any], doc: str) -> Path:
@@ -757,7 +793,10 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
             f"- 任务文件：{job_path.as_posix()}。先读它：只用里面列出的输入，按 decisions 处理缺口，不要提问，"
             "不要另找或替换输入文件。\n"
             f"- 输出：{out_md.as_posix()}；从源文档抽出的图放在 {(Path(out_dir(task, doc)) / names['images_dir']).as_posix()}。\n"
-            "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n\n"
+            + (f"- 输出文件已经存在，是这份{DOC_NAME[doc]}的上一版（工作台改前已备份）：在它的基础上更新，"
+               "已有条目沿用原来的编号，不要无故重新编号或删除仍然成立的内容。\n"
+               if (task.get("targets") or {}).get(doc) and out_md.is_file() else "")
+            + "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n\n"
             "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成了什么；"
             "`tbd_count` 正文里【TBD】的条数；`new_gaps` 生成中新发现的缺口（`item` 缺什么，`impact` 影响哪一章），没有就给空数组；"
             f"{extra}`notes` 其他需要人知道的事，没有就写空字符串。")
@@ -894,10 +933,52 @@ class DesignFlow:
         q = sorted((t for t in self.store.all() if t["status"] == "queued"), key=self.queue_key)
         return q[0] if q else None
 
+    def project(self, task: dict[str, Any]) -> dict[str, Any] | None:
+        """The registered project of the task (项目信息), None for an older task made for any folder."""
+        p = (self.cfg.get("projects") or {}).get(task.get("project") or "")
+        return p if p and p.get("repo") else None
+
     def start(self, task: dict[str, Any]) -> str:
-        to = task.pop("resume_to", None) or GEN[docs_of(task["kind"])[0]]
+        resume = task.pop("resume_to", None)
+        to = resume or GEN[docs_of(task["kind"])[0]]
+        p = self.project(task)
+        if p:                                       # 项目信息 as it is now (user request 2026-12-23)
+            bind_project(task, p)
+            problems = [x for x in problems_before_start(task) if "多个候选" not in x]
+            if problems:
+                self._fail(task, to, "项目信息不满足这个设计任务：" + "；".join(problems))
+                return f"{task['id']}: queued -> failed"
+        if not resume:
+            task["backup"] = self._backup(task)
         self.store.transition(task, to, "orchestrator", f"轮到该设计任务，开始{STATUS_LABEL[to]}")
         return f"{task['id']}: queued -> {to}"
+
+    def _backup(self, task: dict[str, Any]) -> str:
+        """Copy what this run overwrites -- the registered SRS / SAD with its Word file, pictures and 追溯矩阵, the
+        SWDD folders of the chosen modules -- to runs/<编号>/backup/<时间>/ (user decision 2026-12-23). "" when
+        there is nothing yet."""
+        import datetime as dt
+        dest = self.runs / task["id"] / "backup" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        copied = False
+        for doc in docs_of(task["kind"]):
+            folder = Path(out_dir(task, doc))
+            if doc == "swdd":
+                srcs = [folder / name for name, _ in module_list(task)]
+                files = [trace_path(task, "swdd")]
+            else:
+                names = out_names(task, doc)
+                srcs = [folder / names["images_dir"]]
+                files = [folder / names["md"], folder / names["docx"], folder / names["trace"]]
+            for s in srcs:
+                if s.is_dir():
+                    shutil.copytree(s, dest / doc / s.name, dirs_exist_ok=True)
+                    copied = True
+            for f in files:
+                if f.is_file():
+                    (dest / doc).mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(f, dest / doc / f.name)
+                    copied = True
+        return dest.as_posix() if copied else ""
 
     def tick(self) -> str | None:
         task = self.active()
@@ -1113,12 +1194,83 @@ class DesignFlow:
             res["docx"], res["render_warnings"] = docx.as_posix(), warn[:20]
         if task.get("trace") and not problems:
             problems += self._export_trace(task)
+        if not problems:
+            problems += self._publish(task)
         self.store.save(task)
         if problems:
             self._fail(task, "export", "；".join(problems))
             return
         done = "；".join(f"{DOC_NAME[d]}到 {out_dir(task, d)}" for d in docs_of(task["kind"]))
+        pub = (task.get("results") or {}).get("published") or {}
+        if pub.get("commit"):
+            done += f"；已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）"
+        if pub.get("registered"):
+            done += "；已登记到项目信息：" + "、".join(pub["registered"])
         self.store.transition(task, "done", "orchestrator", f"已输出{done}")
+
+    def _outputs(self, task: dict[str, Any]) -> list[Path]:
+        """Every file this run wrote: the Markdown, its Word file and pictures, the 追溯矩阵; the SWDD folders."""
+        results, out = task.get("results") or {}, []
+        for doc in docs_of(task["kind"]):
+            if doc == "swdd":
+                for name, _ in module_list(task):
+                    folder = Path(out_dir(task, "swdd")) / name
+                    out += [f for f in folder.rglob("*") if f.is_file()] if folder.is_dir() else []
+                tr = ((results.get("swdd") or {}).get("trace") or {}).get("xlsx")
+                out += [Path(tr)] if tr else []
+                continue
+            res = results.get(doc) or {}
+            for k in ("md", "docx"):
+                if res.get(k):
+                    out.append(Path(res[k]))
+            if (res.get("trace") or {}).get("xlsx"):
+                out.append(Path(res["trace"]["xlsx"]))
+            img = Path(out_dir(task, doc)) / out_names(task, doc)["images_dir"]
+            out += [f for f in img.rglob("*") if f.is_file()] if img.is_dir() else []
+        return [p for p in out if p.is_file()]
+
+    def _publish(self, task: dict[str, Any]) -> list[str]:
+        """The documents into the project's development branch (no push), and a new SRS / SAD registered in
+        项目信息 (user decisions 2026-12-23). docs.commit changes with the SRS / SAD, so development items in
+        progress start over by the existing rule. A project written in projects.yaml is not changed here."""
+        name, p = task.get("project") or "", self.project(task)
+        if not p:
+            return []
+        repo, branch = Path(p["repo"]), p.get("target_branch") or ""
+        files = {}
+        for f in self._outputs(task):
+            rel = projects.relative_in(repo, f)
+            if rel and not rel.endswith(".rendered.md") and not any(s.startswith(".") for s in rel.split("/")):
+                files[rel] = f.read_bytes()
+        pub: dict[str, Any] = {"branch": branch, "commit": "", "files": sorted(files), "registered": [],
+                               "backup": task.get("backup") or "", "note": ""}
+        task.setdefault("results", {})["published"] = pub
+        if not files or not branch:
+            return []
+        try:
+            before = gitops.rev(repo, branch)
+            sha = gitops.commit_files(repo, branch, files, f"[req-pipeline] {task['id']} 更新"
+                                      + "、".join(DOC_NAME[d] for d in docs_of(task["kind"])))
+        except gitops.GitError as e:
+            return [f"文档已生成，但提交到开发分支 {branch} 失败：{e}"]
+        pub["commit"] = sha if sha != before else ""
+        docs = dict(p.get("docs") or {})
+        for doc in ("srs", "sad"):
+            if doc in docs_of(task["kind"]) and not docs.get(doc):
+                rel = projects.relative_in(repo, (task["results"].get(doc) or {}).get("md") or "")
+                if rel:
+                    docs[doc] = rel
+                    pub["registered"].append(rel)
+        if pub["commit"] and {"srs", "sad"} & set(docs_of(task["kind"])):
+            docs["commit"] = pub["commit"][:12]          # new SRS / SAD content: part of the project's fingerprint
+        if docs != (p.get("docs") or {}):
+            if (self.h.projects_dir / f"{projects.safe_name(name)}.yaml").is_file():
+                projects.save_project(self.h, name, {**p, "docs": docs})
+                p["docs"] = docs
+            else:
+                pub["registered"] = []
+                pub["note"] = f"工程 {name} 写在 projects.yaml 里：文档已提交，但没有改它的登记，请手动更新 docs"
+        return []
 
     def _export_trace(self, task: dict[str, Any]) -> list[str]:
         """追溯矩阵 (.xlsx) of every document, from the Markdown, with the skills' build_trace_matrix.py and the chosen

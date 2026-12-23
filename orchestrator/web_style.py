@@ -34,7 +34,7 @@ a{color:var(--primary)}
 .wb-block.off{color:#A3AFC2;cursor:not-allowed}
 .wb-block.off:hover{background:transparent}
 
-/* top bar: the block's pages as tabs, the update notice, 当前工程 */
+/* top bar: the block's pages as tabs, the update notice */
 .wb-header{background:#fff!important;color:var(--text)!important;height:68px;border-bottom:1px solid var(--line);
   box-shadow:none!important;padding:0 32px}
 .wb-nav{height:68px;min-width:0;flex-shrink:1;overflow-x:auto;scrollbar-width:none}
@@ -42,7 +42,6 @@ a{color:var(--primary)}
   align-items:center;border-bottom:3px solid transparent}
 .wb-nav a.active{color:var(--primary);font-weight:700;border-bottom-color:var(--primary)}
 .wb-menu-btn{display:none!important;color:var(--text)!important;min-height:40px!important;padding:0 8px!important}
-.wb-current-select{width:220px}
 
 /* page */
 .wb-page{width:100%;max-width:1480px;margin:0 auto;padding:28px 32px 48px;gap:20px}
@@ -209,7 +208,7 @@ a{color:var(--primary)}
 @media (max-width: 900px){
   .wb-page{padding:16px 16px 32px}
   .wb-header{padding:0 8px} .wb-nav a{padding:0 8px;font-size:14px}
-  .wb-menu-btn{display:inline-flex!important} .wb-current-select{width:112px}
+  .wb-menu-btn{display:inline-flex!important}
   .wb-cols{flex-direction:column!important} .wb-cols > *{width:100%!important;max-width:100%!important}
   .wb-grid-2,.wb-grid-4{grid-template-columns:1fr!important}
   .wb-title{font-size:24px}

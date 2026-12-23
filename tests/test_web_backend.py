@@ -68,7 +68,7 @@ def test_register_rejects_broken_project(repo, home):
     d = detected(repo, home)
     d["docs"] = {**d["docs"], "sad": "docs/missing.md"}
     name, problems = Backend(home).register_project(d)
-    assert name is None and any("SAD 文件不存在" in p for p in problems)
+    assert name is None and any("软件架构设计文件不存在" in p for p in problems)
 
 
 # ------------------------------------------------------------------ submit / import

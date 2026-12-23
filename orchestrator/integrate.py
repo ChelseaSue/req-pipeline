@@ -169,8 +169,9 @@ def problems_before_start(task: dict[str, Any], project: dict[str, Any] | None) 
     out: list[str] = []
     inp, s = task.get("inputs") or {}, task.get("settings") or {}
     if not project or not project.get("repo"):
-        return ["当前工程还没有登记：请先在「项目信息」里保存工程"]
+        return ["所属工程还没有登记：请先在「项目信息」里保存工程"]
     repo = project["repo"]
+    inp = {**inp, "sad": project_sad(project, inp)}            # 项目信息's (user request 2026-12-23)
     if not projects.effective_build(project)[0]:
         out.append("工程还没有编译命令：请先在「项目信息 → 编译与模块」填写（或先在开发流程里做一次编译适配）")
     target = inp.get("target") or ""
@@ -319,12 +320,21 @@ DOCFIX_SCHEMA = {
 SUGGEST_FOR_KIND = {"unmapped": "input", "missing": "code", "excluded": "ignore", "target": "input", "review": "ignore"}
 
 
+def project_sad(project: dict[str, Any] | None, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The SAD input row of an integration: the one registered in 项目信息 (read-only on the page, user request
+    2026-12-23); a task from before keeps the SAD it chose when the project has none registered."""
+    f = projects.doc_file(project or {}, "sad")
+    if f:
+        return {"paths": [f], "candidates": [], "source": "项目信息"}
+    return dict((inputs or {}).get("sad") or {"paths": [], "candidates": [], "source": ""})
+
+
 def doc_paths(task: dict[str, Any], project: dict[str, Any]) -> dict[str, str]:
     """The SAD (the task's) and the SRS (the project's) a person may have changed from the review page: only Markdown
     files that exist -- the generators' incremental mode writes Markdown (a Word document is changed by hand)."""
     from orchestrator.steps import configured_docs
     out = {}
-    sad = next(iter((task.get("inputs") or {}).get("sad", {}).get("paths") or []), "")
+    sad = next(iter(project_sad(project, task.get("inputs")).get("paths") or []), "")
     srs = configured_docs(project).get("srs", "")
     if srs and not Path(srs).is_absolute():
         srs = (Path(project.get("repo") or ".") / srs).as_posix()
@@ -759,7 +769,7 @@ class IntegrateFlow:
             except ValueError:
                 return Path(path).as_posix()
             return cand.as_posix() if cand.exists() else Path(path).as_posix()
-        return [x if w.get("sad_edited") else in_wt(x) for x in (task["inputs"].get("sad") or {}).get("paths") or []]
+        return [x if w.get("sad_edited") else in_wt(x) for x in project_sad(p, task["inputs"]).get("paths") or []]
 
     def _step_unit_verify(self, task: dict[str, Any]) -> None:
         from orchestrator import scope
@@ -869,7 +879,7 @@ class IntegrateFlow:
             mode, rec = "regression", w.get("last_record") or rec
         reg_range = f"{(w.get('it_head') if not first else inp.get('base_commit')) or ''}..HEAD".lstrip(".")
         return {"id": task["id"], "kind": "it", "title": task["title"], "project": task["project"], "root": wt.as_posix(),
-                "out_dir": vz.default_out(repo, "it"),
+                "out_dir": vz.project_out(p, "it"),
                 "inputs": {"sad": {"paths": sad}, "templates_dir": inp.get("templates_dir") or {}, "map": inp.get("map") or {},
                            "components": comps, "template_files": inp.get("template_files") or {}},
                 "settings": {**s, "mode": mode or "full"},
@@ -884,7 +894,7 @@ class IntegrateFlow:
             self.store.transition(task, "release_build", "orchestrator", "按任务设置跳过集成测试")
             return
         p, w, wt = self.project(task), task["work"], self._wt(task)
-        out = Path(vz.default_out(p["repo"], "it"))
+        out = Path(vz.project_out(p, "it"))           # 项目信息's 软件集成测试 folder (user request 2026-12-23)
         out.mkdir(parents=True, exist_ok=True)
         if not w.get("it_rounds") and not w.get("it_mode"):
             sad = next(iter(self.it_task(task)["inputs"]["sad"]["paths"]), "")
@@ -975,7 +985,7 @@ class IntegrateFlow:
         from orchestrator import verify as vz
         p, w, wt = self.project(task), task["work"], self._wt(task)
         issues = w.get("it_issues") or []
-        out = Path(vz.default_out(p["repo"], "it"))
+        out = Path(vz.project_out(p, "it"))
         docs = doc_paths(task, p)
         lines = "\n".join(f"- `{x['id']}` {x.get('title', '')}" + (f"（组件 {x['component']}）" if x.get("component") else "")
                           + ("：**失败**" if x["verdict"] == "fail" else f"：**未执行**，{NOT_RUN_KIND.get(x.get('kind'), '')}")

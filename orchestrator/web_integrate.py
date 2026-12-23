@@ -67,7 +67,8 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         editing = base if (base and edit and base["status"] in ("draft", "failed", "cancelled", "it_review")) else None
         # 补充输入后重测: while the task waits for the review, only the map file and the component folders are saved
         inputs_only = bool(editing and editing["status"] == "it_review")
-        name = (base or {}).get("project") or backend.default_project() or ""
+        # the task's project (user request 2026-12-23): the last one used by default, another one from 所属工程
+        name = w.page_project((base or {}).get("project") or "") or ""
         project = backend.cfg()["projects"].get(name) or {}
         repo = project.get("repo") or ""
         h = backend.home
@@ -92,7 +93,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 return []
             out = []
             if not s.get("skip_it") and not projects.id_ready({"ids": s.get("ids")}):   # IDs of new IT cases
-                out.append("当前工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
+                out.append("所属工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
             return out + iz.problems_before_start(draft(), project or None)
 
         def row(key: str) -> dict[str, Any]:
@@ -116,11 +117,12 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             await load_commits()
             res = await run.io_bound(vz.scan_it, h, repo, project)
             st["scan"] = res
-            for key in ("sad", "templates_dir"):
-                r = row(key)
-                r["candidates"] = res[key]
-                if not (r.get("source") == "手动选择" and r.get("paths")):
-                    r["paths"], r["source"] = (res[key][:1], "脚本匹配") if len(res[key]) == 1 else ([], "")
+            inp["sad"] = iz.project_sad(project, inp)          # 项目信息's SAD, read-only here
+            r = row("templates_dir")
+            r["candidates"] = res["templates_dir"]
+            if not (r.get("source") == "手动选择" and r.get("paths")):
+                r["paths"], r["source"] = ((res["templates_dir"][:1], "脚本匹配") if len(res["templates_dir"]) == 1
+                                           else ([], ""))
             row("map")["candidates"] = res["map"]
             if not inp.get("components"):
                 await refresh_components()
@@ -262,6 +264,25 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                                 ui.label(x)
             return t
 
+        def sad_row() -> None:
+            """The SAD: 项目信息's, read-only (user request 2026-12-23)."""
+            paths = row("sad").get("paths") or []
+            with ui.element("tr"):
+                with ui.element("td"):
+                    ui.label("软件架构设计 *").classes("font-bold wb-nowrap")
+                with ui.element("td"):
+                    if paths:
+                        ui.label(rel(paths[0])).classes("wb-small").style("color:var(--text);overflow-wrap:anywhere"
+                                                                           ).tooltip(paths[0])
+                    else:
+                        ui.label("项目信息里没有登记").classes("wb-warn")
+                    ui.label("按集成分支上的版本读取").classes("wb-small")
+                with ui.element("td"):
+                    w.chip("项目信息" if paths else "缺少必需", "blue" if paths else "red")
+                with ui.element("td"):
+                    with ui.row().classes("gap-1 no-wrap wb-actions"):
+                        w.btn("在项目信息里修改" if paths else "去项目信息登记", lambda: ui.navigate.to("/project"), "link")
+
         def file_row(key: str, label: str, *, required: bool, folder: bool = False, types: tuple = (),
                      missing: str = "未找到", hint: str = "") -> None:
             r = inp.get(key) or {}
@@ -327,6 +348,10 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                     w.btn("预检", do_preview, icon="fact_check")
                 with w.section("本次版本", first=True):
                     with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
+                        with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
+                            w.project_picker(name, locked=bool(editing))
+                        with w.labeled("工程仓库", "w-full col-span-2", hint="SAD 和集成测试目录取自这个工程的项目信息"):
+                            w.readonly_box(repo or "未设置工程")
                         with w.labeled("目标分支 *", hint="合并进哪个分支"):
                             ui.select(list(dict.fromkeys(([target] if target else []) + refs_["local"])),
                                       value=target or None,
@@ -417,8 +442,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                     return
                 with w.section("输入资料", "有上个版本的测试记录：只对变更点做回归（SAD 有变化时走架构变更）；没有：全部用例都跑", first=True):
                     with table(("资料名称", "文件或目录", "来源 / 状态", "操作")):
-                        file_row("sad", "软件架构设计 SAD", required=True, types=(("SAD", "*.md *.docx *.doc"),),
-                                 hint="仓库里的 SAD 按集成分支上的版本读取")
+                        sad_row()
                         file_row("templates_dir", "SWE.5 模板目录", required=True, folder=True,
                                  hint="测试策略、用例、追溯矩阵、测试记录、回归测试记录、测试报告等模板（按文档名称识别）")
                         file_row("map", "目标机 map", required=False, types=(("map", "*.map"),),
@@ -531,7 +555,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         @ui.refreshable
         def body() -> None:
             if not repo:
-                w.banner("没有当前工程", "集成在登记过的工程上进行：请先在「项目信息」保存工程，再在右上角选它为当前工程。", "red")
+                w.banner("没有登记工程", "集成在登记过的工程上进行：请先在「项目信息」保存工程，再在「所属工程」里选它。", "red")
                 return
             if st["busy"]:
                 with ui.row().classes("items-center gap-3"):

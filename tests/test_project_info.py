@@ -77,6 +77,7 @@ def test_documents_are_looked_up_in_the_development_branch(tmp_path, home):
     assert srs["candidates"][-1]["path"].endswith(".docx")
     assert sad["value"] == "" and sad["candidates"] == [{"path": "docs/SAD.md", "in_branch": False}]
     assert not any("SAD" in p for p in info["problems"])                          # documents are optional
+    # the branch already has docs/swdd: an existing swdd folder wins over the default aspice/swe.3 (2026-12-23)
     assert info["swdd_dir"] == "" and info["swdd_default"] == "docs/swdd" and info["module_roots"] == ["src"]
     assert info["builds"][0]["label"] == "Makefile" and info["build"]["command"]
     assert projects.doc_state(r, "develop/v1", "docs/SRS.md") == "branch"
@@ -193,6 +194,13 @@ def test_entry_pages_preselect_the_last_project_and_flag_an_unsaved_one(repo, ho
     assert b.default_project() == "fresh" and b.unsaved_repo() == ""
     b.submit({"description": "x", "type": "功能需求", "verification_criteria": "y"}, "demo")
     assert b.default_project() == "demo"
+    # no 当前工程 in the top bar any more (2026-12-23): choosing a 所属工程 on a new-task page is the next default
+    b.use_project("aaa")
+    assert b.default_project() == "aaa"
+    b.use_project("not-registered")
+    assert b.default_project() == "aaa"
+    b.set_ui_state(entry_project="fresh")                       # stored by earlier versions: no longer decides
+    assert b.default_project() == "aaa"
 
 
 # ------------------------------------------------------------------ SWDD 软件详设 / SWUV 软件单元验证 folders
@@ -225,7 +233,7 @@ def test_output_folder_blocked_by_a_file_is_refused_before_anything_is_saved(rep
     write(Path(repo) / "taken", "x")
     d = {**detected(repo, home), "name": "demo", "unit_test": {"root": "taken/swuv", "deliverables": False}}
     name, problems, _ = Backend(home).save_project_info(d)
-    assert name is None and "SWUV 软件单元验证" in problems[0] and "已经是一个文件" in problems[0]
+    assert name is None and "软件单元测试" in problems[0] and "已经是一个文件" in problems[0]
     assert not (home.projects_dir / "demo.yaml").exists()
 
 
@@ -244,9 +252,11 @@ def test_empty_folders_are_saved_empty_and_not_created(repo, home):
     assert v["swdd_dir"] == "" and v["unit_test"]["root"] == "" and all(d["value"] == "" for d in v["docs"].values())
     d = {**detected(repo, home), "docs": {"srs": "", "sad": "", "swdd_dir": ""}, "unit_test": v["unit_test"]}
     assert b.save_project_info(d)[1] == [] and b.created_dirs == []
-    assert not (Path(repo) / "docs" / "swdd").exists() and not (Path(repo) / UT).exists()
+    assert not (Path(repo) / "aspice" / "swe.3").exists() and not (Path(repo) / UT).exists()
+    assert not (Path(repo) / projects.DEFAULT_IT_ROOT).exists()
     saved = b.cfg()["projects"]["demo"]
-    assert projects.swdd_dir(saved, repo, TARGET) == "docs/swdd" and projects.unit_test_root(saved) == UT
+    assert projects.swdd_dir(saved, repo, TARGET) == "aspice/swe.3" and projects.unit_test_root(saved) == UT
+    assert projects.it_root(saved) == "aspice/swe.5"                        # 软件集成测试 (user request 2026-12-23)
 
 
 def test_defaults_stored_by_earlier_versions_are_shown_empty_until_the_folder_exists(repo, home):
@@ -254,7 +264,8 @@ def test_defaults_stored_by_earlier_versions_are_shown_empty_until_the_folder_ex
     projects.save_project(home, "demo", {**detected(repo, home), "docs": {"srs": "docs/SRS.md", "swdd_dir": "docs/swdd"},
                                          "unit_test": {"root": UT, "deliverables": False}})
     v = b.project_view(str(repo))
-    assert v["swdd_dir"] == "" and v["unit_test"]["root"] == "" and v["docs"]["srs"]["value"] == "docs/SRS.md"
+    # docs/swdd was the default until 2026-12-23: a project that stored it keeps it (registered values do not change)
+    assert v["swdd_dir"] == "docs/swdd" and v["unit_test"]["root"] == "" and v["docs"]["srs"]["value"] == "docs/SRS.md"
     (Path(repo) / UT).mkdir(parents=True)
     assert b.project_view(str(repo))["unit_test"]["root"] == UT
 

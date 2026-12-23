@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import html
+import json
 import secrets
 from contextlib import contextmanager
 from functools import partial
@@ -91,8 +92,8 @@ def register_pages(backend: Any) -> None:
 
     # ================================================================== building blocks
     def frame(title: str, active: str) -> None:
-        """Every page: the side bar with the four blocks and 项目信息, the top bar with the block's pages, the update
-        notice and 当前工程 (the project new tasks go into)."""
+        """Every page: the side bar with the four blocks and 项目信息, the top bar with the block's pages and the
+        update notice. No 当前工程 any more (user request 2026-12-23): each new task chooses its 所属工程."""
         ui.page_title(f"{title} · 软件研发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
@@ -122,7 +123,6 @@ def register_pages(backend: Any) -> None:
                     ui.link(text, target).classes("active" if target == active else "")
             ui.space()
             update_notice()
-            current_project(active)
 
     def side_item(text: str, icon: str, target: str, on: bool) -> None:
         if not target:                          # a block that is not built yet
@@ -135,41 +135,41 @@ def register_pages(backend: Any) -> None:
             ui.icon(icon).classes("text-2xl")
             ui.label(text)
 
-    def current_project(active: str) -> None:
-        """当前工程: the project new tasks go into (it was 录入使用的工程 on the 项目信息 page). Changing it on 新建任务
-        reloads the form for the new project, after saying that what was typed there is lost."""
+    def goto_project(name: str) -> None:
+        """Reload a new-task page for another project (?project= of the address), keeping its other choices; the
+        next new task starts with it too."""
+        backend.use_project(name)
+        ui.run_javascript("const u = new URL(location.href); u.searchParams.set('project', %s); "
+                          "location.href = u.toString();" % json.dumps(name))
+
+    def page_project(own: str = "") -> str | None:
+        """The project a new-task page works on: ?project= of the address, else the task's own (修改配置), else the
+        last one used (user request 2026-12-23)."""
+        names = backend.cfg()["projects"]
+        q = ui.context.client.request.query_params.get("project", "")
+        return next((n for n in (q, own) if n and n in names), None) or backend.default_project()
+
+    def project_picker(name: str | None, locked: bool = False) -> None:
+        """所属工程 of a new task: the last one used by default, another registered one reloads the page for it after saying
+        that what was typed is lost (user request 2026-12-23: tasks of different projects each use their own
+        project's documents). `locked`: a task's own project when its configuration is changed."""
         names = list(backend.cfg()["projects"])
-        with ui.row().classes("items-center gap-3 no-wrap wb-current"):
-            ui.label("当前工程").classes("wb-muted wb-hide-narrow")
-            if not names:
-                btn("登记工程", lambda: ui.navigate.to("/project?new=1"), "soft")
+        if locked or not names:
+            readonly_box(name or "未设置工程")
+            return
+
+        def changed(e: Any) -> None:
+            if not e.value or e.value == name:
                 return
-            now = backend.default_project()
-
-            def switch(name: str) -> None:
-                backend.set_entry_project(name)
-                if active == "/new":
-                    ui.navigate.reload()
-                else:
-                    ui.notify(f"当前工程改为 {name}：新任务将录入到这个工程", type="positive")
-
-            def changed(e: Any) -> None:
-                if not e.value or e.value == backend.default_project():
-                    return
-                if active != "/new":
-                    switch(e.value)
-                    return
-                with ui.dialog() as dlg, ui.card().classes("wb-card gap-4").style("max-width:640px;width:92vw"):
-                    ui.label(f"切换到工程 {e.value}").classes("wb-h2 text-2xl")
-                    ui.label("新建任务页会按新工程重新加载，这里还没提交的输入会丢失。").classes("wb-pre")
-                    with ui.row().classes("w-full justify-end gap-3"):
-                        btn("返回", lambda: (dlg.close(), sel.set_value(now)))
-                        btn("切换", lambda: (dlg.close(), switch(e.value)), "primary")
-                dlg.props("persistent")
-                dlg.open()
-
-            sel = ui.select({n: n for n in names}, value=now, on_change=changed).props("outlined dense").classes(
-                "wb-current-select")
+            with ui.dialog() as dlg, ui.card().classes("wb-card gap-4").style("max-width:640px;width:92vw"):
+                ui.label(f"改为工程 {e.value}").classes("wb-h2 text-2xl")
+                ui.label("页面会按这个工程的项目信息重新加载，这里还没提交的输入会丢失。").classes("wb-pre")
+                with ui.row().classes("w-full justify-end gap-3"):
+                    btn("返回", lambda: (dlg.close(), sel.set_value(name)))
+                    btn("切换", lambda: (dlg.close(), goto_project(e.value)), "primary")
+            dlg.props("persistent")
+            dlg.open()
+        sel = ui.select({n: n for n in names}, value=name, on_change=changed).props("outlined dense").classes("w-full")
 
     def update_notice() -> None:
         """程序已更新 · 重启服务 in the header while the code on disk differs from the code this server runs."""
@@ -551,11 +551,7 @@ def register_pages(backend: Any) -> None:
             with ui.row().classes("w-full items-center gap-3"):
                 ui.label("开发、设计、验证、集成任务共用一个处理位置，同一时间只处理一个；排队的按实际执行顺序标出第几位。"
                          ).classes("wb-muted")        # no page title: the tab above says it (user request 2026-12-19)
-                ui.space()
-                btn("新建集成", lambda: ui.navigate.to("/integrate/new"))
-                btn("新建验证", lambda: ui.navigate.to("/verify/new"))
-                btn("新建设计", lambda: ui.navigate.to("/design/new"))
-                btn("新建任务", lambda: ui.navigate.to("/new"), "primary")
+                # no 新建… buttons here (user request 2026-12-23): each board's new-task page is its side bar entry
             stall_banner()
             with card("gap-5"):
                 def set_tab(v: str) -> None:
@@ -691,15 +687,16 @@ def register_pages(backend: Any) -> None:
         kind = kind if kind in KIND_LABEL else "requirement"
         tab = tab if tab in ("single", "batch") else "single"
         frame("新建任务", "/new")
-        project = backend.default_project()
+        project = page_project()
         problems = backend.project_problems(project) if project else ["未设置工程"]
+        keep = f"&{urlencode({'project': project})}" if project else ""
         with page():
             with card("gap-5"):
                 tabs({"single": "单条录入", "batch": "批量导入"}, tab,
-                     lambda v: ui.navigate.to(f"/new?tab={v}&kind={kind}"))
+                     lambda v: ui.navigate.to(f"/new?tab={v}&kind={kind}{keep}"))
                 if not project or problems:
                     with banner("未设置工程" if not project else f"工程 {project} 不可用",
-                                "在左下角「项目信息」登记工程，并在右上角「当前工程」里选中它，再新建任务。" if not project
+                                "在左下角「项目信息」登记工程，再在「所属工程」里选它。" if not project
                                 else "；".join(problems), "amber"):
                         btn("项目信息", lambda: ui.navigate.to("/project"))
                 if tab == "single":
@@ -717,10 +714,11 @@ def register_pages(backend: Any) -> None:
         fields = backend.fields(kind)
         with ui.row().classes("w-full items-end gap-8 wb-cols"):
             with labeled("所属工程", "w-[440px] max-w-full"):
-                readonly_box(project or "未设置工程")
+                project_picker(project)
             with labeled("任务类型", "w-auto"):
                 type_toggle({"requirement": "需求", "bug": "问题"}, kind,
-                            lambda k: ui.navigate.to(f"/new?tab=single&kind={k}"))
+                            lambda k: ui.navigate.to(f"/new?tab=single&kind={k}" + (f"&{urlencode({'project': project})}"
+                                                                                    if project else "")))
         ui.separator()
         id_field = next((f for f in fields if f["key"] == "source_req_id"), None)
         with ui.element("div").classes("wb-grid-2"):
@@ -765,10 +763,11 @@ def register_pages(backend: Any) -> None:
         state: dict[str, Any] = {"rows": [], "chosen": set(), "file": "", "problems": []}
         with ui.row().classes("w-full items-end gap-8 wb-cols"):
             with labeled("所属工程", "w-[440px] max-w-full"):
-                readonly_box(project or "未设置工程")
+                project_picker(project)
             with labeled("表格类型", "w-auto"):
                 type_toggle({"requirement": "需求表", "bug": "问题表"}, kind,
-                            lambda k: ui.navigate.to(f"/new?tab=batch&kind={k}"))
+                            lambda k: ui.navigate.to(f"/new?tab=batch&kind={k}" + (f"&{urlencode({'project': project})}"
+                                                                                   if project else "")))
             ui.space()
             btn("下载表格模板", lambda: ui.download.content(backend.template(kind), f"{label}表模板.xlsx"))
         ui.separator()
@@ -1582,7 +1581,7 @@ def register_pages(backend: Any) -> None:
                 save_top = btn("保存项目信息", lambda: save(), "primary")
             problems_box = ui.column().classes("w-full wb-box")
             with card():
-                with ui.row().classes("w-full items-center gap-3 no-wrap"):     # 当前工程 is in the top bar
+                with ui.row().classes("w-full items-center gap-3 no-wrap"):
                     ui.label("查看或编辑工程").classes("wb-inline-label")
                     ui.select({n: n for n in registered}, value=name if name in registered else None,
                               on_change=lambda e: ui.navigate.to(f"/project?name={e.value}") if e.value != name else None
@@ -1706,7 +1705,7 @@ def register_pages(backend: Any) -> None:
                     banner(f"工程 {v['registered']} 写在 projects.yaml 里", "页面只展示、不修改，请直接编辑该文件。", "blue")
                 elif not v["registered"]:
                     with banner("这个工程还没有登记", "检查下面识别出的信息（可以修改），然后点「保存项目信息」，"
-                                "保存后才能在右上角「当前工程」里选它。", "amber"):
+                                "保存后才能在新建任务的「所属工程」里选它。", "amber"):
                         btn("保存项目信息", lambda: save(), "primary")
             save_top.set_enabled(not v["readonly"])
             with box:
@@ -1767,17 +1766,22 @@ def register_pages(backend: Any) -> None:
                     with ui.row().classes("w-full items-center"):
                         ui.label("项目文档").classes("wb-h2 text-2xl grow")
                         if not v["readonly"]:
-                            ui.label("SRS / SAD 可以把 .md 或 .docx 文件直接拖到那一行").classes("wb-small")
+                            ui.label("软件需求规范、软件架构设计可以把 .md 或 .docx 文件直接拖到那一行").classes("wb-small")
                     for kind, d in v["docs"].items():
                         doc_block(kind, d)
                     st["w"]["swdd"] = dir_block(projects.SWDD_LABEL, v["swdd_dir"], v["swdd_default"])
                     st["w"]["ut"] = dir_block(projects.SWUV_LABEL, (v.get("unit_test") or {}).get("root", ""),
                                               projects.DEFAULT_UNIT_TEST["root"])
+                    st["w"]["it"] = dir_block(projects.SWIT_LABEL, (v.get("integration_test") or {}).get("root", ""),
+                                              projects.DEFAULT_IT_ROOT, per_module=False)
+                    ui.label("设计、开发、验证、集成各板块都直接使用这里登记的文档和目录（在那些页面上只读）；要换，只能在这里改。"
+                             ).classes("wb-small")
 
-        def dir_block(label: str, value: str, default: str) -> Any:
+        def dir_block(label: str, value: str, default: str, per_module: bool = True) -> Any:
             """Folder inside the repository: typed or picked; a missing one is created when the project is saved."""
             v = st["view"]
-            with form_row(label, f"仓库里的目录，每个模块一个子目录。可以手写或选择，不存在时保存后自动新建。留空时用 {default}，流程需要时再建。"
+            what = "仓库里的目录，每个模块一个子目录。" if per_module else "仓库里的目录（swit 的工作区和集成测试交付物）。"
+            with form_row(label, f"{what}可以手写或选择，不存在时保存后自动新建。留空时用 {default}，流程需要时再建。"
                                  "改这个目录不会让任务从头开始。", tag=True) as row:
                 with ui.row().classes("w-full items-center gap-3 no-wrap"):
                     box = ui.input(value=value, placeholder="未填写").props("outlined dense debounce=300").classes("grow")
@@ -1951,6 +1955,7 @@ def register_pages(backend: Any) -> None:
             st["w"]["last"].text = f"最新提交：{projects.last_commit(v['repo'], branch)}"
             v["swdd_dir"], ut = st["w"]["swdd"].value or "", st["w"]["ut"].value or ""      # keep what was typed
             v["unit_test"] = {**projects.DEFAULT_UNIT_TEST, **(v.get("unit_test") or {}), "root": ut}
+            v["integration_test"] = {**(v.get("integration_test") or {}), "root": st["w"]["it"].value or ""}
             render_docs()
             st["show_mods"]()
 
@@ -1969,6 +1974,7 @@ def register_pages(backend: Any) -> None:
                     "module_roots": roots_list(),
                     "unit_test": {**projects.DEFAULT_UNIT_TEST, **(v.get("unit_test") or {}),
                                   "root": (w["ut"].value or "").strip()},
+                    "integration_test": {**(v.get("integration_test") or {}), "root": (w["it"].value or "").strip()},
                     **({"ids": ids} if any((ids := gather_ids()).values()) else {})}
 
         def show_problems(problems: list[str]) -> None:
@@ -2331,7 +2337,7 @@ def register_pages(backend: Any) -> None:
     blocks = SimpleNamespace(
         frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, section=section, tabs=tabs,
         confirm_dialog=confirm_dialog, error_box=error_box, dialog_head=dialog_head, native_pick=native_pick,
-        stall_banner=stall_banner)
+        stall_banner=stall_banner, readonly_box=readonly_box, project_picker=project_picker, page_project=page_project)
     register_design_pages(backend, blocks)
 
     # ================================================================== 验证板块 (web_verify.py)

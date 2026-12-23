@@ -74,6 +74,27 @@ def default_out(base: str | Path, kind: str) -> str:
     return (Path(base) / OUT[kind]).as_posix() if str(base).strip() else ""
 
 
+def project_out(project: dict[str, Any], kind: str) -> str:
+    """The output folder from 项目信息 (user request 2026-12-23): 软件单元测试 / 软件集成测试, absolute."""
+    rel = projects.unit_test_root(project) if kind == "ut" else projects.it_root(project)
+    return projects.abs_dir(project, rel)
+
+
+def bind_project(task: dict[str, Any], project: dict[str, Any] | None) -> dict[str, Any]:
+    """Point a verification task at its project's 项目信息 (user request 2026-12-23): the root is the repository,
+    the output is 软件单元测试 / 软件集成测试, an integration test's SAD is the registered one. Done on the page and
+    again when the task starts. A task without a registered project keeps its own paths."""
+    repo = (project or {}).get("repo") or ""
+    if not repo or task.get("kind") not in OUT:
+        return task
+    task["root"], task["out_dir"] = Path(repo).as_posix(), project_out(project, task["kind"])
+    if task["kind"] == "it":
+        f = projects.doc_file(project, "sad")
+        task.setdefault("inputs", {})["sad"] = {"paths": [f] if f else [], "candidates": [],
+                                                "source": "项目信息" if f else ""}
+    return task
+
+
 def _walk(root: Path, exts: tuple[str, ...], limit: int = 20_000) -> list[Path]:
     """Files with these extensions under `root`, build output folders included (a map file lives in Debug/), but
     not version control, dependency or test-tool folders."""
@@ -118,10 +139,14 @@ def is_swdd_name(name: str) -> bool:
 
 
 def find_swdd(root: str | Path, module: str, project: dict[str, Any] | None = None) -> list[str]:
-    """SWDD candidates of a module: <root>/aspice/swe.3/<模块>/ first (设计 → 软件详细设计 writes there), then a
-    folder named after the module under the project's SWDD folder, then under any folder named swdd."""
+    """SWDD candidates of a module. With the project: only <软件详细设计目录>/<模块>/ of 项目信息 (user request
+    2026-12-23). Without (a folder that is no registered project): <root>/aspice/swe.3/<模块>/ first, then the
+    module's folder under any folder named swdd."""
     root = Path(root)
     hits: list[Path] = []
+    if project and project.get("repo"):
+        d = Path(projects.abs_dir(project, projects.swdd_dir(project, project["repo"], project.get("target_branch") or ""))) / module
+        return sorted(p.as_posix() for p in d.glob("*.md") if is_swdd_name(p.name)) if d.is_dir() else []
     d = root / SWDD_OUT / module
     if d.is_dir():
         hits += sorted(p for p in d.glob("*.md") if is_swdd_name(p.name))
@@ -479,13 +504,13 @@ class VerifyStore:
 
     def create(self, *, kind: str, title: str, root: str, out_dir: str, inputs: dict[str, Any],
                settings: dict[str, Any] | None = None, regression: dict[str, Any] | None = None,
-               actor: str = "human") -> dict[str, Any]:
+               actor: str = "human", project: str = "") -> dict[str, Any]:
         if kind not in CREATABLE:
             raise ValueError(kind)
         with self._lock:
             nums = [int(m.group(2)) for p in self.dir.iterdir() if (m := ID_RE.match(p.name)) and m.group(1) == PREFIX[kind]]
             vid = f"{PREFIX[kind]}-{(max(nums) + 1) if nums else 1:03d}"
-            task = {"id": vid, "kind": kind, "title": title.strip() or Path(root).name, "project": "",
+            task = {"id": vid, "kind": kind, "title": title.strip() or Path(root).name, "project": project,
                     "root": Path(root).as_posix() if root else "", "out_dir": Path(out_dir).as_posix() if out_dir else "",
                     "inputs": inputs, "settings": settings or {}, "regression": regression or {}, "status": "draft",
                     "history": [], "runs": [], "results": {}, "created_at": now_iso()}
@@ -773,8 +798,21 @@ class VerifyFlow:
         q = sorted((t for t in self.store.all() if t["status"] == "queued"), key=self.queue_key)
         return q[0] if q else None
 
+    def project(self, task: dict[str, Any]) -> dict[str, Any] | None:
+        """The registered project of the task (项目信息), None for an older task made for any folder."""
+        p = (self.cfg.get("projects") or {}).get(task.get("project") or "")
+        return p if p and p.get("repo") else None
+
     def start(self, task: dict[str, Any]) -> str:
         to = task.pop("resume_to", None) or GEN[task["kind"]]
+        p = self.project(task)
+        if p:                                       # 项目信息 as it is now (user request 2026-12-23)
+            bind_project(task, p)
+            problems = problems_before_start(task)
+            if problems:
+                task["failed_step"], task["fail_reason"] = to, "项目信息不满足这个验证任务：" + "；".join(problems)
+                self.store.transition(task, "failed", "orchestrator", task["fail_reason"])
+                return f"{task['id']}: queued -> failed"
         self.store.transition(task, to, "orchestrator", f"轮到该验证任务，开始{STATUS_LABEL[to]}")
         return f"{task['id']}: queued -> {to}"
 

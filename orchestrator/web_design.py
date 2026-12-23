@@ -128,6 +128,12 @@ def register_design_pages(backend: Any, w: Any) -> None:
             ui.navigate.to("/design/new")
             return
         w.frame(dz.KIND_TITLE[kind], "/design/new")
+        # the task's project (user request 2026-12-23): its 项目信息 gives the root, the SRS / SAD and the output
+        # folders, read-only here; an older task made for any folder is matched to a project by its root
+        own_project = (base or {}).get("project") or (backend.project_by_repo(base["root"]) if base and base.get("root")
+                                                       else "") or ""
+        pname = w.page_project(own_project)
+        cur = backend.cfg()["projects"].get(pname or "") or {}
         st: dict[str, Any] = {
             "root": base["root"] if base else "", "title": base["title"] if base else "",
             "output": {d: dz.out_dir(base, d) for d in dz.docs_of(kind)} if base else {d: "" for d in dz.docs_of(kind)},
@@ -136,12 +142,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
             "prefix": base.get("prefix", "") if base else "", "remember": True, "scope_box": None,
             "ids": projects.id_scheme(base) if base else {},
             "version": (base.get("version") or "V0.1") if base else "V0.1",
-            "auto": {"title": "", "prefix": "", **{d: "" for d in dz.docs_of(kind)}}}   # what the page filled in itself
-        if not st["root"]:                            # default: the 当前工程's folder (user decision 2026-12-19)
-            cur = backend.cfg()["projects"].get(backend.default_project() or "") or {}
-            st["root"] = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
-        if not projects.id_ready({"ids": st["ids"]}):   # the ID rule is set on the 项目信息 page of the 当前工程
-            st["ids"] = projects.id_scheme(backend.cfg()["projects"].get(backend.default_project() or "") or {})
+            "targets": {}, "auto": {"title": "", "prefix": ""}}   # what the page filled in itself
+        st["root"] = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
+        st["ids"] = projects.id_scheme(cur)            # the ID rule of the task's project (项目信息)
         editing = base if (base and edit and base["kind"] == kind and base["status"] in ("draft", "failed", "cancelled")) else None
         # scope decisions: the ones remembered for the root, under the task's own; the ones changed on this page
         # survive a scan of another root
@@ -151,32 +154,42 @@ def register_design_pages(backend: Any, w: Any) -> None:
         has_scope = bool(dz.decision_keys(kind, {"code_root": {"paths": ["*"]}}))
         submit_text = "保存并入队" if editing else "提交并入队"
 
+        def bind() -> None:
+            """Root, output folders, the registered SRS / SAD it updates and its inputs from 项目信息."""
+            t = {"kind": kind, "inputs": st["inputs"]}
+            dz.bind_project(t, cur)
+            st["inputs"], st["targets"] = t["inputs"], t.get("targets") or {}
+            st["output"].update(t.get("output_dirs") or {})
+
         def draft() -> dict[str, Any]:
             """The task as configured so far: what problems_before_start checks before it may be queued."""
             return {"kind": kind, "root": st["root"], "word": st["word"], "trace": st["trace"], "prefix": st["prefix"],
+                    "project": pname or "", "targets": st["targets"],
                     "inputs": {k: v for k, v in st["inputs"].items() if k in dz.input_keys(kind)},
                     "decisions": st["decisions"],
                     "output_dirs": {d: v.strip() for d, v in st["output"].items() if (v or "").strip()}}
 
         def problems() -> list[str]:
-            out = [] if st["root"] and Path(st["root"]).is_dir() else ["请先选择存在的项目根目录"]
+            out = [] if st["root"] and Path(st["root"]).is_dir() else ["请先在「项目信息」登记工程，并在「所属工程」里选它"]
+            for key, doc in dz.PROJECT_INPUTS.items():
+                if key in dz.required_inputs(kind, st["word"], st["trace"]) and not (st["inputs"].get(key) or {}).get("paths"):
+                    out.append(f"项目信息里没有登记{projects.DOC_KINDS[doc]['label']}：请先到「项目信息」登记")
             if not projects.doc_version(st["version"]):
                 out.append("文档版本要写成 V0.1 这样的格式（草稿用 0.Y，正式发布用 X.Y）")
             if not projects.id_ready({"ids": st["ids"]}):
-                out.append("当前工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
+                out.append("所属工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
             return out + dz.problems_before_start(draft())
 
         async def do_scan() -> None:
-            root = (root_in.value or "").strip()
-            if not root:
-                ui.notify("先选择项目根目录", type="warning")
+            if not st["root"]:
+                ui.notify("先在「项目信息」登记工程", type="warning")
                 return
-            st["root"], st["busy"] = Path(root).as_posix(), True
+            st["busy"] = True
             inputs_table.refresh()
-            cur = backend.cfg()["projects"].get(backend.default_project() or "") or {}
             res = await run.io_bound(dz.scan, kind, st["root"], cur)
             st["busy"], st["error"], st["autosar"] = False, res["error"], res["autosar"]
             st["inputs"] = dz.merge_scan(st["inputs"], res["inputs"])
+            bind()                                    # the SRS / SAD rows: 项目信息's, not what the scan found
             for key, path in dz.remembered_templates(backend.home).items():   # company forms live outside the project
                 row = st["inputs"].get(key)
                 if row is not None and not row.get("paths") and len(row.get("candidates") or []) <= 1:
@@ -185,34 +198,17 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                **{k: v for k, v in st["decisions"].items() if k not in dz.DECISIONS or k in st["touched"]}}
             # name and output folder follow the root unless the user typed them (a scan of another root once kept
             # the first project's output folder)
-            # default name: 当前工程 + the kind, e.g. "demo软件需求设计" (user rule 2026-12-19); the folder name
+            # default name: the project + the kind, e.g. "demo软件需求设计" (user rule 2026-12-19); the folder name
             # when no project is registered
-            title = f"{backend.default_project() or Path(st['root']).name}{dz.KIND_TITLE[kind]}"
+            title = f"{pname or Path(st['root']).name}{dz.KIND_TITLE[kind]}"
             if not (title_in.value or "").strip() or title_in.value == st["auto"]["title"]:
                 title_in.value = st["title"] = st["auto"]["title"] = title
             if prefix_in is not None:                # SWDD file prefix: the project's name, like the workflow's SWDD
-                prefix = backend.default_project() or Path(st["root"]).name
+                prefix = pname or Path(st["root"]).name
                 if not (prefix_in.value or "").strip() or prefix_in.value == st["auto"]["prefix"]:
                     prefix_in.value = st["prefix"] = st["auto"]["prefix"] = prefix
-            # default output: <当前工程目录>/aspice/swe.1 (SRS) / swe.2 (SAD) / swe.3 (SWDD); the root without a project
-            for d in dz.docs_of(kind):
-                output = dz.default_out(cur.get("repo") or st["root"], d)
-                box = out_ins[d]
-                if not (box.value or "").strip() or box.value == st["auto"][d]:
-                    box.value = st["output"][d] = st["auto"][d] = output
             inputs_table.refresh()
-
-        async def pick_root() -> None:
-            chosen = await w.native_pick(folder_picker.pick_folder, "选择项目根目录", root_in.value or None)
-            if chosen:
-                root_in.value = Path(chosen).as_posix()
-                await do_scan()
-
-        async def pick_output(doc: str) -> None:
-            chosen = await w.native_pick(folder_picker.pick_folder, f"选择{dz.DOC_NAME[doc]}的输出目录",
-                                         out_ins[doc].value or root_in.value or None)
-            if chosen:
-                out_ins[doc].value = Path(chosen).as_posix()
+            outputs.refresh()
 
         async def pick_input(key: str, add: bool = False) -> None:
             spec = dz.INPUTS[key]
@@ -267,12 +263,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
             actions.refresh()
 
         async def submit() -> None:
-            root = (root_in.value or "").strip()
-            if not root or not Path(root).is_dir():
-                ui.notify("请先选择存在的项目根目录", type="warning")
-                return
-            st["root"] = Path(root).as_posix()
-            st["output"].update({d: (out_ins[d].value or "").strip() for d in dz.docs_of(kind)})
+            root = st["root"]
+            bind()                                    # 项目信息 as it is now
             st["title"] = (title_in.value or "").strip()
             st["prefix"] = (prefix_in.value or "").strip() if prefix_in is not None else ""
             probs = problems()
@@ -293,14 +285,16 @@ def register_design_pages(backend: Any, w: Any) -> None:
             extra = {"prefix": st["prefix"]} if prefix_in is not None else {}
             inputs, decisions = draft()["inputs"], dict(st["decisions"])
             if editing:
-                t = flow().update_draft(editing["id"], title=st["title"] or Path(root).name, project="",
-                                        root=st["root"], output_dirs=outs, output_dir="", word=st["word"],
+                t = flow().update_draft(editing["id"], title=st["title"] or Path(root).name, project=pname or "",
+                                        targets=st["targets"], root=st["root"], output_dirs=outs, output_dir="", word=st["word"],
                                         trace=st["trace"], inputs=inputs, decisions=decisions, ids=st["ids"],
                                         version=projects.doc_version(st["version"]), **extra)
             else:                                     # the source is just the folder (user decision 2026-12-19)
-                t = store().create(kind=kind, title=st["title"], project="", root=st["root"], output_dirs=outs,
+                t = store().create(kind=kind, title=st["title"], project=pname or "", root=st["root"], output_dirs=outs,
                                    word=st["word"], trace=st["trace"], inputs=inputs, decisions=decisions,
                                    ids=st["ids"], version=st["version"], **extra)
+                t["targets"] = st["targets"]
+                store().save(t)
             try:
                 flow().confirm(t["id"], decisions, st["remember"])
             except dz.ActionError as e:               # e.g. a file removed meanwhile: the task stays a draft
@@ -364,6 +358,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         if spec.get("pick"):
                             pick_row(key, spec, row, paths, cands, key in required)
                             continue
+                        if key in dz.PROJECT_INPUTS:          # read-only: 项目信息's (user request 2026-12-23)
+                            project_row(key, spec, paths, key in required)
+                            continue
                         # optional, nothing found, no fixed consequence: TBD or 本期不涉及, chosen per row (user
                         # decision 2026-12-19)
                         choosable = (not paths and len(cands) <= 1 and key not in required
@@ -422,6 +419,44 @@ def register_design_pages(backend: Any, w: Any) -> None:
                          ).classes("wb-small")
             scope.refresh()                           # 棕地重构边界 is asked only with 已有源码目录
             actions.refresh()
+
+        def project_row(key: str, spec: dict[str, Any], paths: list[str], required_: bool) -> None:
+            """An input taken from 项目信息 (the registered SRS / SAD): shown, changed only there."""
+            with ui.element("tr"):
+                with ui.element("td"):
+                    ui.label(spec["label"] + (" *" if required_ else "")).classes("font-bold wb-nowrap")
+                with ui.element("td"):
+                    if paths:
+                        ui.label(rel(paths[0])).classes("wb-small").style("color:var(--text);overflow-wrap:anywhere"
+                                                                           ).tooltip(paths[0])
+                    else:
+                        ui.label("项目信息里没有登记" + ("" if required_ else "：不核对")).classes(
+                            "wb-warn" if required_ else "wb-muted")
+                with ui.element("td"):
+                    w.chip("项目信息" if paths else ("缺少必需" if required_ else "可选"),
+                           "blue" if paths else ("red" if required_ else "grey"))
+                with ui.element("td"):
+                    with ui.row().classes("gap-1 no-wrap wb-actions"):
+                        w.btn("在项目信息里修改" if paths else "去项目信息登记", lambda: ui.navigate.to("/project"), "link")
+
+        @ui.refreshable
+        def outputs() -> None:
+            """Where the documents go: 项目信息's (read-only, user decisions 2026-12-23)."""
+            branch = cur.get("target_branch") or ""
+            for d in dz.docs_of(kind):
+                out = st["output"].get(d) or ""
+                if d == "swdd":
+                    text = f"{rel(out) or out}/<模块>/：项目信息的软件详细设计目录；已有的原地更新，改前备份"
+                elif st["targets"].get(d):
+                    text = f"{rel(st['targets'][d])}：更新项目信息登记的这份文档，改前备份；同名 Word 覆盖"
+                else:
+                    text = (f"{rel(out) or out}/{dz.out_names({'title': st['title'] or dz.KIND_TITLE[kind]}, d)['md']}："
+                            + ("项目信息里还没有登记；工程写在 projects.yaml 里，生成后不自动登记，请手动更新"
+                               if pname in backend.handwritten() else "项目信息里还没有登记，生成后自动登记"))
+                with w.labeled(dz.DOC_NAME[d]):
+                    w.readonly_box(text)
+            ui.label(f"完成后提交到开发分支 {branch}（不推送）；备份在任务的运行目录。路径要改请到「项目信息」。"
+                     if branch else "路径要改请到「项目信息」。").classes("wb-small")
 
         @ui.refreshable
         def pick_chip(key: str = "modules") -> None:
@@ -499,6 +534,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         on_change=lambda e: st.update(remember=bool(e.value)))
             actions.refresh()
 
+        scanned = any(k not in dz.PROJECT_INPUTS for k in st["inputs"])     # before bind() adds the 项目信息 rows
+        bind()
         skills = " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(kind))
         back_to = f"/design/{base['id']}" if base else ""
         with w.page():
@@ -519,13 +556,11 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 prefix_in = None
                 with w.section("任务", first=True):
                     with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
+                        with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
+                            w.project_picker(pname, locked=bool(editing))
                         with w.labeled("项目根目录", "w-full col-span-2",
-                                       hint="从这里识别模块和 SAD" if kind == "swdd" else "脚本从这里开始识别输入文件"):
-                            with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                                root_in = ui.input(placeholder=r"例如 D:\work\fw\docs", value=st["root"]).props(
-                                    "outlined dense").classes("grow")
-                                root_in.on("keydown.enter", do_scan)
-                                w.btn("选择目录", pick_root)
+                                       hint="所属工程的仓库，" + ("从这里识别模块" if kind == "swdd" else "脚本从这里开始识别输入文件")):
+                            w.readonly_box(st["root"] or "未设置工程")
                         with w.labeled("任务名称", hint="用作文档标题和文件名"):
                             title_in = ui.input(placeholder="例如：诊断服务", value=st["title"],
                                                 on_change=lambda e: st.update(title=e.value or "")).props(
@@ -537,7 +572,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         if kind == "swdd":
                             with w.labeled("文档前缀", "w-full col-span-2",
                                            hint="文件名：前缀_模块_Software_Detailed_Design_Document_EN.md"):
-                                prefix_in = ui.input(placeholder="默认用当前工程名", value=st["prefix"],
+                                prefix_in = ui.input(placeholder="默认用工程名", value=st["prefix"],
                                                      on_change=lambda e: st.update(prefix=e.value or "")).props(
                                     "outlined dense").classes("w-full")
                     with w.labeled("ID 规则"):
@@ -545,7 +580,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                     f"{st['ids']['product']}-{dz.ID_AREA[kind]}-{st['ids']['project']}-"
                                     f"{'<组件>' if kind == 'sad' else '<模块>'}-00001；在「项目信息」里修改"
                                     if projects.id_ready({"ids": st["ids"]}) else
-                                    "当前工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写")
+                                    "所属工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写")
                         ui.label(ids_text).classes("wb-small" if projects.id_ready({"ids": st["ids"]}) else "wb-small wb-warn")
                 with w.section("模块与资料" if kind == "swdd" else "输入文档",
                                "模块按模块根目录识别（项目信息里设置，没设置时自动识别），每个模块单独生成一份 SWDD"
@@ -556,17 +591,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         with st["scope_box"]:
                             scope()
                 with w.section("输出", "Word 选了公司模板时套用模板的封面、修订页和样式，不选按内置版式生成；追溯矩阵需要对应的追溯矩阵模板"):
-                    out_ins: dict[str, Any] = {}
-                    for d in dz.docs_of(kind):
-                        label = "输出目录" if len(dz.docs_of(kind)) == 1 else f"{d.upper()} 输出目录"
-                        where = "每个模块写到其下的同名子目录，不会提交" if d == "swdd" else "生成的文档直接写到这里，不会提交"
-                        with w.labeled(label, hint=where):
-                            with ui.row().classes("w-full items-center gap-3 no-wrap").style("max-width:900px"):
-                                out_ins[d] = ui.input(placeholder=f"例如 D:/work/fw/{dz.DOC_OUT[d]}", value=st["output"][d],
-                                                      on_change=lambda e, d=d: (st["output"].update({d: e.value or ""}),
-                                                                                actions.refresh())).props(
-                                    "outlined dense").classes("grow")
-                                w.btn("选择目录", lambda _=None, d=d: pick_output(d))
+                    outputs()
                     with w.labeled("交付格式"):
                         with ui.row().classes("items-center gap-6"):
                             ui.checkbox("Markdown", value=True).props("disable")
@@ -587,7 +612,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         if not ok_:
                             w.banner(f"缺少 {t_}", n_, "amber")
                 ui.separator()
-                ui.label(("追溯矩阵覆盖输出目录下的全部模块。提交后按顺序为每个模块生成一份 SWDD，输出目录里已有的原地更新。")
+                ui.label(("追溯矩阵覆盖输出目录下的全部模块。提交后按顺序为每个模块生成一份 SWDD，已有的原地更新。")
                          if kind == "swdd"
                          else "提交前核对 Word 模板的版本。提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
                          ).classes("wb-muted")
@@ -595,7 +620,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     if base:
                         w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(back_to))
                     actions()
-        if st["root"] and not st["inputs"]:
+        if st["root"] and not scanned:
             ui.timer(0.1, do_scan, once=True)
 
     @ui.page("/design/docs")
@@ -798,9 +823,18 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 with w.banner("任务已取消", "已经写到输出目录的文档保留。", "blue"):
                     w.btn("用这份配置重新生成", lambda: ui.navigate.to(f"/design/new/{new_kind(t)}?from={did}"), "primary")
             elif s == "done":
-                with w.banner("已完成", "文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"])))
-                              + "，不会自动提交；需要时放进仓库提交，再到项目信息里选用。",
-                              "blue"):
+                pub = (t.get("results") or {}).get("published")
+                if pub is None:                       # a task from before 2026-12-23 (or for a folder, not a project)
+                    text = ("文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"])))
+                            + "，不会自动提交；需要时放进仓库提交，再到项目信息里选用。")
+                else:
+                    text = ("文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"])))
+                            + (f"，已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}，没有推送）" if pub.get("commit")
+                               else "，内容和开发分支里的一样，没有新提交")
+                            + ("；已登记到项目信息：" + "、".join(pub["registered"]) if pub.get("registered") else "")
+                            + (f"；改前的版本备份在 {pub['backup']}" if pub.get("backup") else "")
+                            + (f"\n{pub['note']}" if pub.get("note") else "") + "。")
+                with w.banner("已完成", text, "blue"):
                     w.btn("重新生成", lambda: ui.navigate.to(f"/design/new/{new_kind(t)}?from={did}"))
             if s != "draft":
                 with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):
@@ -821,6 +855,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             ui.label("任务信息").classes("wb-h2")
                             dec = t.get("decisions") or {}
                             info = [("当前技能", " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(t["kind"]))),
+                                    ("所属工程", t.get("project") or "（未绑定工程）"),
                                     ("项目根目录", t["root"] or t["project"]),
                                     ("交付格式", " + ".join(["Markdown"] + (["Word"] if t.get("word") else [])
                                                             + (["追溯矩阵"] if t.get("trace") else [])))]

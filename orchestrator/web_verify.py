@@ -96,8 +96,13 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             return
         w.frame(vz.KIND_TITLE[kind], "/verify/new")
         editing = base if (base and edit and base["status"] in ("draft", "failed", "cancelled")) else None
-        cur = backend.cfg()["projects"].get(backend.default_project() or "") or {}
-        root0 = base["root"] if base else (Path(cur["repo"]).as_posix() if cur.get("repo") else "")
+        # the task's project (user request 2026-12-23): its 项目信息 gives the root, the SAD, the SWDD folder and the
+        # output folder, read-only here; an older task made for any folder is matched to a project by its root
+        own_project = (base or {}).get("project") or (backend.project_by_repo(base["root"]) if base and base.get("root")
+                                                       else "") or ""
+        pname = w.page_project(own_project)
+        cur = backend.cfg()["projects"].get(pname or "") or {}
+        root0 = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
         st: dict[str, Any] = {
             "root": root0, "title": base["title"] if base else "", "out": vz.out_dir(base) if base else "",
             "inputs": dict(base.get("inputs") or {}) if base else {},
@@ -113,8 +118,10 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                               "people": people,
                               **st["settings"]}
             st["mode_why"] = st["settings"].get("mode_why", "")
-        if kind in ("ut", "it") and not projects.id_ready({"ids": st["settings"].get("ids")}):
-            st["settings"]["ids"] = projects.id_scheme(cur)   # the ID rule of the 当前工程 (项目信息 page)
+        if kind in ("ut", "it"):
+            st["settings"]["ids"] = projects.id_scheme(cur)   # the ID rule of the task's project (项目信息 page)
+            bound = vz.bind_project({"kind": kind, "inputs": st["inputs"]}, cur)
+            st["out"], st["inputs"] = bound.get("out_dir", ""), bound["inputs"]
         submit_text = "保存并入队" if editing else "提交并入队"
         skill = vz.KIND_SKILL.get(kind, "")
 
@@ -126,11 +133,13 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         def problems() -> list[str]:
             if kind == "qt":
                 return ["软件合格性测试功能建设中"]
-            out = [] if st["root"] and Path(st["root"]).is_dir() else ["请先选择存在的项目根目录"]
+            out = [] if st["root"] and Path(st["root"]).is_dir() else ["请先在「项目信息」登记工程，并在「所属工程」里选它"]
+            if kind == "it" and not row("sad").get("paths"):
+                out.append("项目信息里没有登记软件架构设计：请先到「项目信息」登记")
             if kind == "it" and not projects.doc_version(st["settings"].get("doc_version", "V0.1")):
                 out.append("文档版本要写成 V0.1 这样的格式（草稿用 0.Y，正式发布用 X.Y）")
             if not projects.id_ready({"ids": st["settings"].get("ids")}):
-                out.append("当前工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
+                out.append("所属工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
             return out + vz.problems_before_start(draft())
 
         def row(key: str) -> dict[str, Any]:
@@ -146,20 +155,19 @@ def register_verify_pages(backend: Any, w: Any) -> None:
 
         # ---------------------------------------------------------- scanning
         async def do_scan() -> None:
-            root = (root_in.value or "").strip()
-            if not root:
-                ui.notify("先选择项目根目录", type="warning")
+            if not st["root"]:
+                ui.notify("先在「项目信息」登记工程", type="warning")
                 return
-            st["root"], st["busy"] = Path(root).as_posix(), True
+            st["busy"] = True
             body.refresh()
-            project = backend.cfg()["projects"].get(backend.default_project() or "") or {}
+            project = cur
             if kind == "ut":
                 res = await run.io_bound(vz.scan_ut, h, st["root"], project)
                 apply_ut(res)
             else:
                 res = await run.io_bound(vz.scan_it, h, st["root"], project)
                 st["scan"] = res
-                set_found("sad", res["sad"])
+                vz.bind_project({"kind": kind, "inputs": st["inputs"]}, cur)      # the SAD: 项目信息's
                 set_found("templates_dir", res["templates_dir"],
                           "上次使用" if res["templates_dir"] and not str(res["templates_dir"][0]).startswith(st["root"])
                           else "脚本匹配")
@@ -169,12 +177,9 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     st["settings"]["people"] = people_root()
                 await refresh_components()
             st["busy"], st["error"] = False, res.get("error", "")
-            title = f"{backend.default_project() or Path(st['root']).name}{vz.KIND_TITLE[kind]}"
+            title = f"{pname or Path(st['root']).name}{vz.KIND_TITLE[kind]}"
             if not (title_in.value or "").strip() or title_in.value == st["auto"]["title"]:
                 title_in.value = st["title"] = st["auto"]["title"] = title
-            out = vz.default_out(project.get("repo") or st["root"], kind)
-            if not (out_in.value or "").strip() or out_in.value == st["auto"]["out"]:
-                out_in.value = st["out"] = st["auto"]["out"] = out
             if kind == "it" and st["regression"].get("on") and not st["regression"].get("previous"):
                 fill_previous()
             body.refresh()
@@ -225,17 +230,6 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 st["regression"].setdefault("range", f"{head}..HEAD" if head else "")
 
         # ---------------------------------------------------------- choosing files
-        async def pick_root() -> None:
-            chosen = await w.native_pick(folder_picker.pick_folder, "选择项目根目录", root_in.value or None)
-            if chosen:
-                root_in.value = Path(chosen).as_posix()
-                await do_scan()
-
-        async def pick_out() -> None:
-            chosen = await w.native_pick(folder_picker.pick_folder, "选择输出目录", out_in.value or st["root"] or None)
-            if chosen:
-                out_in.value = Path(chosen).as_posix()
-
         async def pick_into(key: str, title: str, folder: bool = False, types: tuple = ()) -> None:
             start = next(iter(row(key).get("paths") or []), "") or st["root"] or None
             if folder:
@@ -251,15 +245,6 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 await refresh_components()
             body.refresh()
 
-        async def pick_swdd(name: str) -> None:
-            sw = st["inputs"].setdefault("swdd", {})
-            start = next(iter((sw.get(name) or {}).get("candidates") or []), "") or st["root"] or None
-            chosen = await w.native_pick(folder_picker.pick_file, f"选择模块 {name} 的 SWDD", start,
-                                         (("Markdown", "*.md"), ("所有文件", "*.*")))
-            if chosen:
-                sw[name] = {**(sw.get(name) or {}), "path": Path(chosen).as_posix(), "source": "手动选择"}
-                body.refresh()
-
         async def add_module() -> None:
             chosen = await w.native_pick(folder_picker.pick_folder, "添加模块目录", st["root"] or None)
             if not chosen:
@@ -269,7 +254,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             mods["candidates"] = list(dict.fromkeys((mods.get("candidates") or []) + [p]))
             mods["paths"], mods["source"] = list(dict.fromkeys((mods.get("paths") or []) + [p])), "手动选择"
             name = Path(p).name
-            st["inputs"].setdefault("swdd", {}).setdefault(name, {"path": "", "candidates": vz.find_swdd(st["root"], name),
+            st["inputs"].setdefault("swdd", {}).setdefault(name, {"path": "", "candidates": vz.find_swdd(st["root"], name, cur),
                                                                    "source": ""})
             sw = st["inputs"]["swdd"][name]
             if not sw.get("path") and len(sw["candidates"]) == 1:
@@ -306,11 +291,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
 
         # ---------------------------------------------------------- submit
         def submit() -> None:
-            root = (root_in.value or "").strip()
-            if not root or not Path(root).is_dir():
-                ui.notify("请先选择存在的项目根目录", type="warning")
-                return
-            st["root"], st["out"] = Path(root).as_posix(), Path(out_in.value.strip()).as_posix() if out_in.value else ""
+            root = st["root"]
             st["title"] = (title_in.value or "").strip()
             probs = problems()
             if probs:
@@ -327,7 +308,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 people[vz.root_key(st["root"])] = st["settings"].get("people") or {}
                 vz.remember(h, "people", people)
             fields = dict(title=st["title"] or Path(root).name, root=st["root"], out_dir=st["out"], inputs=st["inputs"],
-                          settings=st["settings"], regression=st["regression"])
+                          settings=st["settings"], regression=st["regression"], project=pname or "")
             if editing:
                 t = flow().update_draft(editing["id"], **fields)
             else:
@@ -396,6 +377,26 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                         if paths and not required:
                             w.btn("不用", lambda _=None, k=key: (row(k).update(paths=[], source=""), body.refresh()), "link")
 
+        def project_row(key: str, label: str, hint: str = "") -> None:
+            """An input taken from 项目信息 (the registered SAD): shown, changed only there (user request 2026-12-23)."""
+            paths = row(key).get("paths") or []
+            with ui.element("tr"):
+                with ui.element("td"):
+                    ui.label(label + " *").classes("font-bold wb-nowrap")
+                with ui.element("td"):
+                    if paths:
+                        ui.label(rel(paths[0])).classes("wb-small").style("color:var(--text);overflow-wrap:anywhere"
+                                                                           ).tooltip(paths[0])
+                    else:
+                        ui.label("项目信息里没有登记").classes("wb-warn")
+                    if hint:
+                        ui.label(hint).classes("wb-small")
+                with ui.element("td"):
+                    w.chip("项目信息" if paths else "缺少必需", "blue" if paths else "red")
+                with ui.element("td"):
+                    with ui.row().classes("gap-1 no-wrap wb-actions"):
+                        w.btn("在项目信息里修改" if paths else "去项目信息登记", lambda: ui.navigate.to("/project"), "link")
+
         def template_choices() -> None:
             """Several templates of one kind in the SWE.5 folder (two versions side by side): a person picks the one
             swit uses (templates are recognised by name; no guessing between versions, user 2026-12-20)."""
@@ -437,7 +438,9 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             mods = row("modules")
             chosen = set(mods.get("paths") or [])
             cands = list(dict.fromkeys((mods.get("candidates") or []) + list(chosen)))
-            with w.section("模块与详细设计", "每个模块必须有 SWDD，没有的先到「设计 → 软件详细设计」生成；每个模块单独跑一次 agent"):
+            with w.section("模块与详细设计", "SWDD 取自项目信息的软件详细设计目录（"
+                           + (rel(projects.abs_dir(cur, projects.swdd_dir(cur, st["root"], cur.get("target_branch") or "")))
+                              if cur else "未设置") + "/<模块>/），没有的先到「设计 → 软件详细设计」生成；每个模块单独跑一次 agent"):
                 if cands:
                     with table(("选择", "模块", "源码目录", "SWDD", "状态", "操作")):
                         for p in cands:
@@ -461,7 +464,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                                       st["inputs"]["swdd"][n].update(path=e.value or "", source="手动选择"),
                                                       body.refresh())).props("outlined dense").classes("w-full")
                                     else:
-                                        ui.label("未找到").classes("wb-muted")
+                                        ui.label("项目信息的软件详细设计目录里没有").classes("wb-muted")
                                 with ui.element("td"):
                                     if sw.get("path"):
                                         w.chip(sw.get("source") or "手动选择", SOURCE_TONE.get(sw.get("source"), "blue"))
@@ -469,7 +472,6 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                         w.chip("缺少详设", "red" if p in chosen else "amber")
                                 with ui.element("td"):
                                     with ui.row().classes("gap-1 no-wrap wb-actions"):
-                                        w.btn("选择 SWDD", lambda _=None, n=name: pick_swdd(n), "link")
                                         if not sw.get("path"):
                                             w.btn("去生成", lambda: ui.navigate.to("/design/new/swdd"), "link")
                 else:
@@ -504,8 +506,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         def it_body() -> None:
             with w.section("输入", "自动识别只用本地脚本，也可以直接选择"):
                 with table(("资料名称", "文件或目录", "来源 / 状态", "操作")):
-                    file_row("sad", "软件架构设计 SAD", required=True, types=(("SAD", "*.md *.docx *.doc"),),
-                             hint="swit 从中识别组件、接口、时序和状态机")
+                    project_row("sad", "软件架构设计", hint="swit 从中识别组件、接口、时序和状态机")
                     file_row("templates_dir", "SWE.5 模板目录", required=True, folder=True,
                              hint="放测试策略、用例、追溯矩阵、测试记录、回归测试记录、测试报告等模板的目录（按文档名称识别）")
                     template_choices()
@@ -664,14 +665,12 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             with w.card("gap-5"):
                 with w.section("任务", first=True):
                     with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
+                        with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
+                            w.project_picker(pname, locked=bool(editing))
                         with w.labeled("项目根目录", "w-full col-span-2",
-                                       hint="脚本从这里识别模块、SWDD 和模板" if kind == "ut"
-                                       else "脚本从这里识别 SAD、模板、map 和源码目录"):
-                            with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                                root_in = ui.input(placeholder=r"例如 D:\work\fw", value=st["root"]).props(
-                                    "outlined dense").classes("grow")
-                                root_in.on("keydown.enter", do_scan)
-                                w.btn("选择目录", pick_root)
+                                       hint="所属工程的仓库，" + ("脚本从这里识别模块和模板" if kind == "ut"
+                                                                  else "脚本从这里识别模板、map 和源码目录")):
+                            w.readonly_box(st["root"] or "未设置工程")
                         with w.labeled("任务名称"):
                             title_in = ui.input(placeholder="例如：诊断模块", value=st["title"],
                                                 on_change=lambda e: st.update(title=e.value or "")).props(
@@ -683,18 +682,14 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                             ui.label(f"{ids['product']} / {ids['project']}，新用例的编号如 {ids['product']}-"
                                      f"{'SWUT' if kind == 'ut' else 'SWIT'}-{ids['project']}-"
                                      f"{'<模块>' if kind == 'ut' else '<组件>'}-00001；已有用例保持原编号；在「项目信息」里修改" if ok else
-                                     "当前工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写"
+                                     "所属工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写"
                                      ).classes("wb-small" if ok else "wb-small wb-warn")
                 body()
-                where = ("每个模块一个子目录：ut_spec.json、测试代码、报告和交付物都在里面，不会提交" if kind == "ut"
-                         else "swit_project.json、工作区 swit_ws/ 和交付物都在这里，不会提交")
-                with w.section("输出"):
+                where = ("项目信息的软件单元测试目录；每个模块一个子目录：ut_spec.json、测试代码、报告和交付物都在里面，不会提交"
+                         if kind == "ut" else "项目信息的软件集成测试目录；swit_project.json、工作区 swit_ws/ 和交付物都在这里，不会提交")
+                with w.section("输出", "路径要改请到「项目信息」"):
                     with w.labeled("输出目录", hint=where):
-                        with ui.row().classes("w-full items-center gap-3 no-wrap").style("max-width:900px"):
-                            out_in = ui.input(placeholder=f"例如 D:/work/fw/{vz.OUT[kind]}", value=st["out"],
-                                              on_change=lambda e: (st.update(out=(e.value or "").strip()), actions.refresh())
-                                              ).props("outlined dense").classes("grow")
-                            w.btn("选择目录", pick_out)
+                        w.readonly_box(st["out"] or "未设置工程")
                     missing = tool_problems(kind)
                     if missing:
                         w.banner("缺少测试工具", "、".join(missing) + "。agent 运行时会失败，请先安装。", "amber")
