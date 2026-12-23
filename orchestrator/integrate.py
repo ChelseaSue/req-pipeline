@@ -84,6 +84,9 @@ NOT_RUN_KIND = {"unmapped": "组件没有接入集成测试（源码映射里没
 STRATEGIES = {"code": "改代码", "sad": "改架构设计（SAD）", "srs": "改需求（SRS）", "retest": "重新测试",
               "input": "补充输入后重测", "ignore": "忽略（写进遗留问题）"}
 IT_SKIPPED = "本版本未做集成测试（建任务时选择跳过）"
+# task settings that change the path through the flow: each one has to show in the 软件集成 page of the flow chart
+# and in §9.7 of the description (tests/test_workflow_docs.py; lesson 108: 跳过集成测试 was added without them)
+FLOW_OPTIONS = {"skip_it": "跳过集成测试"}
 RELEASE_DIR = "aspice/release"                 # <工程>/aspice/release/<版本>/, not committed
 ARTIFACT_EXT = (".hex", ".bin", ".s19", ".srec", ".mot", ".elf", ".axf", ".out")
 DEFAULT_TIMEOUT_S = {"resolving": 2400, "fixing": 2400, "unit_verify": 7200, "gen_it": 14400, "gen_docs": 2400,

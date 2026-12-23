@@ -409,7 +409,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                     ui.label("集成测试（swit）").classes("wb-h2")
                     ui.space()
                     # 跳过集成测试 (user request 2026-12-23): the step passes without running swit
-                    ui.switch("跳过集成测试", value=bool(s.get("skip_it")),
+                    ui.switch(iz.FLOW_OPTIONS["skip_it"], value=bool(s.get("skip_it")),
                               on_change=lambda e: (s.update(skip_it=bool(e.value)), body.refresh()))
                 if s.get("skip_it"):
                     ui.label("不做集成测试：单元测试之后直接编译发布文件；交付文件里集成测试的结论写「"

@@ -7,6 +7,7 @@ import html
 import re
 from pathlib import Path
 
+from orchestrator.integrate import FLOW_OPTIONS
 from orchestrator.machine import AUTO_STEPS, ON_OK, PAUSED, QUEUED, TERMINAL
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,3 +43,14 @@ def test_every_state_is_in_the_description():
 def test_no_stale_claims_about_the_front_end():
     for name in ("需求自动化工作流_v1.0.drawio", "需求自动化工作流说明_v1.0.md"):
         assert "SSE" not in (DOCS / name).read_text(encoding="utf-8"), f"{name} 仍写着 SSE 推送（前端是每 5 秒读取）"
+
+
+def test_every_integration_option_that_changes_the_path_is_in_the_chart_and_the_description():
+    """Lesson 108: 跳过集成测试 went into the code and the user guide, not into the 软件集成 chart or §9.7."""
+    raw = (DOCS / "需求自动化工作流_v1.0.drawio").read_text(encoding="utf-8")
+    page = html.unescape(raw[raw.index('<diagram id="integ"'):])
+    text = (DOCS / "需求自动化工作流说明_v1.0.md").read_text(encoding="utf-8")
+    section = text[text.index("### 9.7"):]
+    for key, label in FLOW_OPTIONS.items():
+        assert label in page, f"流程图「软件集成」页没有画出 {label}（{key}）"
+        assert label in section, f"工作流说明 9.7 没有写 {label}（{key}）"
