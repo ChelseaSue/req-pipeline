@@ -75,6 +75,20 @@ a{color:var(--primary)}
 .wb-mono{font-family:Consolas,"Courier New",monospace;font-size:13px;background:var(--head);border-radius:8px;
   padding:10px 14px;white-space:pre-wrap;word-break:break-all}
 
+/* side-by-side fields: a label that wraps to two lines must not push its box below the others' (user 2026-12-23) */
+.wb-fields{display:grid;gap:16px 24px;align-items:end}
+/* each field takes three rows of the grid (label / control / hint), shared across the columns: the boxes line up
+   whether or not a label wraps or a field has a hint */
+.wb-fields>.wb-field{display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:4px;align-content:start}
+.wb-fields>.wb-field>.wb-label{align-self:end}
+.wb-hint{line-height:1.4}
+/* parts of a card (wb.section) and an empty list */
+.wb-section-title{font-weight:700;font-size:16px;color:var(--primary);border-left:3px solid var(--primary);
+  padding-left:8px;line-height:1.2}       /* one step above the field labels (14px, dark) */
+.wb-section-title+.wb-small{padding-left:11px;margin-top:4px}
+.wb-section-line{border-top:1px solid var(--line);padding-top:18px;margin-top:4px}
+.wb-empty{width:100%;border:1px dashed var(--line);border-radius:10px;padding:18px 20px;color:var(--muted);
+  font-size:14px;text-align:center;background:var(--bg)}
 /* task page: 返回 and the task's buttons stay under the page header while the page scrolls; a long dialog keeps its
    title and 关闭 */
 .wb-taskbar{position:sticky;top:68px;z-index:50;background:var(--bg);padding:12px 0;border-bottom:1px solid var(--line)}
@@ -112,8 +126,10 @@ a{color:var(--primary)}
 .wb-tabs .q-tab__label{font-size:16px}
 .wb-tabs .q-tab--active{color:var(--primary);font-weight:700;background:var(--primary-soft)}
 .wb-tabs .q-tab--active .q-tab__label{font-weight:700}
-/* the value of a dense select sat low enough to cut off underscores ("01_VRM_APP" read "01 VRM APP") */
-.q-select .q-field__native,.q-select .q-field__native > span{line-height:1.6;padding-top:6px;padding-bottom:6px}
+/* the value of a dense select sat low enough to cut off underscores ("01_ABC_APP" read "01 ABC APP"); the padding only
+   on the outer box: on the inner span too it counted twice and a plain select stood 6px taller than an input beside it */
+.q-select .q-field__native{line-height:1.6;padding-top:6px;padding-bottom:6px}
+.q-select .q-field__native > span{line-height:1.6}
 .wb-table th,.wb-nowrap{white-space:nowrap}
 .wb-tabs .q-tab__indicator{height:3px;background:var(--primary)}
 .wb-tabs{border-bottom:1px solid var(--line)}

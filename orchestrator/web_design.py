@@ -516,58 +516,57 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 ui.space()
                 w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
             with w.card("gap-5"):
-                with w.labeled("项目根目录（从这里识别模块和 SAD）" if kind == "swdd" else "项目根目录（脚本从这里开始识别输入文件）"):
-                    with ui.row().classes("w-full items-center gap-3 no-wrap").style("max-width:900px"):
-                        root_in = ui.input(placeholder=r"例如 D:\work\fw\docs", value=st["root"]).props(
-                            "outlined dense").classes("grow")
-                        root_in.on("keydown.enter", do_scan)
-                        w.btn("选择目录", pick_root)
-                with w.labeled("任务名称"):
-                    title_in = ui.input(placeholder="例如：诊断服务（用作文档标题和文件名）", value=st["title"],
-                                        on_change=lambda e: st.update(title=e.value or "")).props(
-                        "outlined dense").classes("w-full").style("max-width:520px")
-                with w.labeled("文档版本（写进 Word 的页眉和修订记录；草稿用 0.Y，如 V0.1）"):
-                    ui.input(placeholder="V0.1", value=st["version"],
-                             on_change=lambda e: (st.update(version=(e.value or "").strip()), actions.refresh())).props(
-                        "outlined dense").classes("w-full").style("max-width:200px")
-                with w.labeled("ID 规则（在「项目信息」里设置）"):
-                    ids_text = (f"{st['ids']['product']} / {st['ids']['project']}，新文档的编号如 "
-                                f"{st['ids']['product']}-{dz.ID_AREA[kind]}-{st['ids']['project']}-"
-                                f"{'<组件>' if kind == 'sad' else '<模块>'}-00001"
-                                if projects.id_ready({"ids": st["ids"]}) else
-                                "当前工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写")
-                    ui.label(ids_text).classes("wb-small" if projects.id_ready({"ids": st["ids"]}) else "wb-small wb-warn")
                 prefix_in = None
-                if kind == "swdd":
-                    with w.labeled("文档前缀（文件名：前缀_模块_Software_Detailed_Design_Document_EN.md）"):
-                        prefix_in = ui.input(placeholder="默认用当前工程名", value=st["prefix"],
-                                             on_change=lambda e: st.update(prefix=e.value or "")).props(
-                            "outlined dense").classes("w-full").style("max-width:520px")
-                ui.separator()
-                with ui.row().classes("w-full items-center"):
-                    ui.label("模块与资料" if kind == "swdd" else "输入文档").classes("wb-h2")
-                    ui.space()
-                    ui.label("模块按模块根目录识别（项目信息里设置，没设置时自动识别），每个模块单独生成一份 SWDD。"
-                             if kind == "swdd" else "自动识别仅用本地脚本，也可以直接选择文件；没找到的可选资料逐行选择处理方式。"
-                             ).classes("wb-small")
-                inputs_table()
-                if has_scope:
-                    st["scope_box"] = ui.expansion("范围决定").classes("w-full wb-scope")
-                    with st["scope_box"]:
-                        scope()
-                ui.separator()
-                out_ins: dict[str, Any] = {}
-                for d in dz.docs_of(kind):
-                    label = "输出目录" if len(dz.docs_of(kind)) == 1 else f"{d.upper()} 输出目录"
-                    where = "每个模块写到其下的同名子目录，不会提交" if d == "swdd" else "生成的文档直接写到这里，不会提交"
-                    with w.labeled(f"{label}（{where}）"):
-                        with ui.row().classes("w-full items-center gap-3 no-wrap").style("max-width:900px"):
-                            out_ins[d] = ui.input(placeholder=f"例如 D:/work/fw/{dz.DOC_OUT[d]}", value=st["output"][d],
-                                                  on_change=lambda e, d=d: (st["output"].update({d: e.value or ""}),
-                                                                            actions.refresh())).props(
-                                "outlined dense").classes("grow")
-                            w.btn("选择目录", lambda _=None, d=d: pick_output(d))
-                with ui.element("div").classes("w-full wb-grid-2"):
+                with w.section("任务", first=True):
+                    with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
+                        with w.labeled("项目根目录", "w-full col-span-2",
+                                       hint="从这里识别模块和 SAD" if kind == "swdd" else "脚本从这里开始识别输入文件"):
+                            with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                                root_in = ui.input(placeholder=r"例如 D:\work\fw\docs", value=st["root"]).props(
+                                    "outlined dense").classes("grow")
+                                root_in.on("keydown.enter", do_scan)
+                                w.btn("选择目录", pick_root)
+                        with w.labeled("任务名称", hint="用作文档标题和文件名"):
+                            title_in = ui.input(placeholder="例如：诊断服务", value=st["title"],
+                                                on_change=lambda e: st.update(title=e.value or "")).props(
+                                "outlined dense").classes("w-full")
+                        with w.labeled("文档版本", hint="写进 Word 的页眉和修订记录；草稿用 0.Y，如 V0.1"):
+                            ui.input(placeholder="V0.1", value=st["version"],
+                                     on_change=lambda e: (st.update(version=(e.value or "").strip()), actions.refresh())
+                                     ).props("outlined dense").classes("w-full")
+                        if kind == "swdd":
+                            with w.labeled("文档前缀", "w-full col-span-2",
+                                           hint="文件名：前缀_模块_Software_Detailed_Design_Document_EN.md"):
+                                prefix_in = ui.input(placeholder="默认用当前工程名", value=st["prefix"],
+                                                     on_change=lambda e: st.update(prefix=e.value or "")).props(
+                                    "outlined dense").classes("w-full")
+                    with w.labeled("ID 规则"):
+                        ids_text = (f"{st['ids']['product']} / {st['ids']['project']}，新文档的编号如 "
+                                    f"{st['ids']['product']}-{dz.ID_AREA[kind]}-{st['ids']['project']}-"
+                                    f"{'<组件>' if kind == 'sad' else '<模块>'}-00001；在「项目信息」里修改"
+                                    if projects.id_ready({"ids": st["ids"]}) else
+                                    "当前工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写")
+                        ui.label(ids_text).classes("wb-small" if projects.id_ready({"ids": st["ids"]}) else "wb-small wb-warn")
+                with w.section("模块与资料" if kind == "swdd" else "输入文档",
+                               "模块按模块根目录识别（项目信息里设置，没设置时自动识别），每个模块单独生成一份 SWDD"
+                               if kind == "swdd" else "自动识别仅用本地脚本，也可以直接选择文件；没找到的可选资料逐行选择处理方式"):
+                    inputs_table()
+                    if has_scope:
+                        st["scope_box"] = ui.expansion("范围决定").classes("w-full wb-scope")
+                        with st["scope_box"]:
+                            scope()
+                with w.section("输出", "Word 选了公司模板时套用模板的封面、修订页和样式，不选按内置版式生成；追溯矩阵需要对应的追溯矩阵模板"):
+                    out_ins: dict[str, Any] = {}
+                    for d in dz.docs_of(kind):
+                        label = "输出目录" if len(dz.docs_of(kind)) == 1 else f"{d.upper()} 输出目录"
+                        where = "每个模块写到其下的同名子目录，不会提交" if d == "swdd" else "生成的文档直接写到这里，不会提交"
+                        with w.labeled(label, hint=where):
+                            with ui.row().classes("w-full items-center gap-3 no-wrap").style("max-width:900px"):
+                                out_ins[d] = ui.input(placeholder=f"例如 D:/work/fw/{dz.DOC_OUT[d]}", value=st["output"][d],
+                                                      on_change=lambda e, d=d: (st["output"].update({d: e.value or ""}),
+                                                                                actions.refresh())).props(
+                                    "outlined dense").classes("grow")
+                                w.btn("选择目录", lambda _=None, d=d: pick_output(d))
                     with w.labeled("交付格式"):
                         with ui.row().classes("items-center gap-6"):
                             ui.checkbox("Markdown", value=True).props("disable")
@@ -576,24 +575,21 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             ui.checkbox("追溯矩阵（.xlsx）",
                                         value=st["trace"],
                                         on_change=lambda e: (st.update(trace=bool(e.value)), inputs_table.refresh()))
-                tools = [x for x in dz.tools_status(backend.home, backend.cfg(), kind) if not x[1]]
+                    tools = [x for x in dz.tools_status(backend.home, backend.cfg(), kind) if not x[1]]
 
-                @ui.refreshable
-                def tool_note() -> None:
-                    if word_box.value and tools:
-                        w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
-                tool_note()
-                word_box.on_value_change(lambda _: tool_note.refresh())
-                for t_, ok_, n_ in dz.gen_tools_status(kind):
-                    if not ok_:
-                        w.banner(f"缺少 {t_}", n_, "amber")
+                    @ui.refreshable
+                    def tool_note() -> None:
+                        if word_box.value and tools:
+                            w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
+                    tool_note()
+                    word_box.on_value_change(lambda _: tool_note.refresh())
+                    for t_, ok_, n_ in dz.gen_tools_status(kind):
+                        if not ok_:
+                            w.banner(f"缺少 {t_}", n_, "amber")
                 ui.separator()
-                ui.label(("Word 选了详细设计模板时套用模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵需要追溯矩阵模板，"
-                          "覆盖输出目录下的全部模块。"
-                          "提交后按顺序为每个模块生成一份 SWDD，输出目录里已有的原地更新。") if kind == "swdd"
-                         else "Word 选了公司模板时套用模板的封面、修订页和样式（提交前核对模板版本），不选按内置版式生成；"
-                              "追溯矩阵需要对应的追溯矩阵模板。"
-                              "提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
+                ui.label(("追溯矩阵覆盖输出目录下的全部模块。提交后按顺序为每个模块生成一份 SWDD，输出目录里已有的原地更新。")
+                         if kind == "swdd"
+                         else "提交前核对 Word 模板的版本。提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
                          ).classes("wb-muted")
                 with ui.row().classes("w-full justify-end items-center gap-3"):      # like the development pages
                     if base:

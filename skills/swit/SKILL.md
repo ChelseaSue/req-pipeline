@@ -12,6 +12,8 @@ description: >
   "测组件接口/时序/状态机""调用覆盖率""software integration test from architecture"，还是问"做集成测试还缺什么输入"，
   都应使用本 skill。区分：sad-generator 产 SAD（本 skill 的输入）；swuv 是 SWE.4 单元验证（对标 SWDD）。
   另有工作台调用模式：软件研发工作台的集成测试任务按任务文件执行，不提问。
+  另有交付模式（swit.py release）：测试完成后，按大版本 / 小版本，以上个版本的交付文件为底稿，按本次改动整理软件移交单、
+  提测检查单、版本发布管理表、代码评审检查单（AI 预审），签字栏不填；用户说"整理交付文件""出发版文档""出移交单 / 提测单"时使用。
 ---
 
 # 软件集成测试 SWE.5（SAD + 源码 → 策略/指南/用例/追溯/记录/报告）
@@ -112,6 +114,34 @@ python "$S/swit.py" check   --project "$P" --mode full --round 1
 （total / executed / passed / failed / na）、`function_coverage`、`call_coverage`（0～1，没有采集给 null）、`resources`、
 `failures`、`na`（`id` / `title` / `why`）、`notes`。工作台随后自己检查交付物是否齐全，并重跑一次 `check`。
 
+## 交付模式（测试完成后整理交付文件）
+
+**适用**：集成测试完成后整理本版本的交付文件；工作台集成板块的「整理交付文件」步骤也调用它。调用时要说明三件事：
+- 版本类型：大版本 / 小版本；
+- 上一个版本基于哪个分支、哪个提交；
+- 签字栏不填。
+
+详细规则见 `references/release.md`。
+
+- **文档集**：由模板库 `大版本/`、`小版本/` 子目录里有哪些文档决定，按文件名识别（`assets/release_profile.json`），不按表单编号识别。合格性测试（SWE.6）的记录和报告暂不处理，识别出来后跳过并列出。
+- **底稿**：每份文档以上个版本的同类文档为底稿（`--prev-dir`）。版本发布管理表的履历逐版累积；上一版没交付的类别用模板库里的那份。
+- **分工**：
+  - 脚本：能算的栏目，包括版本号前后对应、文件大小和时间、履历序号、旧版本号换新；
+  - 沿用上一版：人决定的栏目（项目编号、IC 位号、勾选项等），列进待确认；
+  - agent：变更内容、移交类型、代码评审预审，即草稿里的 `【待填：…】`；
+  - 人：CRC of data（J-Flash）、SVN 版本，写 `【TBD】`。
+- **缺陷编号**：只从 `上个版本提交..HEAD` 的提交说明里取（`release_facts.json` 的 `defect_ids`）。有就写上，没有只写变更内容。
+- **签字**：上一版的签字和章删掉，签字栏留空。
+
+```bash
+python "$S/swit.py" release init  --job-dir W --kind 小版本 --version V… --prev-ref B --prev-commit C --templates <模板库> \
+       [--prev-dir <上版交付目录>] --repo <仓库> --file <hex> [--set app=A… --set did.F195=0207]
+python "$S/swit.py" release facts --job W/release_job.json     # 事实 + 内容草稿 release_content.json
+#   Claude：只把草稿里的【待填：…】写完（事实在 release_facts.json），其余值不改
+python "$S/swit.py" release build --job W/release_job.json     # 填进底稿，存回原格式，文件名换成新版本号
+python "$S/swit.py" release check --job W/release_job.json     # 门禁：待填、旧版本号残留、签字图片、履历序号…
+```
+
 ## 硬性规则
 
 - **ID**：架构锚点 ID 只取自 SAD；用例 ID 按公司配置管理指南 `<产品缩写>-SWIT-<项目>-<组件或 SYS>-<5 位数>`，产品缩写和项目段取自 `swit_project.json` 的 `project.id_scheme`（`product` / `project`），每个组件各自从 00001 编，跨组件的用例（资源、性能等）用 `SYS`；没有 `id_scheme` 时用旧格式 `SWIT-` + 5 位数字（已有用例注册表保持原格式）。都由注册表分配，永不复用。
@@ -141,4 +171,5 @@ python "$S/swit.py" check   --project "$P" --mode full --round 1
 | `references/deliverables.md` | 七份交付物的数据来源、计数口径、模板定位、docx 内容 JSON 格式 |
 | `references/regression.md` | 回归选择规则、输入记录格式、轮次命名 |
 | `references/review-checklist.md` | 发布前自检项与过程规范对应 |
+| `references/release.md` | 交付模式：栏目来源、底稿规则、内容 JSON 格式、门禁、勾选框 / 签字图片 / Excel 类型等实现要点 |
 | `assets/` | 配置默认值/骨架/示例项目、case_text / arch_supplement / defects 示例、host 头 |

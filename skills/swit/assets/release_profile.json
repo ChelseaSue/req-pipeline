@@ -1,0 +1,122 @@
+{
+  "_comment": "swit 交付模式（swit.py release）的栏目规则：按栏目名称定位，不按表单编号、行列号。只写通用的栏目名，不写公司名、表单编号、人名。项目差异放 release_job.json 的 profile_overrides（同结构，覆盖本文件）。",
+  "kinds": {
+    "_comment": "按文件名识别交付文档：all = 每组至少出现一个词；never = 出现就不是。skip 的文档识别出来但不处理（在结果里列出原因）。",
+    "handover":      {"title": "软件移交单", "type": "word", "all": [["移交单", "移交通知单", "software handover", "handover form"]], "never": []},
+    "test_request":  {"title": "软件提测检查单", "type": "word", "all": [["提测检查单", "提测单", "test submission check"]], "never": []},
+    "register":      {"title": "软件版本发布管理表", "type": "excel", "all": [["版本发布管理", "release management", "版本履历"]], "never": []},
+    "code_review":   {"title": "代码评审检查单", "type": "excel", "all": [["评审检查单", "review checklist"], ["代码", "code"]], "never": []},
+    "qualification": {"title": "软件合格性测试记录 / 报告", "type": "excel", "all": [["合格性测试", "qualification test", "compliance test"]], "never": [],
+                      "skip": "SWE.6 软件合格性测试暂不处理（2026-12-22 用户决定）"}
+  },
+  "kind_dirs": {"_comment": "--kind 的别名 -> 模板库子目录名", "major": "大版本", "minor": "小版本", "大版本": "大版本", "小版本": "小版本"},
+
+  "word": {
+    "_comment": "type: text 写右侧相邻单元格；choice 按选项文字勾选（cell=self 时选项在标签所在格，否则在右侧格）；lines 整格按行重写；submissions 必须提交 a-m 清单；bracket 改标签格里方括号内的内容。role=after 的栏目在门禁里不得残留上一版的版本号。carry=true：没有新值时沿用上一版，列进待确认。",
+    "fields": [
+      {"key": "urgency", "type": "choice", "where": "body", "starts": ["紧急程度", "Urgent Level"], "carry": true},
+      {"key": "transfer_type", "type": "choice", "labels": ["移交类型", "Transfer type"]},
+      {"key": "project_no", "type": "text", "labels": ["项目编号", "Project Number"], "carry": true},
+      {"key": "product", "type": "text", "labels": ["产品名称", "Product Name"], "carry": true},
+      {"key": "sw_before", "type": "text", "labels": ["变更前软件版本号", "Software version number before"]},
+      {"key": "sw_after", "type": "text", "labels": ["变更后软件版本号", "Software version number after"], "role": "after"},
+      {"key": "hw_before", "type": "text", "labels": ["变更前硬件版本号", "Hardware version number before"]},
+      {"key": "hw_after", "type": "text", "labels": ["变更后硬件版本号", "Hardware version number after"], "role": "after"},
+      {"key": "file_size", "type": "text", "labels": ["软件文件大小", "Software file size"]},
+      {"key": "file_time", "type": "text", "labels": ["软件文件最后修改时间", "Last modification time of software file"]},
+      {"key": "ic", "type": "text", "labels": ["软件烧录的IC位号", "Software burning IC position"], "carry": true},
+      {"key": "crc_of_data", "type": "text", "labels": ["软件烧录CheckSum值", "Software burning CheckSum value"], "role": "after"},
+      {"key": "project_level", "type": "text", "labels": ["项目等级", "Project level"], "carry": true},
+      {"key": "shell_label", "type": "choice", "labels": ["外壳标签内容", "Shell label content"], "carry": true},
+      {"key": "svn_rev", "type": "bracket", "labels": ["软件存放路径", "Software storage path"]},
+      {"key": "storage_path", "type": "text", "labels": ["软件存放路径", "Software storage path"], "role": "after"},
+      {"key": "config_path", "type": "text", "labels": ["配置说明存放路径", "Configuration Description Storage Path"], "carry": true},
+      {"key": "content_before", "type": "lines", "cell": "self", "starts": ["修改前内容", "Content before modification"]},
+      {"key": "content_after", "type": "lines", "cell": "self", "starts": ["修改后内容", "Content after modification", "Revised content"], "role": "after"},
+      {"key": "submissions", "type": "submissions", "cell": "self", "starts": ["必须提交", "Must be submitted"]},
+      {"key": "tooling", "type": "choice", "cell": "self", "starts": ["需修改的测具", "Tools to be modified"], "carry": true}
+    ],
+    "submission_yes": ["是", "Yes"],
+    "submission_no": ["否", "No"],
+    "choice_aliases": {
+      "紧急": "Urgent", "一般": "General", "PPAP前": "Before PPAP", "PPAP后": "After PPAP",
+      "首版": "First version", "BUG修复": "Bug fix", "变更": "Change", "其他": "Other",
+      "否": "No", "是": "Yes", "烧录": "Burn", "立即切换": "Immediate switch", "自然切换": "Natural switch",
+      "半成品/成品返工": "Semi finished/finished product rework"
+    },
+    "remove_table_images": true
+  },
+
+  "register": {
+    "history_sheet": {"has": ["序号", "版本说明"]},
+    "history_columns": {
+      "no": ["序号"], "project_no": ["项目编号"], "hw": ["内部硬件版本"], "sw_internal": ["内部软件版本"],
+      "customer": ["客户软件版本号"], "notes": ["版本说明"], "publisher": ["发布者"], "date": ["发布时间"], "remark": ["备注"]
+    },
+    "manage_sheet": {"title_has": ["发布管理"], "title_not": ["履历"]},
+    "manage_fields": {
+      "_comment": "label: 标签右侧的值；grid: 行标签（首次出现）× 列标题",
+      "project_no": {"label": ["项目编号"]},
+      "date": {"label": ["日期"]},
+      "app_internal": {"grid": [["App Software Version"], ["公司内部版本"]]},
+      "app_customer": {"grid": [["App Software Version"], ["客户软件版本号"]]},
+      "customer_part": {"grid": [["App Software Version"], ["客户零件号"]]},
+      "boot_internal": {"grid": [["Bootloader Software Version"], ["公司内部版本"]]},
+      "hw_internal": {"grid": [["Hardware Version"], ["公司内部版本"]]},
+      "checksum": {"grid": [["合成烧录文件checksum", "checksum"], ["公司内部版本"]], "role": "after"}
+    },
+    "functions": {"header": ["功能编号"], "columns": {"no": ["功能编号"], "group": ["功能清单"], "item": ["功能项目"],
+                                                     "degree": ["实现程度"], "note": ["情况说明"]},
+                  "stop": ["保存期限"]}
+  },
+
+  "code_review": {
+    "sheet": {"title_has": ["评审检查单", "review checklist"], "title_not": ["缺陷", "defect", "封面", "cover", "修订", "revision"]},
+    "fields": {
+      "product_name": {"label": ["工作产品名称", "Work product name"], "role": "after"},
+      "scale": {"label": ["工作产品规模", "Scale of work products"]},
+      "review_version": {"label": ["评审版本号", "评审reviewversionnumber", "Review version number"], "role": "after"},
+      "review_date": {"label": ["评审日期", "Review date"]},
+      "review_place": {"label": ["评审地点", "Review location"]},
+      "review_type": {"label": ["评审类型", "Review type"]},
+      "review_status": {"label": ["评审状态", "Review status"]}
+    },
+    "participants": {"header": ["评审参与人", "Review participants"],
+                     "clear": [["预审时间", "Pre review time"], ["预审缺陷个数", "Number of pre review defects"],
+                               ["会议缺陷个数", "Number of conference defects"]]},
+    "checks": {"no": ["序号", "No."], "item": ["检查项", "Inspection items"], "result": ["结果", "Result"],
+               "finding": ["评审发现", "Review found"]},
+    "check_kinds": {
+      "_comment": "按检查项文字识别有证据可填的项（其余由 AI 预审）",
+      "unit": ["单元测试", "UnitTesting", "Unit Testing"],
+      "integration": ["集成测试", "Integration Testing"],
+      "qualification": ["合格性测试", "Qualification Testing"],
+      "version": ["版本号", "version number"]
+    },
+    "defect_sheet": {"title_has": ["缺陷", "defect"]},
+    "defect_columns": {
+      "id": ["缺陷ID", "Defect ID"], "reviewer": ["评审员", "Reviewer"], "location": ["位置", "Location"],
+      "stage": ["发现阶段", "Discovery stage"], "description": ["缺陷描述", "Defect description"],
+      "severity": ["严重程度", "Severity"], "opinion": ["确认意见", "Confirm opinions"],
+      "measure": ["修改措施", "Modification measures"], "owner": ["责任人", "person liable"],
+      "due": ["计划完成时间", "Planned completion time"], "version": ["修改后版本", "Modified version"],
+      "status": ["状态", "Status"]
+    },
+    "open_status": ["开放", "open"]
+  },
+
+  "signature_labels": ["编制", "审核", "批准", "Prepared by", "Reviewed by", "Approved by"],
+  "defect_id_patterns": ["\\b[A-Z][A-Z0-9]{1,9}-\\d{1,6}\\b", "(?i)mantis\\s*[#:：]?\\s*\\d+"],
+  "ignore_id_prefixes": ["REQ", "BUG", "IN", "IT", "DS", "SWIT", "SWAD", "SWRD", "TC", "CR"],
+  "design_docs": {
+    "_comment": "facts 在工程里按文件名找这些文档，报出文件和文件名里的版本号（_V1.2），供填写「必须提交」清单",
+    "系统需求规格说明书": ["系统需求规格", "系统需求说明", "system requirement"],
+    "系统架构设计说明书": ["系统架构设计", "system architecture"],
+    "软件需求说明书": ["软件需求规格", "软件需求说明", "软件需求规范", "software requirement"],
+    "软件架构设计说明书": ["软件架构设计", "软件概要设计", "software architecture"],
+    "软件详细设计说明书": ["软件详细设计", "software detailed design"],
+    "评审报告": ["评审报告", "review report"],
+    "静态检查报告": ["静态检查", "静态验证", "static verification", "static check"],
+    "测试报告": ["测试报告", "test report"]
+  }
+}

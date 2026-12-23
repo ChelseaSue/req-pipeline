@@ -27,8 +27,8 @@ MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES = 20, 20 * 1024 * 1024
 # ASPICE processes a work item may skip, chosen when it is created (default: none). SWE.1 / SWE.2 are the SRS / SAD
 # updates of doc_update, SWE.3 / SWE.4 the SWDD and the swuv unit verification of unit_verify.
 SKIP_KEYS = ("swe1", "swe2", "swe3", "swe4")
-SKIP_LABEL = {"swe1": "SWE.1 软件需求（SRS）", "swe2": "SWE.2 软件架构（SAD）",
-              "swe3": "SWE.3 详细设计（SWDD）", "swe4": "SWE.4 单元验证"}
+SKIP_LABEL = {"swe1": "SWE.1 软件需求", "swe2": "SWE.2 软件架构",          # short: no notes in brackets (user request
+              "swe3": "SWE.3 详细设计", "swe4": "SWE.4 单元测试"}           # 2026-12-23)
 SKIP_SHORT = {k: f"SWE.{k[-1]}" for k in SKIP_KEYS}
 
 

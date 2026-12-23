@@ -28,7 +28,8 @@ from orchestrator.web_style import CSS, PRIMARY
 # The four blocks in the side bar (UI v5); a block without a target is not built yet and shows greyed out
 # 任务列表 is shared by every board (user request 2026-12-19: they share one processing slot, so one list shows
 # who holds it and who comes next); the blocks keep their own pages (new task, statistics, documents)
-BLOCKS = (("dev", "开发", "code", "/new"), ("design", "设计", "account_tree", "/design/new"),
+# in the order the work happens: 设计 → 开发 → 验证 → 集成 (user request 2026-12-23)
+BLOCKS = (("design", "设计", "account_tree", "/design/new"), ("dev", "开发", "code", "/new"),
           ("verify", "验证", "task_alt", "/verify/new"),
           ("integrate", "集成", "merge_type", "/integrate/new"))
 # the pages of each block, as tabs at the top; a page not listed here (task details) belongs to the block of its tab
@@ -38,7 +39,7 @@ BLOCK_TABS = {"tasks": (("任务列表", "/"),),
               "verify": (("新建验证", "/verify/new"),),       # 单元测试 / 集成测试 / 合格性测试 are tabs of that page
               "integrate": (("新建集成", "/integrate/new"),),  # 软件集成 (2026-12-21)
               "project": (("项目信息", "/project"),)}
-BOARD_TEXT = {"dev": "开发", "design": "设计", "verify": "验证", "integrate": "集成"}
+BOARD_TEXT = {"design": "设计", "dev": "开发", "verify": "验证", "integrate": "集成"}
 # fields shown outside "其他…属性" on the entry form and in 修改任务信息 (the rest is folded away)
 PRIMARY_FIELDS = {"requirement": ("type", "nfr_category", "function_module"),
                   "bug": ()}
@@ -243,9 +244,25 @@ def register_pages(backend: Any) -> None:
         return b
 
     @contextmanager
-    def labeled(text: str, classes: str = "w-full"):
-        with ui.column().classes(f"gap-1 {classes}") as c:
+    def labeled(text: str, classes: str = "w-full", hint: str = ""):
+        """A field: the label above, the control, and a short explanation under it (keeps the label short, so side by
+        side fields don't wrap; in a `wb-fields` grid the three rows line up across the columns)."""
+        with ui.column().classes(f"gap-1 wb-field {classes}") as c:
             ui.label(text).classes("wb-label")
+            yield c
+            if hint:
+                ui.label(hint).classes("wb-small wb-hint")
+
+    @contextmanager
+    def section(title: str, note: str = "", first: bool = False):
+        """A part of a card: a small heading, an optional note under it, and a line above unless it is the card's first
+        part. Said by the caller, not found by a CSS sibling rule: a part inside a ui.refreshable sits in a container
+        of its own and has no sibling."""
+        with ui.column().classes("wb-section w-full gap-3" + ("" if first else " wb-section-line")) as c:
+            with ui.column().classes("gap-0"):
+                ui.label(title).classes("wb-section-title")
+                if note:
+                    ui.label(note).classes("wb-small")
             yield c
 
     @contextmanager
@@ -2312,7 +2329,7 @@ def register_pages(backend: Any) -> None:
 
     from orchestrator.web_design import register_design_pages
     blocks = SimpleNamespace(
-        frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, tabs=tabs,
+        frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, section=section, tabs=tabs,
         confirm_dialog=confirm_dialog, error_box=error_box, dialog_head=dialog_head, native_pick=native_pick,
         stall_banner=stall_banner)
     register_design_pages(backend, blocks)

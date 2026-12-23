@@ -60,9 +60,14 @@ def env(tmp_path):
     swe5 = tmp_path / "SWE5"
     for n in SWE5:
         write(swe5 / n, "x")
-    deliver = tmp_path / "交付模板"
-    write(deliver / "软件移交单模板.xlsx", "x")
-    write(deliver / "版本发布说明模板.docx", "x")
+    # the template library of swit's delivery mode: one set per version kind (user decision 2026-12-22)
+    deliver = tmp_path / "发版文档"
+    write(deliver / "小版本/P1_V0.9_软件提测检查单.docx", "x")
+    write(deliver / "小版本/P1_V0.9_软件版本发布管理表.xlsx", "x")
+    write(deliver / "大版本/P1_V0.9_软件移交通知单.docx", "x")
+    write(deliver / "大版本/P1_V0.9_软件提测检查单.docx", "x")
+    write(deliver / "大版本/P1_V0.9_软件版本发布管理表.xlsx", "x")
+    write(deliver / "大版本/P1-软件合格性测试报告.xlsx", "x")
     h = Home(tmp_path / "home")
     h.root.mkdir(parents=True)
     cfg = {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}, "agent2": {"cli": "claude"}},
@@ -119,8 +124,15 @@ def test_the_whole_integration_conflict_unit_tests_of_new_code_only_it_release_d
     rel = t["results"]["release"]
     assert [f["name"] for f in rel["files"]] == ["fw.hex"] and len(rel["files"][0]["md5"]) == 32
     assert len(rel["files"][0]["crc32"]) == 8
-    docs = t["results"]["docs"]["files"]
-    assert sorted(Path(f).name for f in docs) == ["fw_V1.0.0_版本发布说明.docx", "fw_V1.0.0_软件移交单.xlsx"]
+    docs = t["results"]["docs"]
+    assert docs["kind"] == "小版本" and not docs["builtin"]
+    assert sorted(Path(f).name for f in docs["files"]) == ["P1_V0.9_软件提测检查单_V1.0.0.docx",
+                                                          "P1_V0.9_软件版本发布管理表_V1.0.0.xlsx"]
+    assert docs["carried"] and docs["tbd"] == ["crc_of_data：【TBD-待补充：J-Flash 读取的 CRC of data】"]
+    init = e["scripts"].release_calls[0]
+    assert init[:2] == ["init", "--job-dir"] and init[init.index("--prev-commit") + 1] == git(e["repo"], "rev-parse", "V0.1")
+    assert init[init.index("--version") + 1] == "V1.0.0" and "--file" in init      # the release file built before
+    assert [c[0] for c in e["scripts"].release_calls] == ["init", "facts", "build", "check"]
     info = json.loads(Path(t["results"]["docs"]["info"]).read_text(encoding="utf-8"))
     assert info["version"] == "V1.0.0" and info["previous_version"]["ref"] == "V0.1"
     assert {c["subject"] for c in info["commits_since_previous"]} >= {"featA: button", "featB: button + led"}
@@ -249,6 +261,34 @@ def test_without_templates_the_builtin_release_note_and_handover_sheet_are_writt
     assert not any("aspice/release" in d for d in found["templates_dir"]), found["templates_dir"]
 
 
+def test_skipping_the_integration_test_needs_no_test_inputs_and_passes_the_step(env):
+    """User request 2026-12-23: 跳过集成测试 on the task -- swit is not run, the step passes, the documents say so."""
+    e = env
+    seen = []
+
+    def runner(agent, spec, prompt, **kw):
+        seen.append(Path(kw["log_base"]).name)
+        return fake_integrate_runner(agent, spec, prompt, **kw)
+    flow = iz.IntegrateFlow(e["store"], e["cfg"], runner=runner, scripts=FakeIntegrateScripts())
+    t = new_task(e, deliver=False)
+    t["inputs"].update(sad={"paths": []}, templates_dir={"paths": []}, components=[],
+                       previous_record=(e["tmp"] / "gone.xlsx").as_posix())
+    t["settings"]["skip_it"] = True
+    e["store"].save(t)
+    p = e["cfg"]["projects"]["fw"]
+    assert iz.problems_before_start(t, p) == []                           # SAD / SWE.5 templates not needed
+    assert iz.problems_before_start({**t, "settings": {**t["settings"], "skip_it": False}}, p)
+    flow.submit(t["id"])
+    t = run_until(flow, t["id"])
+    assert t["status"] == "pending_confirm", t.get("fail_reason") or t.get("block_reason")
+    assert t["results"]["it"]["skipped"] and not t["work"].get("it_rounds")
+    assert not any(n.startswith("gen_it") for n in seen)
+    assert any(h["note"] == "按任务设置跳过集成测试" for h in t["history"])
+    note = Path(t["results"]["docs"]["files"][0]).read_text(encoding="utf-8")
+    assert "集成测试：" + iz.IT_SKIPPED in note
+    assert flow._release_it(t)["passed"] is True
+
+
 def test_problems_before_start(env):
     e = env
     p = e["cfg"]["projects"]["fw"]
@@ -276,10 +316,42 @@ def test_the_boards_share_one_slot_and_one_task_list(env, tmp_path):
     assert e["flow"].tick() is None and e["store"].load(t["id"])["status"] == "queued"
 
 
-def test_the_output_names_drop_the_template_word():
-    t = {"project": "fw", "settings": {"version": "V1.2"}}
-    assert iz.output_name(t, "D:/x/软件移交单模板.doc") == "fw_V1.2_软件移交单.docx"
-    assert iz.output_name(t, "D:/x/Release Notes Template.xlsx") == "fw_V1.2_Release Notes.xlsx"
+def test_the_delivery_mode_takes_the_kind_the_previous_versions_documents_and_the_versions_that_changed(env):
+    e = env
+    lib = e["deliver"]
+    pv = iz.release_preview(lib.as_posix(), "大版本")
+    assert sorted(d["kind"] for d in pv["docs"]) == ["handover", "register", "test_request"]
+    assert all(d["base_from"] == "templates" for d in pv["docs"])
+    assert [Path(x["file"]).name for x in pv["skipped"]] == ["P1-软件合格性测试报告.xlsx"]        # SWE.6: not now
+    prev = e["tmp"] / "V0.9交付"
+    write(prev / "P1_V0.9_软件版本发布管理表.xlsx", "x")
+    pv = iz.release_preview(lib.as_posix(), "大版本", prev.as_posix())
+    assert {d["kind"]: d["base_from"] for d in pv["docs"]} == {"handover": "templates", "register": "previous",
+                                                              "test_request": "templates"}
+    inp = {"release_versions": {"app": " A2 ", "boot": "", "dids": "F195=0207\nF1C1：X-1\n坏行"}}
+    assert iz.release_sets(inp, {"version": "V1.0.0"}) == ["software=V1.0.0", "app=A2", "did.F195=0207", "did.F1C1=X-1"]
+    t = new_task(e)
+    t["inputs"]["release_kind"] = "大版本"
+    t["inputs"]["prev_deliver"] = (e["tmp"] / "nope").as_posix()
+    assert any("上个版本的交付文件目录已不存在" in x for x in iz.problems_before_start(t, e["cfg"]["projects"]["fw"]))
+    t["inputs"]["prev_deliver"] = ""
+    t["inputs"]["deliver_templates"] = (e["tmp"] / "SWE5").as_posix()
+    assert any("没有可识别的交付文档" in x for x in iz.problems_before_start(t, e["cfg"]["projects"]["fw"]))
+
+
+def test_the_delivery_gate_decides_not_the_agent(env):
+    e = env
+    t = new_task(e)
+    real = e["flow"].runner
+
+    def lazy(agent, spec, prompt, **kw):                   # an agent that leaves the draft as it was
+        if Path(kw["log_base"]).name.startswith("gen_docs"):
+            return real(agent, spec, "", **kw)
+        return real(agent, spec, prompt, **kw)
+    e["flow"].runner = lazy
+    e["flow"].submit(t["id"])
+    t = run_until(e["flow"], t["id"])
+    assert t["status"] == "failed" and "交付文件没有通过门禁" in t["fail_reason"] and "还没写" in t["fail_reason"]
 
 
 def test_an_sad_that_is_not_committed_is_read_where_it_is(env):

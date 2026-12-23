@@ -16,6 +16,9 @@
   build     render the deliverables due for --mode
   baseline  freeze the current arch_model as the baseline (done automatically after a release build)
   check     release gate
+  release   delivery mode, after the tests: fill this version's delivery documents on the previous version's
+              init   --kind 小版本|大版本 --version V --prev-ref B --prev-commit C --templates DIR [--prev-dir DIR] ...
+              facts | build | check   (--job ws/release/<version>/release_job.json, or --project P --version V)
 
 Usage examples
   swit.py status   --project swit/swit_project.json
@@ -263,8 +266,26 @@ def cmd_check(a):
     return sh('check.py', *args)
 
 
+def cmd_release(argv):
+    """swit.py release <init|facts|build|check> [args]: the scripts under release/ (see references/release.md)."""
+    if not argv or argv[0] not in ('init', 'facts', 'build', 'check'):
+        print('usage: swit.py release <init|facts|build|check> ...', file=sys.stderr)
+        return 2
+    sub, rest = argv[0], list(argv[1:])
+    if sub != 'init' and '--job' not in rest:
+        ap = argparse.ArgumentParser(prog=f'swit.py release {sub}')
+        ap.add_argument('--project', required=True)
+        ap.add_argument('--version', required=True)
+        known, rest = ap.parse_known_args(rest)
+        rest = ['--job', str(Project(known.project).wsp('release', known.version, 'release_job.json'))] + rest
+    script = {'init': 'job.py'}.get(sub, f'{sub}.py')
+    return sh(f'release/{script}', *rest)
+
+
 def main() -> int:
     utf8_console()
+    if len(sys.argv) > 1 and sys.argv[1] == 'release':
+        return cmd_release(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     for name in ('init', 'status', 'ingest', 'design', 'docs', 'host', 'run', 'regress', 'build', 'baseline', 'check'):

@@ -246,6 +246,55 @@ class FakeIntegrateScripts:
         from orchestrator.verify import detect_mode
         return detect_mode(out, sad, None)
 
+    def release(self, args: list[str]) -> tuple[int, str]:
+        """swit's delivery mode without Office: init by swit's own make_job, a one-field draft, outputs copied from
+        their bases, a gate that fails while the draft still has 【待填】."""
+        import json
+        from pathlib import Path
+        from orchestrator import integrate as iz
+        sub, a = args[0], {}
+        it = iter(args[1:])
+        for k in it:
+            a.setdefault(k, []).append(next(it, ""))
+        one = lambda k: (a.get(k) or [""])[0]                                   # noqa: E731
+        self.release_calls = getattr(self, "release_calls", []) + [list(args)]
+        jd = Path(one("--job-dir")) if sub == "init" else Path(one("--job")).parent
+        jd.mkdir(parents=True, exist_ok=True)
+        if sub == "init":
+            job = iz._release_job_module().make_job(one("--kind"), one("--version"), one("--templates"), one("--prev-dir"),
+                                                    out=one("--out"), files=a.get("--file") or [],
+                                                    prev_ref=one("--prev-ref"), prev_commit=one("--prev-commit"))
+            (jd / "release_job.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+            return (1 if job["problems"] else 0), "（假）release init"
+        job = json.loads((jd / "release_job.json").read_text(encoding="utf-8"))
+        if sub == "facts":
+            (jd / "release_facts.json").write_text("{}", encoding="utf-8")
+            content = {"docs": {d["kind"]: {"fields": {"content_after": "【待填：修改后内容】"}} for d in job["docs"]},
+                       "carried": [{"doc": d["kind"], "field": "project_no", "label": "项目编号", "value": "（假）P-1"}
+                                   for d in job["docs"]], "notes": []}
+            (jd / "release_content.json").write_text(json.dumps(content, ensure_ascii=False), encoding="utf-8")
+            return 0, "（假）release facts"
+        out = Path(job["out_dir"])
+        if sub == "build":
+            out.mkdir(parents=True, exist_ok=True)
+            outs = []
+            for d in job["docs"]:
+                dst = out / f"{Path(d['base']).stem}_{job['version']}{Path(d['base']).suffix}"
+                dst.write_bytes(Path(d["base"]).read_bytes())
+                outs.append({"kind": d["kind"], "title": d["title"], "output": dst.as_posix(), "filled": dst.as_posix()})
+            (jd / "release_build.json").write_text(json.dumps({"outputs": outs, "notes": [], "problems": []},
+                                                              ensure_ascii=False), encoding="utf-8")
+            return 0, "（假）release build"
+        content = json.loads((jd / "release_content.json").read_text(encoding="utf-8"))
+        build = json.loads((jd / "release_build.json").read_text(encoding="utf-8"))
+        todo = "【待填" in json.dumps(content, ensure_ascii=False)
+        report = {"ok": not todo, "failures": ["还没写：content_after"] if todo else [],
+                  "tbd": [{"where": "crc_of_data", "what": "【TBD-待补充：J-Flash 读取的 CRC of data】"}],
+                  "carried": content.get("carried") or [], "skipped": job.get("skipped") or [], "notes": [],
+                  "outputs": [{"title": o["title"], "output": o["output"]} for o in build["outputs"]], "warnings": []}
+        (jd / "release_check.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        return (1 if todo else 0), "（假）release check " + ("FAIL" if todo else "PASS")
+
     def push(self, repo: Any, remote: str, branch: str) -> None:
         self.pushed.append((remote, branch))
 
@@ -319,11 +368,11 @@ def fake_integrate_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, t
                 fh.write("\n（假）按集成测试审核意见修改\n")
         return ok({"summary": f"（假）改了 {len(files)} 份文档", "changes": files, "notes": ""})
     if step == "gen_docs":
-        pairs = re.findall(r"^- 模板 `(.+?)` → 输出 `(.+?)`$", prompt, re.M)
-        for src, dst in pairs:
-            Path(dst).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dst)
-        return ok({"summary": f"（假）按模板生成了 {len(pairs)} 份交付文件",
-                   "files": [{"template": s, "output": d} for s, d in pairs], "tbd": ["接收人"]})
+        # swit's delivery mode: the agent writes the 【待填】 of the draft (the workbench builds and checks)
+        m = re.search(r"内容草稿：`(.+?)`", prompt)
+        if m and Path(m.group(1)).is_file():
+            p = Path(m.group(1))
+            p.write_text(p.read_text(encoding="utf-8").replace("【待填：修改后内容】", "（假）本次变更"), encoding="utf-8")
+        return ok({"summary": "（假）交付文件内容已写好", "files": [], "tbd": ["接收人"]})
     return AgentResult(ok=False, error=f"（假）没有这一步：{step}", error_kind="agent_error", attempts=1, duration_s=0.0,
                        logs=[])

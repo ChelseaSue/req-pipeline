@@ -184,8 +184,14 @@ def integrate_items(h: Home, repo: Path) -> list[str]:
     hexf = repo / "aspice/release/V1.0.0/fw.hex"
     hexf.parent.mkdir(parents=True, exist_ok=True)
     hexf.write_text(":00000001FF", encoding="utf-8")
+    lib = repo.parent / "发版文档"                     # swit's delivery mode: the template library (2026-12-22)
+    for n in ("小版本/P_V1_软件提测检查单.docx", "小版本/P_V1_软件版本发布管理表.xlsx", "大版本/P_V1_软件移交通知单.docx",
+              "大版本/P-软件合格性测试报告.xlsx"):
+        (lib / n).parent.mkdir(parents=True, exist_ok=True)
+        (lib / n).write_text("x", encoding="utf-8")
     inputs = {"target": "main", "branches": ["featA", "featB"], "base_ref": "V0.1", "base_commit": "abc1234",
-              "components": [], "previous_record": ""}
+              "components": [], "previous_record": "", "deliver_templates": lib.as_posix(), "release_kind": "大版本",
+              "release_versions": {"app": "A2", "dids": "F195=0207"}}
     work = {"branch": "integ-V1.0.0", "worktree": (repo.parent / "wt/IN-001").as_posix(), "start": "abc1234",
             "merged": ["featA", "featB"], "shas": {"featA": "a" * 40, "featB": "b" * 40},
             "it_rounds": [{"mode": "full", "summary": "6 条", "cases": {"total": 6, "executed": 5, "passed": 4, "failed": 1,
@@ -217,7 +223,11 @@ def integrate_items(h: Home, repo: Path) -> list[str]:
     ids = []
     for status, extra in (("draft", {}), ("queued", {}), ("resolving", {"work": {**work, "conflict": {"ref": "featB"}}}),
                           ("fixing", {"work": {**work, "pending_fix": {"kind": "it", "detail": "C1"}}}),
-                          ("pending_confirm", {"work": work, "results": results}),
+                          ("pending_confirm", {"work": work, "results": {**results, "docs": {
+                              "files": [hexf.as_posix()], "builtin": False, "kind": "大版本", "summary": "交付文件已写好",
+                              "tbd": ["crc_of_data：【TBD-待补充：J-Flash 读取的 CRC of data】"],
+                              "carried": [{"doc": "handover", "field": "ic", "label": "软件烧录的IC位号", "value": "U9"}],
+                              "skipped": [{"file": "P-软件合格性测试报告.xlsx", "why": "SWE.6 暂不处理"}], "notes": []}}}),
                           ("blocked", {"work": work, "results": results, "blocked_step": "fixing",
                                        "block_reason": "集成测试未通过需要人决定：SAD 与代码不一致"}),
                           ("it_review", {"work": {**work, "it_summary": "2 个问题",
@@ -389,6 +399,19 @@ def test_the_verification_board_has_three_tabs_and_submits_in_one_step(server):
     body = get(base + "/verify/new/it")[1]
     for text in ("软件架构设计 SAD", "SWE.5 模板目录", "目标机 map", "组件与源码目录", "回归测试", "被测软件版本"):
         assert text in body, text
+    # in parts, the explanations under the boxes (user 2026-12-23, as on 新建集成)
+    for text in ("wb-section", "任务", "输入", "测试模式", "文档信息", "输出", "策略、指南的页眉和修订记录"):
+        assert text in body, text
+    assert "文档版本（" not in body and "项目根目录（" not in body
+    ut = get(base + "/verify/new/ut")[1]
+    for text in ("覆盖目标", "策略与交付物", "决定是否做 MC/DC", "Excel 交付物"):
+        assert text in ut, text
+    for url, parts in (("/design/new/srs", ("输入文档", "用作文档标题和文件名", "写进 Word 的页眉和修订记录")),
+                       ("/design/new/swdd", ("模块与资料", "文档前缀", "前缀_模块_Software_Detailed_Design_Document_EN.md"))):
+        page = get(base + url)[1]
+        for text in ("wb-section", "任务", "输出", "交付格式", *parts):
+            assert text in page, (url, text)
+        assert "项目根目录（" not in page and "文档版本（" not in page, url
     body = get(base + "/verify/new/qt")[1]
     assert "功能建设中" in body and "SWIT-00017" in body                  # the cases moved to SWE.6 by IT-003
     edit = get(base + "/verify/new/it?from=IT-001&edit=1")[1]
@@ -447,5 +470,26 @@ def test_the_integration_board(server):
     for text in ("目标机用例缺输入（map 文件）", "未执行（已忽略） HAL-4", "节拍接口下个版本补", "→ 忽略（写进遗留问题）"):
         assert text in confirm, text
     assert any("重新推送" in b for b in pages.values())
+    # swit's delivery mode (2026-12-22): the kind, what each document is based on, what is carried / skipped
+    for text in ("交付文件（大版本）", "沿用上个版本、请确认", "软件烧录的IC位号＝U9", "未处理：P-软件合格性测试报告.xlsx",
+                 "J-Flash 读取的 CRC of data"):
+        assert text in confirm, text
+    draft = ins[0]                                                         # created first, in draft
+    new = get(base + f"/integrate/new?from={draft}&edit=1")[1]
+    for text in ("版本类型", "大版本", "上个版本的交付文件目录", "将整理", "软件移交单 — 底稿 P_V1_软件移交通知单.docx",
+                 "不处理", "P-软件合格性测试报告.xlsx", "APP 内部版本", "F195=0207", "如 DID，每行一个"):
+        assert text in new, text
+    # the page in parts, the explanations under the boxes (user request 2026-12-23: it read crowded)
+    for text in ("本次版本", "上个版本", "要合并的分支", "合入后打成标签", "写进页眉和修订记录", "变更范围、回归测试和交付文件都从这里算起",
+                 "输入资料", "文档信息", "交付文件", "版本信息", "发布文件", "wb-section", "添加分支…"):
+        assert text in new, text
+    assert "目标分支 *（" not in new and "本次版本号 *（" not in new          # no explanation in brackets in the labels
+    assert "跳过集成测试" in new                                              # user request 2026-12-23
+    dev = get(base + "/new")[1]                                              # the skip boxes: no notes in brackets
+    for text in ("跳过 SWE.1 软件需求", "跳过 SWE.2 软件架构", "跳过 SWE.3 详细设计", "跳过 SWE.4 单元测试"):
+        assert text in dev, text
+    assert "软件需求（SRS）" not in dev and "SWE.4 单元验证" not in dev
+    empty = get(base + "/integrate/new")[1]
+    assert "还没有选择分支" in empty and "wb-empty" in empty
     lst = get(base + "/?board=integrate")[1]
     assert "软件集成" in lst or "in-draft" in lst

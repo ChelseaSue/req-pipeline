@@ -10,6 +10,9 @@ Order of attempts:
 Converted files are cached: convert(src, cache_dir) returns the cached copy when it is newer
 than the source.
 
+convert_back(src, dst) saves a filled .docx / .xlsx in the old format again (.doc / .xls) the same ways
+(swit's delivery mode keeps the format of the previous version's documents); it returns False when nothing can.
+
 Usage: convert.py <file.doc|file.xls> [-o out_dir]
 """
 from __future__ import annotations
@@ -99,6 +102,60 @@ def _via_soffice(src: Path, dst: Path) -> bool:
         if r.returncode == 0 and out.exists():
             shutil.move(str(out), dst)
             return True
+    return False
+
+
+PS_BACK = r'''
+$ErrorActionPreference = 'Stop'
+$src = '{src}'; $dst = '{dst}'
+foreach ($pid_ in @({progids})) {{
+  try {{
+    $app = New-Object -ComObject $pid_
+    try {{ $app.Visible = $false }} catch {{}}
+    try {{ $app.DisplayAlerts = {alerts} }} catch {{}}
+    {body}
+    $app.Quit()
+    Write-Output "OK $pid_"; exit 0
+  }} catch {{ try {{ $app.Quit() }} catch {{}} }}
+}}
+Write-Output 'FAIL'; exit 1
+'''
+BACK_WORD = "$doc = $app.Documents.Open($src, $false, $false); try { $doc.SaveAs2($dst, 0) } catch { $doc.SaveAs($dst, 0) }; $doc.Close($false)"
+BACK_EXCEL = "$wb = $app.Workbooks.Open($src); $wb.SaveAs($dst, 56); $wb.Close($false)"
+
+
+def convert_back(src: str | Path, dst: str | Path) -> bool:
+    """.docx -> .doc / .xlsx -> .xls (one Office process per file: Word fails on a second document in a session)."""
+    src, dst = Path(src).resolve(), Path(dst).resolve()
+    word = dst.suffix.lower() == '.doc'
+    if dst.exists():
+        dst.unlink()
+    if sys.platform == 'win32' and shutil.which('powershell'):
+        script = PS_BACK.format(src=_ps_quote(src), dst=_ps_quote(dst), alerts='0' if word else '$false',
+                                body=BACK_WORD if word else BACK_EXCEL,
+                                progids=','.join(f"'{p}'" for p in (WORD_PROGIDS if word else EXCEL_PROGIDS)))
+        with tempfile.NamedTemporaryFile('w', suffix='.ps1', delete=False, encoding='utf-8-sig') as f:
+            f.write(script)
+            ps1 = f.name
+        try:
+            r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1],
+                               capture_output=True, text=True, timeout=300)
+            if r.returncode == 0 and dst.exists():
+                return True
+        except Exception:
+            pass
+        finally:
+            Path(ps1).unlink(missing_ok=True)
+    exe = shutil.which('soffice') or shutil.which('libreoffice')
+    if exe:
+        fmt = 'doc:MS Word 97' if word else 'xls:MS Excel 97'
+        with tempfile.TemporaryDirectory() as td:
+            r = subprocess.run([exe, '--headless', '--convert-to', fmt, '--outdir', td, str(src)],
+                               capture_output=True, text=True, timeout=300)
+            out = Path(td) / (src.stem + dst.suffix)
+            if r.returncode == 0 and out.exists():
+                shutil.move(str(out), dst)
+                return True
     return False
 
 

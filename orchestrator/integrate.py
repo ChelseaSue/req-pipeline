@@ -13,10 +13,12 @@ its commits), the version number and the integration test inputs; the workbench 
                  branches changed it, a conflict resolution or a fix changed it), judged on the changed code;
   gen_it         agent2: swit. With the previous version's test record: a regression over <previous>..HEAD (an
                  architecture change when the SAD's anchors changed); without one: every case. After a fix: a
-                 regression from the last record;
+                 regression from the last record. 跳过集成测试 on the task (settings.skip_it, user request
+                 2026-12-23): no swit run, the step passes and the delivery documents say it was not done;
   release_build  builds the release files again, MD5 / CRC32, into <工程>/aspice/release/<版本>/;
-  gen_docs       the delivery documents from the person's templates (agent1), or a built-in release note and
-                 handover sheet when there are no templates;
+  gen_docs       swit's delivery mode with the template library (大版本/ 小版本/): each delivery document filled on
+                 the previous version's one (init / facts / build / check by the workbench, the agent writes the
+                 changes and the code review pre-check); without a library a built-in release note and handover sheet;
   pending_confirm  a person looks at everything; confirms, or returns it with comments (-> fixing);
   finalizing     merges the integration branch into the target (--no-ff), tags it with the version and pushes;
                  a target that moved meanwhile is merged into the integration branch first and checked again.
@@ -46,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from orchestrator import control, gitops, projects
-from orchestrator.config import Home
+from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 
@@ -81,11 +83,11 @@ NOT_RUN_KIND = {"unmapped": "组件没有接入集成测试（源码映射里没
 # what the person may choose per integration test problem (user decision 2026-12-22)
 STRATEGIES = {"code": "改代码", "sad": "改架构设计（SAD）", "srs": "改需求（SRS）", "retest": "重新测试",
               "input": "补充输入后重测", "ignore": "忽略（写进遗留问题）"}
-RELEASE_DIR = "aspice/release"                  # <工程>/aspice/release/<版本>/, not committed
+IT_SKIPPED = "本版本未做集成测试（建任务时选择跳过）"
+RELEASE_DIR = "aspice/release"                 # <工程>/aspice/release/<版本>/, not committed
 ARTIFACT_EXT = (".hex", ".bin", ".s19", ".srec", ".mot", ".elf", ".axf", ".out")
 DEFAULT_TIMEOUT_S = {"resolving": 2400, "fixing": 2400, "unit_verify": 7200, "gen_it": 14400, "gen_docs": 2400,
                      "it_analysis": 1800, "doc_fix": 2400}
-DOC_EXT = (".docx", ".xlsx", ".doc", ".xls")
 
 
 # ------------------------------------------------------------------ small git helpers (the project's repository)
@@ -198,11 +200,21 @@ def problems_before_start(task: dict[str, Any], project: dict[str, Any] | None) 
     if not projects.doc_version(s.get("doc_version", "V0.1")):
         out.append("文档版本要写成 V0.1 这样的格式（草稿用 0.Y，正式发布用 X.Y）")
     rec = inp.get("previous_record") or ""
-    if rec and not Path(rec).is_file():
+    if rec and not Path(rec).is_file() and not s.get("skip_it"):
         out.append(f"上个版本的测试记录已不存在：{rec}")
     folder = inp.get("deliver_templates") or ""
+    prev = inp.get("prev_deliver") or ""
     if folder and not Path(folder).is_dir():
         out.append(f"交付文件模板目录已不存在：{folder}")
+    elif folder:
+        if prev and not Path(prev).is_dir():
+            out.append(f"上个版本的交付文件目录已不存在：{prev}")
+        pv = release_preview(folder, inp.get("release_kind") or RELEASE_KINDS[0], prev)
+        out += [f"交付文件：{x}" for x in pv["problems"]]
+        if not pv["problems"] and not pv["docs"]:
+            out.append(f"交付文件模板目录里没有可以整理的交付文档（{inp.get('release_kind') or RELEASE_KINDS[0]}）：{folder}")
+    if s.get("skip_it"):                        # no integration test: its inputs are not needed
+        return out
     it = {"kind": "it", "inputs": {k: inp.get(k) for k in ("sad", "templates_dir", "map", "components", "template_files")
                                    if inp.get(k) is not None},
           "settings": {**s, "mode": "regression" if rec else "full"}, "regression": {"on": bool(rec), "previous": rec},
@@ -324,19 +336,54 @@ def release_dir(task: dict[str, Any]) -> Path:
     return Path(task["root"]) / RELEASE_DIR / v
 
 
-def delivery_templates(folder: str) -> list[str]:
-    """The Word / Excel templates in the delivery template folder (each one gives one delivery document)."""
-    if not folder or not Path(folder).is_dir():
-        return []
-    return sorted(p.as_posix() for p in Path(folder).iterdir()
-                  if p.is_file() and p.suffix.lower() in DOC_EXT and not p.name.startswith("~$"))
+RELEASE_KINDS = ("小版本", "大版本")
+# the version fields of swit's delivery mode (release_job.json versions); only what changed is filled in
+VERSION_FIELDS = (("software", "软件版本号"), ("app", "APP 内部版本"), ("boot", "BOOT 内部版本"), ("hardware", "硬件版本"),
+                  ("customer_sw", "客户软件版本号"), ("customer_part", "客户零件号"))
 
 
-def output_name(task: dict[str, Any], template: str) -> str:
-    """<工程>_<版本>_<模板名去掉「模板 / 模版 / template」>.<扩展名>"""
-    stem = re.sub(r"(?i)[\s_-]*(模板|模版|template)", "", Path(template).stem).strip(" _-") or Path(template).stem
-    ext = {".doc": ".docx", ".xls": ".xlsx"}.get(Path(template).suffix.lower(), Path(template).suffix.lower())
-    return safe_filename(f"{task['project']}_{task['settings'].get('version', '')}_{stem}") + ext
+def _release_job_module():
+    """swit's release/job.py (make_job), loaded under its own name: the delivery documents are swit's business."""
+    import importlib.util
+    import sys
+    d = CODE_ROOT / "skills" / "swit" / "scripts" / "release"
+    if "swit_release_job" not in sys.modules:
+        if str(d) not in sys.path:
+            sys.path.insert(0, str(d))
+        spec = importlib.util.spec_from_file_location("swit_release_job", d / "job.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["swit_release_job"] = mod
+    return sys.modules["swit_release_job"]
+
+
+def release_preview(folder: str, kind: str, prev: str = "") -> dict[str, Any]:
+    """The documents swit's delivery mode will fill from the template library (大版本/ 小版本/ sub-folders) and what
+    each is based on (the previous version's delivery folder first), without writing anything."""
+    if not folder:
+        return {"docs": [], "skipped": [], "problems": [], "unrecognized": []}
+    try:
+        j = _release_job_module().make_job(kind or RELEASE_KINDS[0], "V", folder,
+                                           prev if prev and Path(prev).is_dir() else "")
+        return {k: j[k] for k in ("docs", "skipped", "problems", "unrecognized")}
+    except SystemExit as e:
+        return {"docs": [], "skipped": [], "problems": [str(e)], "unrecognized": []}
+    except Exception as e:                       # an unreadable folder must not break the page
+        return {"docs": [], "skipped": [], "problems": [f"读不了交付文件模板目录：{e}"], "unrecognized": []}
+
+
+def release_sets(inp: dict[str, Any], settings: dict[str, Any]) -> list[str]:
+    """--set arguments of `swit.py release init`: the version fields filled in on the task (the software version
+    defaults to the task's version) and the DID lines (F195=0207)."""
+    v = inp.get("release_versions") or {}
+    out = [f"software={(v.get('software') or settings.get('version') or '').strip()}"]
+    out += [f"{k}={str(v[k]).strip()}" for k, _ in VERSION_FIELDS if k != "software" and str(v.get(k) or "").strip()]
+    for line in re.split(r"[\n;；]", v.get("dids") or ""):
+        if "=" in line or "：" in line or ":" in line:
+            k, val = re.split(r"[=：:]", line, maxsplit=1)
+            if k.strip() and val.strip():
+                out.append(f"did.{k.strip()}={val.strip()}")
+    return out
 
 
 def it_outcome(project_file: Path, rounds: list[str], comps: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -393,6 +440,11 @@ class Scripts:
     def convert(self, src: str | Path, out_dir: str | Path) -> tuple[str, str]:
         from orchestrator.verify import ScriptRunner
         return ScriptRunner().convert(src, out_dir)
+
+    def release(self, args: list[str]) -> tuple[int, str]:
+        """swit.py release <init|facts|build|check> ... (swit's delivery mode)."""
+        from orchestrator.verify import _swit
+        return _swit("swit.py", "release", *[str(a) for a in args], timeout=1800)
 
     def sad_mode(self, h: Home, out: Path, sad: str) -> tuple[str, str]:
         """(full / execute / sad-change, why) of swit's workspace against the SAD."""
@@ -822,6 +874,12 @@ class IntegrateFlow:
 
     def _step_gen_it(self, task: dict[str, Any]) -> None:
         from orchestrator import verify as vz
+        if (task.get("settings") or {}).get("skip_it"):
+            # 跳过集成测试 (user request 2026-12-23): no swit run, the step passes; the delivery documents say so
+            task.setdefault("results", {})["it"] = {"skipped": True, "mode": "skipped", "summary": IT_SKIPPED,
+                                                    "gate": {"ok": True}, "time": now_iso()}
+            self.store.transition(task, "release_build", "orchestrator", "按任务设置跳过集成测试")
+            return
         p, w, wt = self.project(task), task["work"], self._wt(task)
         out = Path(vz.default_out(p["repo"], "it"))
         out.mkdir(parents=True, exist_ok=True)
@@ -1222,77 +1280,103 @@ class IntegrateFlow:
         for key, path in (info["integration_test"]["deliverables"] or {}).items():
             if Path(path).is_file():
                 shutil.copyfile(path, it_dir / Path(path).name)
-        templates = delivery_templates(task["inputs"].get("deliver_templates") or "")
-        if not templates:
+        inp = task["inputs"]
+        library = inp.get("deliver_templates") or ""
+        if not library:
             files = write_builtin_docs(out, info)
             task.setdefault("results", {})["docs"] = {"files": files, "info": info_path.as_posix(), "builtin": True,
                                                       "tbd": []}
             self.store.transition(task, "pending_confirm", "orchestrator",
                                   "交付文件已整理（没有选模板，用内置的版本发布说明和软件移交单），等待确认")
             return
-        conv_dir = self.runs / task["id"] / "templates"
-        usable = []
-        for t in templates:
-            if Path(t).suffix.lower() in (".doc", ".xls"):
-                conv, why = self.scripts.convert(t, conv_dir)
-                if not conv:
-                    self._note(task, f"模板 {Path(t).name} 没能转换（{why}），agent 按它的内容重建")
-                usable.append((t, conv or t))
-            else:
-                usable.append((t, t))
-        jobs = "\n".join(f"- 模板 `{u}` → 输出 `{(out / output_name(task, t)).as_posix()}`" for t, u in usable)
-        prompt = (f"你在软件研发工作台的集成任务 {task['id']}（{task['project']} 版本 {info['version']}）里整理交付文件。\n\n"
-                  f"本次集成的全部信息在 `{info_path.as_posix()}`（版本号、目标分支、上个版本节点、合并的分支和关联的"
-                  "需求 / 问题、自上个版本以来的提交、自动修改记录、单元测试和集成测试结论、发布文件及校验值、人员）。"
-                  "集成测试里没有执行的用例（`not_run`，附原因类别）、人工确认忽略的问题（`accepted`）写进遗留问题。"
-                  f"集成测试交付物的副本在 `{it_dir.as_posix()}`。\n\n按下面的模板逐个生成交付文件：\n\n{jobs}\n\n"
-                  "要求：\n"
-                  "- 用 `docx` / `xlsx` skill 处理 Word / Excel：以模板为底稿，保留封面、页眉页脚、表格结构和样式，"
-                  "按模板的栏目填写；模板里的示例和填写说明换成本次的内容。\n"
-                  "- 内容只取自上面的信息和交付物，不要编造；没有依据的栏目写【TBD-待补充：缺什么】。\n"
-                  "- 只写输出目录，不要修改模板和其他文件。\n\n"
-                  "完成后按要求的 JSON 返回：`summary` 一两句说明；`files` 每份交付文件（`template`、`output`）；"
+        # swit's delivery mode (user decision 2026-12-22): each document filled on the previous version's one
+        jd = self.runs / task["id"] / "release"
+        job_path = jd / "release_job.json"
+        kind = inp.get("release_kind") or RELEASE_KINDS[0]
+        args = ["init", "--job-dir", jd.as_posix(), "--kind", kind, "--version",
+                release_sets(inp, task["settings"])[0].split("=", 1)[1], "--prev-ref", inp.get("base_ref") or "",
+                "--prev-commit", inp.get("base_commit") or "", "--templates", library, "--repo", self._wt(task).as_posix(),
+                "--out", out.as_posix()]
+        if inp.get("prev_deliver"):
+            args += ["--prev-dir", inp["prev_deliver"]]
+        for f in info["release_files"]:
+            args += ["--file", f["path"]]
+        for x in release_sets(inp, task["settings"])[1:]:
+            args += ["--set", x]
+        for step in ("init", "facts"):
+            if step == "facts":
+                job = json.loads(job_path.read_text(encoding="utf-8"))
+                job["integration_test"] = self._release_it(task)
+                job["unit_test"] = self._release_ut(task)
+                job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+                args = ["facts", "--job", job_path.as_posix()]
+            code, log = self.scripts.release(args)
+            if code != 0 or not job_path.is_file():
+                self._fail(task, "gen_docs", f"交付模式 {step} 没有成功（退出码 {code}）：{log[-800:]}")
+                return
+        swit = (CODE_ROOT / "skills" / "swit" / "scripts" / "swit.py").as_posix()
+        prompt = (f"你在软件研发工作台的集成任务 {task['id']}（{task['project']} 版本 {info['version']}）里整理交付文件（{kind}）。\n\n"
+                  "使用 `swit` skill，按其中的「交付模式」执行（详见它的 references/release.md）。工作台已经跑过 "
+                  f"`release init` 和 `release facts`：\n- 任务文件：`{job_path.as_posix()}`\n"
+                  f"- 事实：`{(jd / 'release_facts.json').as_posix()}`（上一版文档的各栏目、版本、提交和其中的缺陷编号、"
+                  "改动的文件、发布文件、设计文档、测试结论）\n"
+                  f"- 内容草稿：`{(jd / 'release_content.json').as_posix()}`\n"
+                  f"- 本次集成的其他信息：`{info_path.as_posix()}`（合并的分支、自动修改记录、遗留问题）\n\n"
+                  "你要做的：把内容草稿里所有【待填：…】写成本次的内容，其余已填的值不要改（【TBD-待补充：…】留给人）：\n"
+                  "- 修改前 / 修改后内容、版本说明：按上一版的写法写本次变更，APP / BOOT 分组；提交说明里有缺陷编号就带上，"
+                  "没有只写内容；双语的文档中英文都写；\n"
+                  "- 移交类型按变更内容选；\n"
+                  "- 代码评审检查单（有的话）：审查 facts 里提交区间的源码改动，逐项给出结果（取 facts 里的下拉值），"
+                  "不通过的写发现并在 defects_add 里加缺陷（发现阶段写预审）；\n"
+                  "- 「必须提交」清单按 facts.design_docs 核对版本号；有新增功能时在发布管理表的 functions_add 里追加。\n"
+                  f"写完运行 `python \"{swit}\" release build --job \"{job_path.as_posix()}\"` 和 `... release check --job ...`，"
+                  "直到 check 通过。只改内容文件和输出目录，不要改代码和其他文件。\n\n"
+                  "完成后按要求的 JSON 返回：`summary` 一两句说明；`files` 每份交付文件（`template` 底稿、`output` 输出）；"
                   "`tbd` 留给人补充的项。")
-        res = self._agent(task, "gen_docs", prompt, DOCS_SCHEMA, out, "",
-                          add_dirs=[out.as_posix(), str(Path(templates[0]).parent), conv_dir.as_posix()])
+        res = self._agent(task, "gen_docs", prompt, DOCS_SCHEMA, jd, "",
+                          add_dirs=[out.as_posix(), jd.as_posix(), library] + ([inp["prev_deliver"]]
+                                                                               if inp.get("prev_deliver") else []))
         if res is None:
             return
         task = self.store.load(task["id"])
-        files = [(out / output_name(task, t)).as_posix() for t, _ in usable]
-        lacking = [Path(f).name for f in files if not Path(f).is_file()]
-        if lacking:
-            self._fail(task, "gen_docs", f"这些交付文件没有生成：{'、'.join(lacking)}")
-            return
-        self._fill_fields(task, files)
-        data = res.data or {}
-        task.setdefault("results", {})["docs"] = {"files": files, "info": info_path.as_posix(), "builtin": False,
-                                                  "summary": data.get("summary", ""), "tbd": data.get("tbd") or []}
-        self.store.transition(task, "pending_confirm", "orchestrator", f"交付文件已整理（{len(files)} 份），等待确认")
-
-    def _fill_fields(self, task: dict[str, Any], files: list[str]) -> None:
-        """The header / cover fields of the Word deliveries (doc_fields.py, user decisions 2026-12-20)."""
-        import sys
-        from orchestrator.config import CODE_ROOT
-        scripts = str(CODE_ROOT / "skills" / "srs-generator" / "scripts")
-        if scripts not in sys.path:
-            sys.path.insert(0, scripts)
+        for step in ("build", "check"):                 # the workbench's own run decides, not the agent's word
+            code, log = self.scripts.release([step, "--job", job_path.as_posix()])
+            if step == "build" and code != 0:
+                self._fail(task, "gen_docs", f"交付文件生成失败：{log[-800:]}")
+                return
         try:
-            import docx
-            import doc_fields
-        except ImportError:
+            report = json.loads((jd / "release_check.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            report = {"ok": False, "failures": [f"没有门禁结果：{log[-400:]}"]}
+        if code != 0 or not report.get("ok"):
+            self._fail(task, "gen_docs", "交付文件没有通过门禁：\n" + "\n".join(f"- {x}" for x in report.get("failures") or [log[-400:]]))
             return
-        for f in files:
-            if not f.lower().endswith(".docx"):
-                continue
-            try:
-                d = docx.Document(f)
-                doc_fields.fill_headers(d, task["settings"].get("doc_version") or "V0.1")
-                doc_fields.clean_cover(doc_fields.cover_elements(d))
-                d.save(f)
-            except Exception as e:        # noqa: BLE001 - a field we cannot fill is not worth losing the document
-                self._note(task, f"{Path(f).name} 的页眉 / 封面字段没能填写：{e}")
+        data = res.data or {}
+        task.setdefault("results", {})["docs"] = {
+            "files": [o["output"] for o in report.get("outputs") or []], "info": info_path.as_posix(), "builtin": False,
+            "release_job": job_path.as_posix(), "kind": kind, "summary": data.get("summary", ""),
+            "tbd": [f"{x['where']}：{x['what']}" for x in report.get("tbd") or []],
+            "carried": report.get("carried") or [], "skipped": report.get("skipped") or [],
+            "notes": (report.get("notes") or []) + (report.get("warnings") or [])}
+        self.store.transition(task, "pending_confirm", "orchestrator",
+                              f"交付文件已整理（{kind}，{len(task['results']['docs']['files'])} 份），等待确认")
 
-    # finalizing --------------------------------------------------
+    def _release_it(self, task: dict[str, Any]) -> dict[str, Any]:
+        it = (task.get("results") or {}).get("it") or {}
+        if not it:
+            return {}
+        if it.get("skipped"):                   # skipped counts as passed (user request 2026-12-23)
+            return {"passed": True, "skipped": True, "mode": "skipped", "summary": IT_SKIPPED, "cases": {}, "accepted": []}
+        return {"passed": bool((it.get("gate") or {}).get("ok")), "mode": it.get("mode", ""),
+                "summary": it.get("summary", ""), "cases": it.get("cases") or {}, "accepted": it.get("accepted") or []}
+
+    def _release_ut(self, task: dict[str, Any]) -> dict[str, Any]:
+        rounds = ((task.get("results") or {}).get("unit") or {}).get("rounds") or []
+        if not rounds:
+            return {}
+        return {"passed": not rounds[-1].get("problems"), "summary": rounds[-1].get("summary", ""),
+                "modules": rounds[-1].get("modules") or []}
+
     def _step_finalizing(self, task: dict[str, Any]) -> None:
         p, w, inp, s = self.project(task), task["work"], task["inputs"], task["settings"]
         repo, wt, target, version = Path(p["repo"]), self._wt(task), inp["target"], s["version"]
@@ -1573,6 +1657,7 @@ def write_builtin_docs(out: Path, info: dict[str, Any]) -> list[str]:
         lines += ["", "## 集成时的修改", ""]
         lines += [f"- {f['summary']}（原因：{(f.get('cause') or '').rstrip('。')}；提交 `{(f.get('commit') or '')[:10]}`）" for f in info["fixes"]]
     lines += ["", "## 测试结论", "",
+              f"- 集成测试：{IT_SKIPPED}" if it.get("mode") == "skipped" else
               f"- 集成测试：{it.get('summary', '')}（用例 {cases.get('total', 0)} 条，执行 {cases.get('executed', 0)}，"
               f"通过 {cases.get('passed', 0)}，失败 {cases.get('failed', 0)}，NA {cases.get('na', 0)}）"]
     if it.get("accepted") or it.get("not_run") or it.get("na"):
