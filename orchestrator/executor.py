@@ -444,31 +444,8 @@ class RealExecutor:
         return [f"本地 {target} 上原有的 {len(own)} 个未推送提交一起推送了：" + "，".join(own)]
 
     def _sync_target(self, repo: Path, remote: str, target: str, notes: list[str], pub: dict[str, Any]) -> None:
-        """Bring the local development branch up to the remote one before the merge: fast-forward when only the
-        remote moved; merge the remote in when both moved (git decides, a conflict changes nothing). Records the
-        local commits the remote does not have, which are pushed along. Problems (no connection, conflicts) only go
-        into `notes`: the work then goes on with the local branch, and pushing it later shows what is missing."""
-        try:
-            tip = gitops.remote_branch(repo, remote, target)
-            local = gitops.rev(repo, target)
-            if tip is None:
-                gitops.fetch(repo, remote)                 # to tell which local commits the remote has on no branch
-                span = [local, "--not", f"--remotes={remote}"]
-                notes.append(f"远程还没有 {target}，推送时新建")
-            elif local == tip or gitops.is_ancestor(repo, local, tip):
-                if local != tip:
-                    gitops.fast_forward(repo, target, tip)
-                    notes.append(f"合并前已把本地 {target} 快进到 {remote}/{target}")
-                return
-            else:
-                span = [f"{tip}..{local}"]
-            pub["local_commits"] = gitops.out(repo, "-c", "core.quotepath=false", "log", "--oneline", "-20",
-                                              *span).splitlines()
-            if tip is not None and not gitops.is_ancestor(repo, tip, local):
-                gitops.merge_into(repo, target, f"refs/remotes/{remote}/{target}", f"Merge {remote}/{target} into {target}")
-                notes.append(f"本地 {target} 和 {remote}/{target} 分叉，已先把远程的新提交合并进本地 {target}")
-        except gitops.GitError as e:
-            notes.append(f"没能和远程 {target} 同步，这次用本地的 {target}：{e}")
+        """The local development branch up to the remote one before the merge (gitops.catch_up)."""
+        gitops.catch_up(repo, remote, target, notes, pub, when="合并前")
 
     def _rebase_and_squash(self, req: dict[str, Any], repo: Path, target: str, feature: str, wt: Path,
                            pub: dict[str, Any]) -> Outcome | None:

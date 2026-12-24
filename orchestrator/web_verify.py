@@ -14,7 +14,7 @@ from typing import Any
 from orchestrator import folder_picker, projects
 from orchestrator import verify as vz
 from orchestrator.design import ActionError
-from orchestrator.web_design import CANCEL_TEXT, hm, open_folder, work_info, work_open_button
+from orchestrator.web_design import CANCEL_TEXT, hm, open_folder, push_text, work_info, work_open_button
 
 SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "上次使用": "blue", "不在范围": "grey"}
 
@@ -943,11 +943,14 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             elif s == "done":
                 ok = res.get("passed")
                 pub = res.get("published") or {}
-                where = (f"。交付物已提交到分支 {pub['branch']}（{pub['commit'][:10]}，没有推送），副本在 {vz.out_dir(t)}"
+                where = (f"。交付物已提交到分支 {pub['branch']}（{pub['commit'][:10]}）{push_text(t)}；副本在 {vz.out_dir(t)}"
                          if pub.get("commit") else
                          f"。结果在 {vz.out_dir(t)}" + ("" if pub else "，不会自动提交") + "。")
                 with w.banner("测试通过" if ok else "测试未通过", (res.get("verdict") or "") + where,
                               "green" if ok else "red"):
+                    if t.get("push_pending"):
+                        w.btn("重新推送", lambda: (ui.notify(flow().repush(vid), type="info", multi_line=True),
+                                                body.refresh()), "primary")
                     w.btn("重新执行", lambda: ui.navigate.to(f"/verify/new/{t['kind']}?from={vid}"))
                     if t["kind"] == "it":
                         w.btn("发起回归测试", lambda: regression_from(t), "primary")

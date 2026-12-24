@@ -464,7 +464,7 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None, taken:
     if pick:
         info.update({"branches": branches, "target_branch": "", "current_branch": current, "name": "",
                      "remote": gitops.git(repo, "remote", "get-url", "origin", check=False).stdout.strip(),
-                     "last_commit": "", "dirty": len(gitops.dirty_files(repo))})
+                     "last_commit": "", "dirty": len(gitops.dirty_files(repo)), **remote_choices(repo)})
         return info
     dev = [b for b in branches if b.lower().startswith(("develop", "dev/", "dev-"))]
     if target not in branches:
@@ -532,13 +532,68 @@ def task_workspace(task: dict[str, Any], project: dict[str, Any], fresh: bool) -
     if not fresh and w.get("worktree") and not w.get("removed") and wt.is_dir():
         return ""
     branch = project.get("target_branch") or ""
+    notes: list[str] = []
+    remote = project_remote(project)
+    if remote and branch:                   # from the remote's latest (user request 2026-12-24); offline: the local one
+        gitops.catch_up(Path(project["repo"]), remote, branch, notes, {}, when="开始前")
     try:
         base = gitops.task_worktree(Path(project["repo"]), branch, wt)
     except gitops.GitError as e:
         return f"不能建临时工作目录 {wt.as_posix()}（分支 {branch}）：{e}"
     w.clear()
-    w.update(worktree=wt.as_posix(), base=base, branch=branch)
+    w.update(worktree=wt.as_posix(), base=base, branch=branch, **({"sync": notes} if notes else {}))
     return ""
+
+
+def remote_choices(repo: Path) -> dict[str, Any]:
+    """The remote's branches that have no local branch yet (user request 2026-12-24: offered for a new project, a
+    local branch is made when one is chosen). Read after a fetch of origin. When the fetch fails (offline), none are
+    offered, only the local branches (user request 2026-12-24): what was fetched last time may be gone or stale.
+    {"remote_name", "remote_only", "fetch_note"}."""
+    remote, note = "origin", ""
+    if not gitops.has_remote(repo, remote):
+        return {"remote_name": "", "remote_only": [], "fetch_note": ""}
+    try:
+        gitops.fetch(repo, remote)
+    except gitops.GitError as e:
+        note = f"没能读取远程 {remote} 的分支，下拉框里只列出本地分支：{e}"
+        return {"remote_name": remote, "remote_only": [], "fetch_note": note}
+    return {"remote_name": remote, "remote_only": gitops.remote_only_branches(repo, remote), "fetch_note": note}
+
+
+def project_remote(project: dict[str, Any] | None) -> str | None:
+    """Where a project's branches are pushed: its `remote` (default origin); None when pushing is switched off
+    (`push: false`) or the repository has no such remote. Same rule as the development items (executor)."""
+    if not project or not project.get("repo"):
+        return None
+    remote = project.get("remote") or "origin"
+    return remote if project.get("push", True) and gitops.has_remote(project["repo"], remote) else None
+
+
+def push_task_branch(task: dict[str, Any], project: dict[str, Any] | None) -> str:
+    """After a design / verification task committed to the project's branch: catch up with the remote (others may
+    have pushed meanwhile) and push the branch (user request 2026-12-24). Recorded in results.published (pushed,
+    push_error, sync) and task["push_pending"]; a failure does not fail the task: 重新推送 tries again.
+    Returns what to add to the task's note, "" when there is nothing to push."""
+    pub = (task.get("results") or {}).get("published") or {}
+    remote, branch = project_remote(project), pub.get("branch") or ""
+    if not remote or not branch or not (pub.get("commit") or task.get("push_pending")):
+        return ""
+    repo, notes, sync = Path(project["repo"]), [], {}
+    gitops.catch_up(repo, remote, branch, notes, sync, when="推送前")
+    try:
+        gitops.push(repo, remote, branch)
+    except gitops.GitError as e:
+        pub.update(push_error=str(e), sync=notes)
+        task["push_pending"] = True
+        return f"；没有推送到 {remote}（{e}），可点「重新推送」" + "".join("；" + n for n in notes)
+    own = sync.get("local_commits") or []
+    if own:
+        notes.append(f"本地 {branch} 上原有的 {len(own)} 个未推送提交一起推送了：" + "，".join(own))
+    pub.update(pushed=f"{remote}/{branch}", sync=notes)
+    pub.pop("push_error", None)
+    task["push_pending"] = False
+    return f"，已推送到 {remote}" + "".join("；" + n for n in notes)
 
 
 def drop_task_workspace(task: dict[str, Any], project: dict[str, Any] | None) -> list[str]:
@@ -552,7 +607,8 @@ def drop_task_workspace(task: dict[str, Any], project: dict[str, Any] | None) ->
 
 
 def relocate(task: dict[str, Any], old: str | Path, new: str | Path, keys: tuple[str, ...]) -> None:
-    """Paths under `old` in these entries of the task now under `new` (the copies kept after the worktree is gone)."""
+    """Paths under `old` in these entries of the task now under `new` (the copies kept after the worktree is gone).
+    Each entry is replaced by a new object: a reference taken before (pub = task["results"]["published"]) is stale."""
     a, b = Path(old).as_posix(), Path(new).as_posix()
     for key in keys:
         if task.get(key):

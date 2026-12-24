@@ -1085,14 +1085,28 @@ class VerifyFlow:
         task["root"] = Path(p["repo"]).as_posix()
         w["kept"] = dest.as_posix()
         projects.drop_task_workspace(task, p)
+        note = projects.push_task_branch(task, p)           # to the remote too (user request 2026-12-24)
+        task["results"]["published"]["push_note"] = note   # relocate made task["results"] anew: not `pub`
         return False
 
     @staticmethod
     def _published_note(task: dict[str, Any]) -> str:
         pub = (task.get("results") or {}).get("published") or {}
+        start = "".join("；" + n for n in (task.get("work") or {}).get("sync") or [])
         if pub.get("commit"):
-            return f"；{len(pub['files'])} 个文件已提交到分支 {pub['branch']}（{pub['commit'][:10]}）"
-        return ""
+            return (f"；{len(pub['files'])} 个文件已提交到分支 {pub['branch']}（{pub['commit'][:10]}）"
+                    + (pub.get("push_note") or "") + start)
+        return start
+
+    def repush(self, vid: str) -> str:
+        """重新推送 a task that finished with its commit not pushed (no connection then)."""
+        task = self.store.load(vid)
+        if task["status"] != "done" or not task.get("push_pending"):
+            raise ActionError(f"{vid} 没有待推送的内容")
+        projects.push_task_branch(task, self.project(task))
+        self.store.save(task)
+        pub = task["results"]["published"]
+        return f"仍未推送：{pub.get('push_error', '')}" if task.get("push_pending") else f"已推送到 {pub.get('pushed', '')}"
 
     # ---------------------------------------------------------- endings
     def _event(self, vid: str, text: str) -> None:

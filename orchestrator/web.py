@@ -380,15 +380,19 @@ class Backend:
                  for r in self.store().all()
                  if r["status"] in ("pending_approval", "blocked", "pending_acceptance")
                  or (r["status"] == "done" and r.get("push_pending"))]
-        items += [{"id": t["id"], "title": t["title"], "status": t["status"], "text": dz.STATUS_LABEL[t["status"]],
-                   "label": dz.STATUS_LABEL[t["status"]], "url": f"/design/{t['id']}", "time": t.get("created_at", ""),
+        unpushed = lambda t, labels: (labels[t["status"]] + "（未推送）", "未推送") if t["status"] == "done" \
+            else (labels[t["status"]], labels[t["status"]])            # design / verification commits pushed (2026-12-24)
+        items += [{"id": t["id"], "title": t["title"], "status": t["status"], "text": unpushed(t, dz.STATUS_LABEL)[0],
+                   "label": unpushed(t, dz.STATUS_LABEL)[1], "url": f"/design/{t['id']}", "time": t.get("created_at", ""),
                    "key": self.attention_key(t)}
-                  for t in self.design_store().all() if t["status"] in ("draft", "failed")]
+                  for t in self.design_store().all()
+                  if t["status"] in ("draft", "failed") or (t["status"] == "done" and t.get("push_pending"))]
         from orchestrator import verify as vz
-        items += [{"id": t["id"], "title": t["title"], "status": t["status"], "text": vz.STATUS_LABEL[t["status"]],
-                   "label": vz.STATUS_LABEL[t["status"]], "url": f"/verify/{t['id']}", "time": t.get("created_at", ""),
+        items += [{"id": t["id"], "title": t["title"], "status": t["status"], "text": unpushed(t, vz.STATUS_LABEL)[0],
+                   "label": unpushed(t, vz.STATUS_LABEL)[1], "url": f"/verify/{t['id']}", "time": t.get("created_at", ""),
                    "key": self.attention_key(t)}
-                  for t in self.verify_store().all() if t["status"] in ("draft", "failed")]
+                  for t in self.verify_store().all()
+                  if t["status"] in ("draft", "failed") or (t["status"] == "done" and t.get("push_pending"))]
         from orchestrator import integrate as iz
         items += [{"id": t["id"], "title": t["title"], "status": t["status"],
                    "text": iz.STATUS_LABEL[t["status"]] + ("（未推送）" if t.get("push_pending") else ""),
@@ -433,6 +437,14 @@ class Backend:
         names = list(self.cfg()["projects"])
         last = self.ui_state().get("last_project")
         return last if last in names else (names[0] if names else None)
+
+    def track_branch(self, repo: str, remote: str, branch: str) -> str:
+        """新建项目 chose a branch only the remote has: make the local branch that follows it. A problem, or ""."""
+        try:
+            gitops.track_remote_branch(repo, remote, branch)
+        except gitops.GitError as e:
+            return f"不能在本地新建分支 {branch}（跟踪 {remote}/{branch}）：{e}"
+        return ""
 
     def cancel_new_project(self) -> str | None:
         """取消新建 on the 项目信息 page (user request 2026-12-24): forget the unregistered repository it showed (the
@@ -489,7 +501,7 @@ class Backend:
                          "raw_kind": t["kind"], "source_req_id": "",
                          "project": project_of(t),
                          "status": t["status"], "status_text": dz.STATUS_LABEL.get(t["status"], t["status"]),
-                         "tone": dz.STATUS_TONE.get(t["status"], "grey"), "push_pending": False,
+                         "tone": dz.STATUS_TONE.get(t["status"], "grey"), "push_pending": bool(t.get("push_pending")),
                          "history": t["status"] in dz.TERMINAL, "fails": "—",
                          "note": progress_text(t) if t["status"] in ("draft", "failed") + dz.AUTO else "",
                          "updated": wd.short_time(t.get("updated_at", "")), "created": t.get("created_at", ""),
@@ -498,7 +510,7 @@ class Backend:
             rows.append({"id": t["id"], "title": t["title"], "board": "verify", "kind": vz.KIND_TITLE[t["kind"]],
                          "raw_kind": t["kind"], "source_req_id": "", "project": project_of(t),
                          "status": t["status"], "status_text": vz.STATUS_LABEL.get(t["status"], t["status"]),
-                         "tone": vz.STATUS_TONE.get(t["status"], "grey"), "push_pending": False,
+                         "tone": vz.STATUS_TONE.get(t["status"], "grey"), "push_pending": bool(t.get("push_pending")),
                          "history": t["status"] in vz.TERMINAL, "fails": "—", "note": verify_progress(t),
                          "updated": wd.short_time(t.get("updated_at", "")), "created": t.get("created_at", ""),
                          "running": t["status"] in vz.AUTO, "queue_no": order.get(t["id"]), "url": f"/verify/{t['id']}"})
@@ -620,6 +632,9 @@ class Backend:
             name = projects.registered_as(projs, repo, info["target_branch"])
             entry = projs.get(name) if name else None
         info["registered"], info["readonly"] = name or "", bool(name and name in self.handwritten())
+        # the branch list of the loaded page marks the branches other projects use, as the list of a new one does
+        info["taken"] = {b: n for b in info.get("branches") or []
+                         if (n := projects.registered_as(projs, repo, b, but=name or ""))}
         if entry and not info["fatal"]:
             info["name"] = name
             for k in ("build", "worktree_root", "unit_test", "integration_test", "ids"):

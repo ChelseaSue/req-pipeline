@@ -1734,7 +1734,9 @@ def register_pages(backend: Any) -> None:
                         + (f"；远程 origin：{v['remote']}" if v["remote"] else ""))
                 with form_row("开发分支 *", "用于读取项目文档及合入任务改动。一个分支登记为一个工程，同一仓库的其他分支"
                               f"点「新建项目」另外登记。{info}"):
-                    w["branch"] = ui.select(v["branches"], value=v["target_branch"],
+                    taken = v.get("taken") or {}
+                    w["branch"] = ui.select({b: (f"{b}（已登记为工程 {taken[b]}）" if b in taken else b)
+                                             for b in v["branches"]}, value=v["target_branch"],
                                             on_change=lambda e: change_branch(e.value)).props("outlined dense").classes("w-full")
                     w["last"] = ui.label(f"最新提交：{v['last_commit']}").classes("wb-small")
                     w["branch_note"] = ui.column().classes("w-full gap-2")
@@ -2011,11 +2013,15 @@ def register_pages(backend: Any) -> None:
             and modules are recognised once it is chosen. A branch registered already is marked and not opened."""
             save_top.disable()
             with notice:
-                banner("请选择开发分支", "这个工程还没有登记。选好开发分支后，再识别这个分支里的项目文档、编译方式和模块目录。",
-                       "amber")
+                banner("请选择开发分支", "这个工程还没有登记。选好开发分支后，再识别这个分支里的项目文档、编译方式和模块目录。"
+                       + (f"只在远程 {v['remote_name']} 上的分支也列出来了，选了会先在本地新建同名分支。"
+                          if v.get("remote_only") else ""), "amber")
+                if v.get("fetch_note"):
+                    banner("没能读取远程分支", v["fetch_note"], "amber")
             info = ("当前检出：" + (v["current_branch"] or "（游离 HEAD）")
                     + (f"；远程 origin：{v['remote']}" if v["remote"] else ""))
             options = {b: (f"{b}（已登记为工程 {v['taken'][b]}）" if b in v["taken"] else b) for b in v["branches"]}
+            options.update({b: f"{b}（仅远程 {v['remote_name']}，选择后在本地新建）" for b in v.get("remote_only") or []})
 
             async def chosen(branch: str | None) -> None:
                 if not branch:
@@ -2023,6 +2029,11 @@ def register_pages(backend: Any) -> None:
                 if branch in v["taken"]:
                     branch_taken(branch)
                     return
+                if branch in (v.get("remote_only") or []):
+                    problem = await run.io_bound(backend.track_branch, v["repo"], v["remote_name"], branch)
+                    if problem:
+                        ui.notify(problem, type="negative", multi_line=True)
+                        return
                 # awaited here, not from a ui.timer in this box: open_repo clears the box, and a deleted timer
                 # cancels what it runs (the page stayed at 正在读取仓库信息…)
                 await open_repo(v["repo"], keep_choice=True, target=branch)

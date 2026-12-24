@@ -86,6 +86,19 @@ def work_open_button(w: Any, t: dict[str, Any]) -> None:
         w.btn("打开临时工作目录", lambda _=None, p=wk["worktree"]: open_folder(p), "link")
 
 
+def push_text(t: dict[str, Any]) -> str:
+    """After 已提交到…: whether the commit went to the remote too (user request 2026-12-24), and what was done to
+    catch up with the remote before the task started and before the push."""
+    pub = (t.get("results") or {}).get("published") or {}
+    if pub.get("pushed"):
+        text = f"，已推送到 {pub['pushed']}"
+    elif t.get("push_pending"):
+        text = f"，推送失败：{pub.get('push_error', '')}"
+    else:
+        text = "，没有推送（工程没有远程，或设置了不推送）"
+    return text + "".join("；" + n for n in ((t.get("work") or {}).get("sync") or []) + (pub.get("sync") or []))
+
+
 CANCEL_TEXT = ("取消后任务结束；临时工作目录会删除，开发分支不受影响（没有所属工程的旧任务：已经写到输出目录的文件保留）。")
 
 
@@ -853,12 +866,16 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     where = (f"在临时工作目录生成，副本在 {t['work']['kept']}" if (t.get("work") or {}).get("kept")
                              else "文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"]))))
                     text = (where
-                            + (f"，已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}，没有推送）" if pub.get("commit")
+                            + (f"，已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + push_text(t) if pub.get("commit")
                                else "，内容和开发分支里的一样，没有新提交")
                             + ("；已登记到项目信息：" + "、".join(pub["registered"]) if pub.get("registered") else "")
                             + (f"；改前的版本备份在 {pub['backup']}" if pub.get("backup") else "")
                             + (f"\n{pub['note']}" if pub.get("note") else "") + "。")
-                with w.banner("已完成", text, "blue"):
+                with w.banner("已完成" + ("，推送失败" if t.get("push_pending") else ""), text,
+                              "amber" if t.get("push_pending") else "blue"):
+                    if t.get("push_pending"):
+                        w.btn("重新推送", lambda: (ui.notify(flow().repush(did), type="info", multi_line=True),
+                                                body.refresh()), "primary")
                     w.btn("重新生成", lambda: ui.navigate.to(f"/design/new/{new_kind(t)}?from={did}"))
             if s != "draft":
                 with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):

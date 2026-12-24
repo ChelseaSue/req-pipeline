@@ -1213,7 +1213,8 @@ class DesignFlow:
         done = "；".join(f"{DOC_NAME[d]}到 {out_dir(task, d)}" for d in docs_of(task["kind"]))
         pub = (task.get("results") or {}).get("published") or {}
         if pub.get("commit"):
-            done += f"；已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）"
+            done += f"；已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + (pub.get("push_note") or "")
+        done += "".join("；" + n for n in (task.get("work") or {}).get("sync") or [])
         if pub.get("registered"):
             done += "；已登记到项目信息：" + "、".join(pub["registered"])
         self.store.transition(task, "done", "orchestrator", f"已输出{done}")
@@ -1240,7 +1241,7 @@ class DesignFlow:
         return [p for p in out if p.is_file()]
 
     def _publish(self, task: dict[str, Any]) -> list[str]:
-        """The documents into the project's development branch (no push), and a new SRS / SAD registered in
+        """The documents into the project's development branch (pushed too, 2026-12-24), and a new SRS / SAD registered in
         项目信息 (user decisions 2026-12-23). docs.commit changes with the SRS / SAD, so development items in
         progress start over by the existing rule. A project written in projects.yaml is not changed here."""
         name, p = task.get("project") or "", self.project(task)
@@ -1290,7 +1291,19 @@ class DesignFlow:
                 pub["note"] = f"工程 {name} 写在 projects.yaml 里：文档已提交，但没有改它的登记，请手动更新 docs"
         if task.get("work"):
             self._keep_outputs(task, p)
+            note = projects.push_task_branch(task, p)           # to the remote too (user request 2026-12-24)
+            task["results"]["published"]["push_note"] = note   # relocate made task["results"] anew: not `pub`
         return []
+
+    def repush(self, did: str) -> str:
+        """重新推送 a task that finished with its commit not pushed (no connection then)."""
+        task = self.store.load(did)
+        if task["status"] != "done" or not task.get("push_pending"):
+            raise ActionError(f"{did} 没有待推送的内容")
+        projects.push_task_branch(task, self.project(task))
+        self.store.save(task)
+        pub = task["results"]["published"]
+        return f"仍未推送：{pub.get('push_error', '')}" if task.get("push_pending") else f"已推送到 {pub.get('pushed', '')}"
 
     def _keep_outputs(self, task: dict[str, Any], p: dict[str, Any]) -> None:
         """Committed: copy what this run wrote out of the worktree to runs/<编号>/output/ (the task page opens these
