@@ -68,6 +68,27 @@ def new_kind(t: dict[str, Any]) -> str:
     return t["kind"] if t["kind"] in dz.CREATABLE else "srs"
 
 
+def work_info(t: dict[str, Any]) -> list[tuple[str, str]]:
+    """开发分支 and 临时工作目录 of a task that works in its own worktree (design / verification, 2026-12-24)."""
+    wk = t.get("work") or {}
+    if not wk.get("worktree"):
+        return []
+    where = ((f"已删除；产物副本在 {wk['kept']}" if wk.get("kept") else "已删除") if wk.get("removed")
+             else wk["worktree"])
+    return [("开发分支", wk.get("branch") or ""), ("临时工作目录", where)]
+
+
+def work_open_button(w: Any, t: dict[str, Any]) -> None:
+    """打开临时工作目录 while the task's worktree is there (running, failed: the generated files are in it).
+    `w`: the page building blocks."""
+    wk = t.get("work") or {}
+    if wk.get("worktree") and not wk.get("removed") and Path(wk["worktree"]).is_dir():
+        w.btn("打开临时工作目录", lambda _=None, p=wk["worktree"]: open_folder(p), "link")
+
+
+CANCEL_TEXT = ("取消后任务结束；临时工作目录会删除，开发分支不受影响（没有所属工程的旧任务：已经写到输出目录的文件保留）。")
+
+
 def open_folder(path: str) -> None:
     """Show the file in Explorer (the workbench runs on the user's own computer)."""
     p = Path(path)
@@ -704,7 +725,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             body.refresh()
 
         def cancel() -> None:
-            w.confirm_dialog(f"取消 {did}", ["取消后任务结束；已经写到输出目录的文档保留。", "正在生成时会先结束 agent。"],
+            w.confirm_dialog(f"取消 {did}", [CANCEL_TEXT, "正在生成时会先结束 agent。"],
                              "确认取消", lambda: (ui.notify(flow().cancel(did), type="info"), body.refresh()), "danger")
 
         def doc_cards(t: dict[str, Any]) -> None:
@@ -820,7 +841,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 ui.label(f"重试从「{dz.STATUS_LABEL.get(t.get('failed_step', ''), '')}」开始，已生成的文档不重做。"
                          ).classes("wb-small")
             elif s == "cancelled":
-                with w.banner("任务已取消", "已经写到输出目录的文档保留。", "blue"):
+                with w.banner("任务已取消", "临时工作目录已删除，开发分支没有改动。" if t.get("work")
+                              else "已经写到输出目录的文档保留。", "blue"):
                     w.btn("用这份配置重新生成", lambda: ui.navigate.to(f"/design/new/{new_kind(t)}?from={did}"), "primary")
             elif s == "done":
                 pub = (t.get("results") or {}).get("published")
@@ -828,7 +850,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     text = ("文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"])))
                             + "，不会自动提交；需要时放进仓库提交，再到项目信息里选用。")
                 else:
-                    text = ("文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"])))
+                    where = (f"在临时工作目录生成，副本在 {t['work']['kept']}" if (t.get("work") or {}).get("kept")
+                             else "文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"]))))
+                    text = (where
                             + (f"，已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}，没有推送）" if pub.get("commit")
                                else "，内容和开发分支里的一样，没有新提交")
                             + ("；已登记到项目信息：" + "、".join(pub["registered"]) if pub.get("registered") else "")
@@ -856,7 +880,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             dec = t.get("decisions") or {}
                             info = [("当前技能", " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(t["kind"]))),
                                     ("所属工程", t.get("project") or "（未绑定工程）"),
-                                    ("项目根目录", t["root"] or t["project"]),
+                                    *(work_info(t) or [("项目根目录", t["root"] or t["project"])]),
                                     ("交付格式", " + ".join(["Markdown"] + (["Word"] if t.get("word") else [])
                                                             + (["追溯矩阵"] if t.get("trace") else [])))]
                             if t["kind"] == "swdd":
@@ -874,6 +898,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                 with ui.row().classes("gap-3 no-wrap"):
                                     ui.label(k).classes("wb-muted").style("min-width:96px")
                                     ui.label(v).classes("font-bold").style("overflow-wrap:anywhere")
+                            work_open_button(w, t)
 
         with w.page():
             body()

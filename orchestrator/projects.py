@@ -10,6 +10,7 @@ another branch) is invisible to the pipeline.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from functools import partial
@@ -39,6 +40,23 @@ def safe_name(text: str) -> str:
 
 def same_path(a: str | Path, b: str | Path) -> bool:
     return os.path.normcase(str(Path(a).expanduser().resolve())) == os.path.normcase(str(Path(b).expanduser().resolve()))
+
+
+def default_name(repo: str | Path, branch: str) -> str:
+    """工程名 suggested for a new registration: <仓库文件夹名>-<分支名> (user decision 2026-12-24: a project is one
+    branch of a repository, several branches of one repository are several projects)."""
+    return safe_name(f"{Path(repo).name}-{branch.replace('/', '-')}" if branch else Path(repo).name)
+
+
+def on_branch(repo: str | Path, branch: str) -> bool:
+    """Whether the repository folder has `branch` checked out (or no branch is given): a commit to that branch then
+    goes through that working copy (gitops.commit_files), where a person may have changes of their own."""
+    if not branch:
+        return True
+    try:
+        return gitops.out(repo, "branch", "--show-current") == branch
+    except gitops.GitError:
+        return False
 
 
 # ------------------------------------------------------------------ finding the repository
@@ -419,8 +437,9 @@ def _swdd_dir(tracked: list[str]) -> str:
     return DEFAULT_SWDD_DIR
 
 
-def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dict[str, Any]:
-    """Everything the project page shows for one repository. "fatal" when it has no commit yet."""
+def inspect_repo(repo: str | Path, home: Home, target: str | None = None, taken: Any = ()) -> dict[str, Any]:
+    """Everything the project page shows for one repository. "fatal" when it has no commit yet.
+    `taken`: branches already registered as projects; without a `target` another branch is suggested first."""
     repo = Path(repo)
     info: dict[str, Any] = {"repo": repo.as_posix(), "name": safe_name(repo.name), "branches": [], "fatal": "", "problems": []}
     # A registered repository may have been moved or deleted since: say so instead of failing the whole page.
@@ -440,7 +459,9 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
         return info
     current = gitops.out(repo, "branch", "--show-current")
     dev = [b for b in branches if b.lower().startswith(("develop", "dev/", "dev-"))]
-    target = target if target in branches else (dev[0] if dev else (current or branches[0]))
+    if target not in branches:
+        order = list(dict.fromkeys(dev + ([current] if current else []) + branches))
+        target = next((b for b in order if b not in taken), order[0])
     remote = gitops.git(repo, "remote", "get-url", "origin", check=False).stdout.strip()
     gitops.ahead(lambda: last_commit(repo, target), lambda: gitops.tracked_files(repo, target),
                  lambda: gitops.branch_exists(repo, target))
@@ -460,9 +481,10 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None) -> dic
         "swdd_dir": "", "swdd_default": _swdd_dir(tracked),         # left empty: the default is used
         "unit_test": {"root": "", "deliverables": False},
         "integration_test": {"root": ""},
-        "worktree_root": default_worktree_root(repo.name).as_posix(),
+        "worktree_root": default_worktree_root(default_name(repo, target)).as_posix(),
         "ids": {"product": "", "project": ""},
     })
+    info["name"] = default_name(repo, target)
     if not roots:
         info["problems"].append("没找到常见的源码目录，请手动填写模块根目录（不填时不更新 SWDD、不做单元验证）")
     return info
@@ -488,6 +510,62 @@ def start_point(req: dict[str, Any], project: dict[str, Any]) -> tuple[str, str]
             or gitops.is_ancestor(repo, ref, target):
         return target, ""
     return ref, branch
+
+
+# ------------------------------------------------------------------ a design / verification task's own worktree
+def task_workspace(task: dict[str, Any], project: dict[str, Any], fresh: bool) -> str:
+    """The task's own worktree, <worktree_root>/<编号>: a detached checkout of the project's branch (user decision
+    2026-12-24: tasks on several branches of one repository; the branch stays free and the repository folder is not
+    touched). `fresh`: from the branch's tip now (a new run); else the one it has is kept (a retry goes on).
+    task["work"] = {worktree, base, branch}. Returns a problem, "" when ready."""
+    w = task.setdefault("work", {})
+    root = project.get("worktree_root") or default_worktree_root(task.get("project") or Path(project["repo"]).name)
+    wt = Path(w.get("worktree") or Path(root) / task["id"])
+    if not fresh and w.get("worktree") and not w.get("removed") and wt.is_dir():
+        return ""
+    branch = project.get("target_branch") or ""
+    try:
+        base = gitops.task_worktree(Path(project["repo"]), branch, wt)
+    except gitops.GitError as e:
+        return f"不能建临时工作目录 {wt.as_posix()}（分支 {branch}）：{e}"
+    w.clear()
+    w.update(worktree=wt.as_posix(), base=base, branch=branch)
+    return ""
+
+
+def drop_task_workspace(task: dict[str, Any], project: dict[str, Any] | None) -> list[str]:
+    """Remove the task's worktree (committed, cancelled). Warnings instead of errors: a locked folder goes with 清理."""
+    w = task.get("work") or {}
+    if not w.get("worktree") or w.get("removed") or not project or not project.get("repo"):
+        return []
+    warnings = gitops.remove_worktree(Path(project["repo"]), Path(w["worktree"]), "", delete_branch=False)
+    w["removed"] = not warnings
+    return warnings
+
+
+def relocate(task: dict[str, Any], old: str | Path, new: str | Path, keys: tuple[str, ...]) -> None:
+    """Paths under `old` in these entries of the task now under `new` (the copies kept after the worktree is gone)."""
+    a, b = Path(old).as_posix(), Path(new).as_posix()
+    for key in keys:
+        if task.get(key):
+            task[key] = json.loads(json.dumps(task[key], ensure_ascii=False).replace(a, b))
+
+
+def into_worktree(value: Any, repo: str | Path, wt: str | Path) -> Any:
+    """`value` (the inputs a page chose) with each path inside the repository folder turned into the same path in the
+    task's worktree, when it is there (committed on the branch); a path that is not (a file only in the repository
+    folder, a company template elsewhere) stays as it is."""
+    if isinstance(value, dict):
+        return {k: into_worktree(v, repo, wt) for k, v in value.items()}
+    if isinstance(value, list):
+        return [into_worktree(v, repo, wt) for v in value]
+    if isinstance(value, str) and value:
+        rel = relative_in(repo, value) if (":" in value or value.startswith("/")) else None
+        if rel is not None:
+            there = Path(wt) / rel if rel != "." else Path(wt)
+            if there.exists():
+                return there.as_posix()
+    return value
 
 
 def local_branches(repo: str | Path) -> list[str]:
@@ -638,6 +716,32 @@ def validate_project(entry: dict[str, Any], pending: set[str] | frozenset[str] =
         elif _inside(wt, repo):
             problems.append(f"worktree 根目录不能放在仓库里面：{wt}")
     problems += [f"ID 规则：{p}" for p in id_problems(entry)]
+    return problems
+
+
+def registered_as(projects_: dict[str, Any], repo: str | Path, branch: str, but: str = "") -> str:
+    """Name of the project (other than `but`) registered for this branch of this repository, "" when none. A project
+    is one branch of a repository (user decision 2026-12-24)."""
+    for n, e in projects_.items():
+        if n != but and e.get("repo") and same_path(e["repo"], repo) and (e.get("target_branch") or "") == branch:
+            return n
+    return ""
+
+
+def clash_problems(name: str, entry: dict[str, Any], projects_: dict[str, Any]) -> list[str]:
+    """What another registered project already uses: the same branch of the same repository, the same worktree root
+    (its _build folder holds the build wrapper of one project; snapshots are cleaned per root)."""
+    problems = []
+    other = registered_as(projects_, entry.get("repo") or "", entry.get("target_branch") or "", but=name)
+    if other:
+        problems.append(f"仓库 {entry.get('repo')} 的分支 {entry.get('target_branch')} 已经登记为工程 {other}，"
+                        "请在上面的列表里点它修改")
+    wt = entry.get("worktree_root") or ""
+    for n, e in projects_.items():
+        if n != name and wt and e.get("worktree_root") and same_path(e["worktree_root"], wt):
+            problems.append(f"worktree 根目录和工程 {n} 的相同：{wt}；两个工程的编译脚本会互相覆盖，"
+                            f"建议改为 {default_worktree_root(name).as_posix()}")
+            break
     return problems
 
 

@@ -6,7 +6,8 @@ build output a task left next to its worktree. Here:
   * prune_logs: the step logs under runs/<id> of items finished more than `log_retention_days` ago (projects.yaml,
     default 90, 0 = keep), and old loop-*.log files. The timeline, statistics and proposal texts stay.
   * cleanup: `req cleanup [--dry-run]`, the same rules applied to what is left from before (e.g. BUG-001's remote
-    temporary branch, a stray 03_VRM_Output under worktree_root) plus prune_logs.
+    temporary branch, a stray 03_VRM_Output under worktree_root, the worktree of a finished design / verification
+    task whose folder was locked) plus prune_logs.
 """
 from __future__ import annotations
 
@@ -94,20 +95,52 @@ def cleanup(h: Home, cfg: dict[str, Any], store: Store, executor: Any, dry_run: 
             store.save(r)
         out += [f"{r['id']}：{n}" for n in notes]
     # 2. design snapshots and 3. stray build output under worktree_root, per project
-    for name, p in (cfg.get("projects") or {}).items():
+    from orchestrator.projects import same_path
+    projs = cfg.get("projects") or {}
+    for name, p in projs.items():
         repo, root = Path(p.get("repo") or ""), Path(p.get("worktree_root") or "")
         if not (repo / ".git").exists() or not p.get("worktree_root"):
             continue
         designing = any(r.get("project") == name and r["status"] in DESIGN_STEPS for r in items)
+        # the repository's other projects (other branches, 2026-12-24) keep theirs
+        others = [Path(e["worktree_root"]) for n, e in projs.items() if n != name and e.get("worktree_root")
+                  and e.get("repo") and same_path(e["repo"], repo)]
         snaps = [Path(w["worktree"]).name for w in gitops.worktrees(repo)
-                 if Path(w["worktree"]).name.startswith(gitops.SNAPSHOT_PREFIX)]
+                 if Path(w["worktree"]).name.startswith(gitops.SNAPSHOT_PREFIX)
+                 and not any(gitops._same(Path(w["worktree"]).parent, o) for o in others)]
         if snaps and not designing:
             out.append(f"工程 {name}：删除设计快照 {'、'.join(snaps)}")
             if not dry_run:
-                gitops.remove_snapshots(repo, root)
+                gitops.remove_snapshots(repo, root, others)
         stray = gitops.prune_root(repo, root, None, dry_run=dry_run)
         if stray:
             out.append(f"工程 {name}：清理 {root} 下工作目录外的编译输出 {'、'.join(stray)}")
-    # 4. old logs
+    # 4. the worktree a finished design / verification task left (its folder was locked when it ended)
+    out += task_worktrees(h, cfg, dry_run)
+    # 5. old logs
     out += prune_logs(h, store, log_retention_days(cfg), dry_run=dry_run)
+    return out
+
+
+def task_worktrees(h: Home, cfg: dict[str, Any], dry_run: bool = False) -> list[str]:
+    """Worktrees of design / verification tasks that are done or cancelled (each task works in its own, 2026-12-24;
+    it is removed when the task ends, unless a file in it was locked then)."""
+    from orchestrator import design as dz
+    from orchestrator import projects
+    from orchestrator import verify as vz
+    out = []
+    for store, terminal in ((dz.DesignStore(h), dz.TERMINAL), (vz.VerifyStore(h), vz.TERMINAL)):
+        for t in store.all():
+            w = t.get("work") or {}
+            if t["status"] not in terminal or not w.get("worktree") or w.get("removed") and not Path(w["worktree"]).exists():
+                continue
+            p = (cfg.get("projects") or {}).get(t.get("project") or "") or {}
+            if not p.get("repo"):
+                continue
+            out.append(f"{t['id']}：删除临时工作目录 {w['worktree']}")
+            if not dry_run:
+                w["removed"] = False                    # remove it again even if it was marked
+                warnings = projects.drop_task_workspace(t, p)
+                store.save(t)
+                out += [f"{t['id']}：{x}" for x in warnings]
     return out

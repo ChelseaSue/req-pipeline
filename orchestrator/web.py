@@ -19,7 +19,7 @@ import yaml
 from orchestrator import control, docconv, gitops, launcher, projects, reqsheet, version
 from orchestrator.config import Home, load_config
 from orchestrator.report import STATUS_TEXT
-from orchestrator.store import KIND_LABEL, Store, kind_of, merges, normalize_skip
+from orchestrator.store import KIND_LABEL, Store, _atomic_write, kind_of, merges, normalize_skip
 
 
 KICK_GRACE_S = 30                    # after a kick, the loop gets this long to take the lock
@@ -212,24 +212,18 @@ class Backend:
         raise ActionError(f"未知操作 {action}")
 
     def edit_values(self, rid: str) -> tuple[str, dict[str, str]]:
-        """(title, form values) to pre-fill the 修改信息 dialog (project / dev_branch: see the item itself)."""
+        """(title, form values) to pre-fill the 修改信息 dialog (project / development branch: see the item itself)."""
         r = self.store().load(rid)
         values = {"description": r["description"], "verification_criteria": "\n".join(r["acceptance_criteria"]),
                   "source_req_id": r.get("source_req_id", ""), **(r.get("attributes") or {})}
         return r["title"], values
 
-    def branch_choices(self, project: str) -> dict[str, str]:
-        """Options of the item's 开发分支 select: "" = follow the project's setting, then the repo's local branches."""
-        entry = self.cfg()["projects"].get(project) or {}
-        out = {"": f"跟随工程设置（{entry.get('target_branch') or '未设置'}）"}
-        out.update({b: b for b in projects.local_branches(entry.get("repo", ""))})
-        return out
-
     def update_item(self, rid: str, values: dict[str, str], title: str = "",
                     attachments: list[tuple[str, bytes]] | None = None, project: str | None = None,
-                    dev_branch: str | None = None, skip: list[str] | None = None) -> tuple[bool, list[str]]:
-        """Change a paused / queued item's information, incl. its project, its own development branch and the
-        processes it skips. Returns (done, errors or warnings)."""
+                    skip: list[str] | None = None) -> tuple[bool, list[str]]:
+        """Change a paused / queued item's information, incl. its project and the processes it skips. Returns (done,
+        errors or warnings). The development branch is the project's (a project is one branch of a repository, user
+        decision 2026-12-24); an item that chose its own branch (dev_branch) before keeps it."""
         from orchestrator.machine import ActionError
         ctl = self.pending_control(rid)
         if ctl:
@@ -250,12 +244,6 @@ class Backend:
             if problems:
                 return False, [f"工程 {project}：" + "；".join(problems)]
             kw["project"] = project
-        if dev_branch is not None:
-            repo = (self.cfg()["projects"].get(project or req["project"]) or {}).get("repo", "")
-            if dev_branch and dev_branch not in projects.local_branches(repo):
-                return False, [f"仓库里没有本地分支 {dev_branch}，请先在仓库里创建"]
-            if dev_branch != (req.get("dev_branch") or ""):
-                kw["dev_branch"] = dev_branch
         if skip is not None and normalize_skip(skip) != normalize_skip(req.get("skip")):
             kw["skip"] = skip
         try:
@@ -434,9 +422,9 @@ class Backend:
         if view.get("fatal"):
             return
         if view.get("registered"):
-            self.set_ui_state(last_project=view["registered"], unsaved_repo="")
-        else:
-            self.set_ui_state(unsaved_repo=view["repo"])
+            self.set_ui_state(last_project=view["registered"], unsaved_repo="", unsaved_branch="")
+        else:                                   # a project is one branch of a repository (2026-12-24)
+            self.set_ui_state(unsaved_repo=view["repo"], unsaved_branch=view.get("target_branch") or "")
 
     def default_project(self) -> str | None:
         """The 所属工程 a new task starts with: the last one used (chosen on a new-task page, a task submitted, the
@@ -445,6 +433,12 @@ class Backend:
         names = list(self.cfg()["projects"])
         last = self.ui_state().get("last_project")
         return last if last in names else (names[0] if names else None)
+
+    def cancel_new_project(self) -> str | None:
+        """取消新建 on the 项目信息 page (user request 2026-12-24): forget the unregistered repository it showed (the
+        entry pages would still say it needs saving) and return the project to show instead."""
+        self.set_ui_state(unsaved_repo="", unsaved_branch="")
+        return self.default_project()
 
     def use_project(self, name: str) -> None:
         """Remember the project chosen on a new-task page as the default of the next one."""
@@ -535,9 +529,13 @@ class Backend:
                 "where": wd.where(r)}
 
     def unsaved_repo(self) -> str:
-        """A repository recognised on the 项目信息 page but not saved as a project yet ("" when none)."""
-        repo = self.ui_state().get("unsaved_repo") or ""
-        return repo if repo and not self.project_by_repo(repo) and Path(repo).is_dir() else ""
+        """A repository (branch) recognised on the 项目信息 page but not saved as a project yet ("" when none)."""
+        state = self.ui_state()
+        repo, branch = state.get("unsaved_repo") or "", state.get("unsaved_branch") or ""
+        if not repo or not Path(repo).is_dir():
+            return ""
+        saved = projects.registered_as(self.cfg()["projects"], repo, branch) if branch else self.project_by_repo(repo)
+        return "" if saved else repo
 
     def existing_ids(self, kind: str = "requirement") -> set[str]:
         """External IDs already used by work items of this kind (requirement IDs and bug IDs are separate)."""
@@ -577,7 +575,8 @@ class Backend:
         return rows
 
     def project_by_repo(self, repo: str) -> str | None:
-        """Name of the registered project whose repository is `repo` (same folder, case-insensitive on Windows)."""
+        """Name of the first registered project whose repository is `repo` (same folder, case-insensitive on Windows).
+        A repository may have several (one per branch, 2026-12-24): for tasks made before projects were chosen."""
         for name, entry in self.cfg()["projects"].items():
             if entry.get("repo") and projects.same_path(entry["repo"], repo):
                 return name
@@ -586,12 +585,15 @@ class Backend:
     def scan_folder(self, path: str) -> dict[str, Any]:
         return projects.scan(path)
 
-    def project_view(self, repo: str, target: str | None = None, results: dict | None = None) -> dict[str, Any]:
-        """What the page shows for one repository: recognised contents, overlaid with the registered settings
-        when the repository is already registered ("registered": its name; "readonly": written in projects.yaml).
+    def project_view(self, repo: str, target: str | None = None, results: dict | None = None, *, name: str = "",
+                     new: bool = False) -> dict[str, Any]:
+        """What the page shows for one branch of a repository: recognised contents, overlaid with the registered
+        settings when that branch is registered ("registered": its project; "readonly": written in projects.yaml).
+        A project is one branch of a repository (user decision 2026-12-24): `name` opens that project; `new` (新建项目)
+        suggests a branch that is not registered yet; else the branch `target`, else the repository's first project.
         `results`: filled with the git results read here, for drawing the page with gitops.reuse(results)."""
         with gitops.reuse({} if results is None else results):
-            info = self._project_view(repo, target)
+            info = self._project_view(repo, target, name, new)
             if not info["fatal"]:                    # what the page asks while it is drawn
                 r, b = info["repo"], info["target_branch"]
                 gitops.ahead(*(partial(projects.doc_state, r, b, d["value"]) for d in info["docs"].values()),
@@ -600,10 +602,18 @@ class Backend:
                              partial(projects.dir_state, r, b, info["integration_test"].get("root") or ""))
             return info
 
-    def _project_view(self, repo: str, target: str | None) -> dict[str, Any]:
-        name = self.project_by_repo(repo)
-        entry = self.cfg()["projects"].get(name) if name else None
-        info = projects.inspect_repo(repo, self.home, target or (entry or {}).get("target_branch"))
+    def _project_view(self, repo: str, target: str | None, name: str = "", new: bool = False) -> dict[str, Any]:
+        projs = self.cfg()["projects"]
+        if not (name in projs and projects.same_path(projs[name].get("repo") or "", repo)):
+            name = ((projects.registered_as(projs, repo, target) if target else "")
+                    or ("" if new or target else self.project_by_repo(repo) or ""))
+        entry = projs.get(name) if name else None
+        taken = {e.get("target_branch") for e in projs.values()
+                 if e.get("repo") and projects.same_path(e["repo"], repo)} if new and not target else ()
+        info = projects.inspect_repo(repo, self.home, target or (entry or {}).get("target_branch"), taken=taken)
+        if not entry and not info["fatal"]:     # the suggested branch may be registered already (all of them are)
+            name = projects.registered_as(projs, repo, info["target_branch"])
+            entry = projs.get(name) if name else None
         info["registered"], info["readonly"] = name or "", bool(name and name in self.handwritten())
         if entry and not info["fatal"]:
             info["name"] = name
@@ -623,6 +633,79 @@ class Backend:
                 info["unit_test"] = {**info["unit_test"], "root": ""}
             info["docs"] = projects.doc_info(repo, info["target_branch"], {k: docs.get(k, "") for k in projects.DOC_KINDS})
         return info
+
+    def project_clashes(self, entry: dict[str, Any]) -> list[str]:
+        """The same branch of the same repository, or the same worktree root, as another registered project."""
+        name = projects.safe_name(entry.get("name") or projects.default_name(entry["repo"], entry.get("target_branch") or ""))
+        return projects.clash_problems(name, entry, self.cfg()["projects"])
+
+    # ---------------------------------------------------------- 改名 (user request 2026-12-24)
+    def _project_tasks(self) -> list[tuple[str, Any, list[dict[str, Any]]]]:
+        """(board, store, records) of every board whose records name their project."""
+        return [("dev", self.store(), self.store().all()), ("design", self.design_store(), self.design_store().all()),
+                ("verify", self.verify_store(), self.verify_store().all()),
+                ("integrate", self.integrate_store(), self.integrate_store().all())]
+
+    def rename_blockers(self, old: str) -> list[str]:
+        """Why `old` cannot be renamed now: tasks that read or write their record while running would write the old
+        name back. Design and verification tasks queued or running (user rule 2026-12-24); development and
+        integration tasks in an automatic step (the step saves the item it holds when it ends)."""
+        from orchestrator import design, integrate, verify
+        from orchestrator.machine import AUTO_STEPS
+        running = {"design": ("queued", *design.AUTO), "verify": ("queued", *verify.AUTO),
+                   "integrate": ("queued", *integrate.AUTO), "dev": tuple(AUTO_STEPS)}
+        label = {"design": design.STATUS_LABEL, "verify": verify.STATUS_LABEL}
+        out = []
+        for board, _, records in self._project_tasks():
+            for t in records:
+                if t.get("project") == old and t.get("status") in running[board]:
+                    text = (label.get(board) or {}).get(t["status"]) or STATUS_TEXT.get(t["status"], t["status"])
+                    out.append(f"{t['id']} {t.get('title', '')}（{text}）")
+        return out
+
+    def rename_problems(self, old: str, new: str) -> list[str]:
+        projs = self.cfg()["projects"]
+        name = projects.safe_name(new.strip()) if (new or "").strip() else ""
+        if old not in projs:
+            return [f"没有登记工程 {old}"]
+        if old in self.handwritten():
+            return [f"工程 {old} 写在 projects.yaml 里，页面不修改它；请直接编辑该文件"]
+        if not name:
+            return ["请填写新的工程名"]
+        if name == old:
+            return ["新名字和现在的相同"]
+        if name in projs or (self.home.projects_dir / f"{name}.yaml").exists():
+            return [f"工程名 {name} 已被另一个工程使用，请换一个名字"]
+        busy = self.rename_blockers(old)
+        if busy:
+            return ["这些任务正在排队或执行，等它们结束、失败或取消后再改名：" + "；".join(busy)]
+        return []
+
+    def rename_project(self, old: str, new: str) -> tuple[str | None, list[str]]:
+        """Rename a project registered on the page: its file, and the project name every task of every board records.
+        The worktree root is written down as it is now: left empty it follows the name, and the worktrees, snapshots
+        and build wrapper of the project's tasks are in the folder named after the old one."""
+        problems = self.rename_problems(old, new)
+        if problems:
+            return None, problems
+        name = projects.safe_name(new)
+        entry = dict(self.cfg()["projects"][old])          # worktree_root filled in by load_config when left empty
+        old_file = self.home.projects_dir / f"{projects.safe_name(old)}.yaml"
+        raw = (yaml.safe_load(old_file.read_text(encoding="utf-8")) or {}) if old_file.is_file() else {}
+        projects.save_project(self.home, name, {**raw, "worktree_root": raw.get("worktree_root") or entry["worktree_root"]})
+        renamed = []
+        for _, store, records in self._project_tasks():
+            for t in records:
+                if t.get("project") == old:             # written as is: 更新时间 stays (a rename is not work on it)
+                    t["project"] = name
+                    with store._lock:
+                        _atomic_write(store.path(t["id"]), json.dumps(t, ensure_ascii=False, indent=2))
+                    renamed.append(t["id"])
+        old_file.unlink(missing_ok=True)                   # last: a failure above leaves the old name working
+        state = self.ui_state()
+        self.set_ui_state(last_project=name if state.get("last_project") == old else state.get("last_project", ""))
+        self.saved_note = f"已把工程 {old} 改名为 {name}" + (f"，{len(renamed)} 个任务随之更新" if renamed else "")
+        return name, []
 
     def doc_files(self, entry: dict[str, Any], uploads: dict[str, bytes]) -> tuple[dict[str, Any], dict[str, bytes]]:
         """(entry as it will be saved, files to commit to the development branch first).
@@ -655,15 +738,15 @@ class Backend:
         """Validate, create the missing SWDD / SWUV folders, commit the new documents to the development branch,
         register. Returns (name, problems, commit)."""
         self.created_dirs = []
-        name = projects.safe_name(entry.get("name") or Path(entry["repo"]).name)
+        name = projects.safe_name(entry.get("name") or projects.default_name(entry["repo"], entry.get("target_branch") or ""))
         if name in self.handwritten():
             return None, [f"工程 {name} 写在 projects.yaml 里，页面不修改它；请直接编辑该文件"], ""
         existing = self.cfg()["projects"].get(name)
         if existing and not projects.same_path(existing.get("repo", ""), entry["repo"]):
             return None, [f"工程名 {name} 已被另一个工程使用（{existing.get('repo')}），请换一个名字"], ""
-        other = self.project_by_repo(entry["repo"])
-        if other and other != name:
-            return None, [f"这个仓库已经登记为工程 {other}，请在上面的列表里点它修改"], ""
+        clashes = self.project_clashes(entry)
+        if clashes:
+            return None, clashes, ""
         try:
             entry, files = self.doc_files(entry, uploads or {})
         except docconv.ConversionError as e:
@@ -686,7 +769,7 @@ class Backend:
                 return None, problems, sha
         entry["docs"]["commit"] = self._docs_commit(existing, sha)
         projects.save_project(self.home, name, entry)
-        self.set_ui_state(last_project=name, unsaved_repo="")
+        self.set_ui_state(last_project=name, unsaved_repo="", unsaved_branch="")
         if existing and projects.fingerprint(existing) != projects.fingerprint(entry):
             self.restart_notes = self._restart_items(name)
         else:
@@ -721,7 +804,7 @@ class Backend:
     def restart_preview(self, entry: dict[str, Any], docs_committed: bool = False) -> dict[str, list[str]]:
         """What saving `entry` on the 项目信息 page would do to the project's items: {"restart": in progress, start
         over now; "paused": start over when continued}. Empty when only 编译与模块 changed (or nothing)."""
-        name = projects.safe_name(entry.get("name") or Path(entry["repo"]).name)
+        name = projects.safe_name(entry.get("name") or projects.default_name(entry["repo"], entry.get("target_branch") or ""))
         existing = self.cfg()["projects"].get(name)
         new = {**entry, "docs": {**(entry.get("docs") or {}),
                                  "commit": self._docs_commit(existing, "pending" if docs_committed else "")}}

@@ -237,25 +237,23 @@ def test_changed_branch_is_used_for_snapshot_and_worktree(tmp_path):
     assert RealExecutor(cfg, tmp_path / "runs")._paths(req)[1] == "autotest"
 
 
-def test_update_item_changes_branch_and_rejects_unknown_ones(backend, tmp_path):
-    from tests.test_gitops import sh, write
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    sh(repo, "init", "-q", "-b", "main"); sh(repo, "config", "user.name", "t"); sh(repo, "config", "user.email", "t@x.invalid")
-    write(repo / "a.c", "1"); sh(repo, "add", "-A"); sh(repo, "commit", "-q", "-m", "one"); sh(repo, "branch", "autotest")
-    rid = backend.store().create(title="t", description="d", acceptance_criteria=["c"], project="p", kind="bug")["id"]
+def test_an_items_own_branch_from_before_is_kept_and_no_new_one_is_set(backend):
+    """A project is one branch of a repository (2026-12-24): 修改信息 shows the branch, it does not choose one. An item
+    that chose its own branch earlier keeps it, through a change of its information and the restart."""
+    import inspect
+    assert "dev_branch" not in inspect.signature(backend.update_item).parameters and not hasattr(backend, "branch_choices")
+    s = backend.store()
+    rid = s.create(title="t", description="d", acceptance_criteria=["c"], project="p", kind="bug")["id"]
+    r = s.load(rid); r["dev_branch"] = "autotest"; s.save(r)
     backend.control(rid, "pause")
-    vals = {"description": "d", "expected": "e", "severity": "一般 Major"}
-    assert backend.branch_choices("p") == {"": "跟随工程设置（未设置）", "autotest": "autotest", "main": "main"}
-    ok, msgs = backend.update_item(rid, vals, dev_branch="nope")
-    assert not ok and "没有本地分支 nope" in msgs[0]
-    ok, _ = backend.update_item(rid, vals, dev_branch="autotest")
-    r = backend.store().load(rid)
+    vals = {"description": "d2", "expected": "e", "severity": "一般 Major"}
+    ok, _ = backend.update_item(rid, vals)
+    r = s.load(rid)
     assert ok and r["dev_branch"] == "autotest" and r["info_changed"]
     ok, msgs = backend.update_item(rid, vals, project="no-such-project")
     assert not ok and "请选择或登记一个工程" in msgs[0]
     assert backend.control(rid, "continue").startswith("信息已修改，从头开始")
-    assert backend.store().load(rid)["dev_branch"] == "autotest"          # survives the restart
+    assert s.load(rid)["dev_branch"] == "autotest"                        # survives the restart
 
 
 # ------------------------------------------------------------------ project settings changed (user rule): only

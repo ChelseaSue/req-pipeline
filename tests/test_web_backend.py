@@ -35,7 +35,7 @@ def test_detect_project_suggests_settings(repo, home):
     assert d["problems"] == [] and d["target_branch"] == TARGET and TARGET in d["branches"]
     assert d["build"]["command"] == "mingw32-make" and d["build"]["clean_command"] == "mingw32-make clean"
     assert d["docs"]["srs"] == "docs/SRS.md" and d["docs"]["sad"] == "docs/SAD.md"
-    assert d["module_roots"] == ["src"] and d["worktree_root"].endswith("worktrees/repo")
+    assert d["module_roots"] == ["src"] and d["worktree_root"].endswith("worktrees/repo-develop-v0.1") and d["name"] == "repo-develop-v0.1"
 
 
 def test_detect_project_problems(tmp_path, home):

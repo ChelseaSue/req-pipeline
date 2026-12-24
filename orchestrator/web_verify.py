@@ -14,7 +14,7 @@ from typing import Any
 from orchestrator import folder_picker, projects
 from orchestrator import verify as vz
 from orchestrator.design import ActionError
-from orchestrator.web_design import hm, open_folder
+from orchestrator.web_design import CANCEL_TEXT, hm, open_folder, work_info, work_open_button
 
 SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "上次使用": "blue", "不在范围": "grey"}
 
@@ -897,7 +897,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             body.refresh()
 
         def cancel() -> None:
-            w.confirm_dialog(f"取消 {vid}", ["取消后任务结束；已经写到输出目录的文件保留。", "正在执行时会先结束 agent。"],
+            w.confirm_dialog(f"取消 {vid}", [CANCEL_TEXT, "正在执行时会先结束 agent。"],
                              "确认取消", lambda: (ui.notify(flow().cancel(vid), type="info"), body.refresh()), "danger")
 
         def regression_from(t: dict[str, Any]) -> None:
@@ -937,12 +937,16 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 if t["kind"] == "ut":
                     ui.label("重试只做还没有结果的模块。").classes("wb-small")
             elif s == "cancelled":
-                with w.banner("任务已取消", "已经写到输出目录的文件保留。", "blue"):
+                with w.banner("任务已取消", "临时工作目录已删除，开发分支没有改动。" if t.get("work")
+                              else "已经写到输出目录的文件保留。", "blue"):
                     w.btn("用这份配置重新执行", lambda: ui.navigate.to(f"/verify/new/{t['kind']}?from={vid}"), "primary")
             elif s == "done":
                 ok = res.get("passed")
-                with w.banner("测试通过" if ok else "测试未通过",
-                              (res.get("verdict") or "") + f"。结果在 {vz.out_dir(t)}，不会自动提交。",
+                pub = res.get("published") or {}
+                where = (f"。交付物已提交到分支 {pub['branch']}（{pub['commit'][:10]}，没有推送），副本在 {vz.out_dir(t)}"
+                         if pub.get("commit") else
+                         f"。结果在 {vz.out_dir(t)}" + ("" if pub else "，不会自动提交") + "。")
+                with w.banner("测试通过" if ok else "测试未通过", (res.get("verdict") or "") + where,
                               "green" if ok else "red"):
                     w.btn("重新执行", lambda: ui.navigate.to(f"/verify/new/{t['kind']}?from={vid}"))
                     if t["kind"] == "it":
@@ -969,7 +973,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                         ui.label("任务信息").classes("wb-h2")
                         st_ = t.get("settings") or {}
                         info = [("当前技能", f"/{vz.KIND_SKILL[t['kind']]}（{vz.KIND_SWE[t['kind']]}）"),
-                                ("项目根目录", t["root"]), ("输出目录", vz.out_dir(t))]
+                                *(work_info(t) or [("项目根目录", t["root"])]), ("输出目录", vz.out_dir(t))]
                         if t["kind"] == "ut":
                             info += [("模块", "、".join(n for n, _ in vz.module_list(t))),
                                      ("安全等级", st_.get("asil", "QM")),
@@ -992,6 +996,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                             with ui.row().classes("gap-3 no-wrap"):
                                 ui.label(k).classes("wb-muted").style("min-width:96px")
                                 ui.label(str(v)).classes("font-bold").style("overflow-wrap:anywhere")
+                        work_open_button(w, t)
 
         with w.page():
             body()

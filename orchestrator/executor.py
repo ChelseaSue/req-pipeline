@@ -121,7 +121,11 @@ class RealExecutor:
         p = self._project(req)
         repo = Path(p.get("repo") or "")
         if p.get("repo") and (repo / ".git").exists():
-            gitops.remove_snapshots(repo, Path(p.get("worktree_root") or repo))
+            # not the snapshots of the repository's other projects (other branches, 2026-12-24)
+            others = [Path(e["worktree_root"]) for n, e in self.cfg["projects"].items()
+                      if n != req["project"] and e.get("worktree_root") and e.get("repo")
+                      and projects.same_path(e["repo"], repo)]
+            gitops.remove_snapshots(repo, Path(p.get("worktree_root") or repo), others)
 
     def on_abandoned(self, req: dict[str, Any]) -> list[str]:
         if not req.get("worktree"):

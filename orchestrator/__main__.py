@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from orchestrator.config import home, init_home, load_config
+from orchestrator.config import config_refresher, home, init_home, load_config
 from orchestrator.gitops import GitError
 from orchestrator.lock import InstanceLock
 from orchestrator.machine import ActionError, Workflow
@@ -446,7 +446,7 @@ def _main() -> None:
 TICK_ATTEMPTS, TICK_RETRY_S = 3, 2.0
 
 
-def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, updated=None) -> str:
+def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, updated=None, refresh=None) -> str:
     """Advance the pipeline. With once=True: until it needs a human or is idle, then return "". A review that will be
     approved automatically (wf.next_auto_approve_s) is not a stop: the loop keeps polling until it is.
 
@@ -457,6 +457,9 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, update
     `updated()` is asked before every step: when it says the program code changed (and the new code loads), the loop
     returns "updated" between two steps, never inside one, with the lock released; cmd_run then starts a loop
     running the new code.
+
+    `refresh()` is called before every step as well: it reloads the project settings when they changed on disk (a
+    project registered, edited or renamed on the page while the loop runs) and returns what to print, or "".
     """
     while True:
         with InstanceLock(lock_path):
@@ -468,6 +471,9 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, update
                     out(f"{time.strftime('%H:%M:%S')}  程序代码已更新：在两步之间停下，换用新代码继续")
                     return "updated"
                 try:
+                    said = refresh() if refresh else ""
+                    if said:
+                        out(f"{time.strftime('%H:%M:%S')}  {said}")
                     what = wf.tick()
                     errors = 0
                 except Exception as e:           # an I/O hiccup must not end the loop silently (lesson 29)
@@ -517,13 +523,22 @@ def code_updated(check_code=None):
     return updated
 
 
+def loop_configs(sched) -> list:
+    """The settings the loop's workflow, executor, agent steps and boards hold (each loaded its own copy)."""
+    ex = getattr(sched.wf, "ex", None)
+    found = [getattr(ex, "cfg", None), getattr(getattr(ex, "agent_steps", None), "cfg", None)]
+    for b in sched.boards:
+        found += [getattr(b, "cfg", None), getattr(getattr(b, "scripts", None), "cfg", None)]
+    return [c for c in found if isinstance(c, dict)]
+
+
 def cmd_run(a) -> None:
     from orchestrator.scheduler import Scheduler
     wf = make_workflow(a.fake, a.fake_agents)
     sched = Scheduler(wf, make_design_flow(a.fake or a.fake_agents), make_verify_flow(a.fake or a.fake_agents),
                       make_integrate_flow(a.fake or a.fake_agents))
     why = run_loop(sched, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True),
-                   updated=code_updated())
+                   updated=code_updated(), refresh=config_refresher(*loop_configs(sched)))
     if why == "updated":
         if a.once:                              # the background loop (kick): its successor runs the new code
             from orchestrator.launcher import spawn_detached

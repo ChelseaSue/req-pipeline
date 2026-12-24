@@ -1485,11 +1485,12 @@ def register_pages(backend: Any) -> None:
                 holder: dict[str, Any] = {}
 
                 def branch_widget(grid: Any) -> None:
-                    with labeled("开发分支"):
-                        holder["branch"] = ui.select(backend.branch_choices(req["project"]),
-                                                     value=req.get("dev_branch") or "").props("outlined dense").classes("w-full")
-                        holder["branch"]._props["hint"] = ("本任务指定。可切换至「跟随工程设置」。" if req.get("dev_branch")
-                                                           else "默认跟随工程设置；也可以选仓库里的本地分支。")
+                    # read-only: a project is one branch of a repository, another branch is another project
+                    # (user decision 2026-12-24); an item that chose its own branch earlier keeps it
+                    b = wd.branch_info(req, backend.cfg()["projects"].get(req["project"]) or {})
+                    with labeled("开发分支", hint=("本任务早前指定的分支，继续使用" if req.get("dev_branch")
+                                                  else "取自所属工程；要用别的分支，请在项目信息里把那个分支登记为工程")):
+                        readonly_box(b["branch"])
                 widgets = field_widgets([f for f in fields if f["key"] != "source_req_id"], kind, values, extra=branch_widget)
                 files: list[tuple[str, bytes]] = []
                 att = next((f for f in fields if f["type"] == "attachments"), None)
@@ -1502,8 +1503,7 @@ def register_pages(backend: Any) -> None:
                     vals = field_values(widgets)
                     if id_w is not None:
                         vals["source_req_id"] = id_w.value or ""
-                    ok, msgs = backend.update_item(rid, vals, title.value or "", list(files),
-                                                   dev_branch=holder["branch"].value or "", skip=skip_values(skip))
+                    ok, msgs = backend.update_item(rid, vals, title.value or "", list(files), skip=skip_values(skip))
                     if not ok:
                         ui.notify("不能保存：" + "；".join(msgs), type="negative", multi_line=True)
                         return
@@ -1576,9 +1576,17 @@ def register_pages(backend: Any) -> None:
         if not name and not new:
             name = backend.default_project() or ""
         with page():
-            with ui.row().classes("w-full items-center wb-taskbar"):
+            with ui.row().classes("w-full items-center wb-taskbar gap-3"):
                 ui.space()                       # no page title: the tab above says it (user request 2026-12-19)
-                save_top = btn("保存项目信息", lambda: save(), "primary")
+                # one primary button (保存项目); four-character labels keep the buttons one size (user request 2026-12-24)
+                if new:                          # leave 新建项目 without saving
+                    btn("取消新建", lambda: cancel_new())
+                else:
+                    btn("新建项目", lambda: confirm_dialog(
+                        "新建项目", ["即将新建工程，当前未保存的项目信息会丢失。",
+                                    "要保留这个工程的修改，请先点「返回」，再点「保存项目」。"],
+                        "继续", lambda: ui.navigate.to("/project?new=1")))
+                save_top = btn("保存项目", lambda: save(), "primary")
             problems_box = ui.column().classes("w-full wb-box")
             with card():
                 with ui.row().classes("w-full items-center gap-3 no-wrap"):
@@ -1586,7 +1594,8 @@ def register_pages(backend: Any) -> None:
                     ui.select({n: n for n in registered}, value=name if name in registered else None,
                               on_change=lambda e: ui.navigate.to(f"/project?name={e.value}") if e.value != name else None
                               ).props("outlined dense").classes("grow").style("max-width:520px")
-                    btn("新增工程", lambda: ui.navigate.to("/project?new=1"))
+                    if new:
+                        ui.label("正在新建项目：填好后点「保存项目」登记，或点「取消新建」放弃。").classes("wb-muted")
             notice = ui.column().classes("w-full gap-3 wb-box")
             with card("gap-4"):
                 ui.label("工程与分支").classes("wb-h2 text-2xl")
@@ -1645,8 +1654,14 @@ def register_pages(backend: Any) -> None:
                 st["repo_choice_box"] = ui.column().classes("w-full gap-4")
             await open_repo(s["repos"][0], keep_choice=True)
 
-        async def open_repo(repo: str, keep_choice: bool = False) -> None:
-            """Read the repository in a worker thread (many git calls: seconds on a slow start), then draw the page."""
+        def cancel_new() -> None:
+            """Nothing is saved: back to the project shown before (or the empty page when none is registered)."""
+            back = backend.cancel_new_project()
+            ui.navigate.to(f"/project?name={back}" if back else "/project")
+
+        async def open_repo(repo: str, keep_choice: bool = False, open_name: str = "") -> None:
+            """Read the repository in a worker thread (many git calls: seconds on a slow start), then draw the page.
+            `open_name`: that registered project (a project is one branch of a repository, 2026-12-24)."""
             choice = st.get("repo_choice_box") if keep_choice else None
             if choice is None:
                 load = loading("正在读取仓库信息…")
@@ -1660,7 +1675,7 @@ def register_pages(backend: Any) -> None:
                     ui.label("正在读取仓库信息…").classes("wb-muted")
                 load = st["load"] = st.get("load", 0) + 1
             results: dict = {}
-            view = await run.io_bound(backend.project_view, repo, None, results)
+            view = await run.io_bound(partial(backend.project_view, repo, None, results, name=open_name, new=st["new"]))
             if load != st["load"]:                  # another repository was chosen meanwhile
                 return
             st["uploads"] = {}
@@ -1704,25 +1719,65 @@ def register_pages(backend: Any) -> None:
                 if v["readonly"]:
                     banner(f"工程 {v['registered']} 写在 projects.yaml 里", "页面只展示、不修改，请直接编辑该文件。", "blue")
                 elif not v["registered"]:
-                    with banner("这个工程还没有登记", "检查下面识别出的信息（可以修改），然后点「保存项目信息」，"
+                    with banner("这个工程还没有登记", "检查下面识别出的信息（可以修改），然后点「保存项目」，"
                                 "保存后才能在新建任务的「所属工程」里选它。", "amber"):
-                        btn("保存项目信息", lambda: save(), "primary")
+                        btn("保存项目", lambda: save(), "primary")
             save_top.set_enabled(not v["readonly"])
             with box:
                 info = ("当前检出：" + (v["current_branch"] or "（游离 HEAD）")
                         + (f"，有 {v['dirty']} 个未提交的文件（不影响工作流）" if v["dirty"] else "，工作区干净")
                         + (f"；远程 origin：{v['remote']}" if v["remote"] else ""))
-                with form_row("开发分支 *", f"用于读取项目文档及合入任务改动。{info}"):
+                with form_row("开发分支 *", "用于读取项目文档及合入任务改动。一个分支登记为一个工程，同一仓库的其他分支"
+                              f"点「新建项目」另外登记。{info}"):
                     w["branch"] = ui.select(v["branches"], value=v["target_branch"],
                                             on_change=lambda e: change_branch(e.value)).props("outlined dense").classes("w-full")
                     w["last"] = ui.label(f"最新提交：{v['last_commit']}").classes("wb-small")
-                with form_row("工程名", "已登记的工程不能改名（已有任务在用这个名字）。" if v["registered"] else "留空时用仓库的文件夹名。"):
-                    w["name"] = ui.input(value=v["name"]).props("outlined dense").classes("w-full")
-                    if v["registered"]:
-                        w["name"].props("readonly borderless").props(remove="outlined")
+                    w["branch_note"] = ui.column().classes("w-full gap-2")
+                with form_row("工程名", "点「改名」修改：所有任务记的工程名一起改；有排队或执行中的设计、验证任务时不能改。"
+                              if v["registered"] else "默认是「仓库名-分支名」，可以改；登记后点「改名」修改。"):
+                    with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                        w["name"] = ui.input(value=v["name"]).props("outlined dense").classes("grow")
+                        if v["registered"]:          # as wide as the name, 改名 right next to it (user request 2026-12-24)
+                            w["name"].props("readonly borderless").props(remove="outlined").classes(remove="grow").style(
+                                f"width:calc({len(v['name'])}ch + 24px)")
+                            if not v["readonly"]:
+                                btn("改名", lambda: rename_dialog(v["registered"]))
                 ids_row(v)
             render_docs()
             render_build()
+
+        def rename_dialog(old: str) -> None:
+            """改名 (user request 2026-12-24): refused while the project's design / verification tasks are queued or
+            running; unsaved changes on the page are not kept (the page opens again under the new name)."""
+            busy = backend.rename_blockers(old)
+            with ui.dialog() as dlg, ui.card().classes("wb-card gap-4").style("max-width:720px;width:92vw"):
+                ui.label(f"工程 {old} 改名").classes("wb-h2 text-2xl")
+                if busy:
+                    ui.label("这些任务正在排队或执行，等它们结束、失败或取消后再改名：").classes("font-bold")
+                    for line in busy:
+                        ui.label(line)
+                    ui.separator()
+                    with ui.row().classes("w-full justify-end gap-3"):
+                        btn("返回", dlg.close)
+                    dlg.open()
+                    return
+                new = ui.input("新的工程名", value=old).props("outlined dense").classes("w-full")
+                ui.label("所有任务记的工程名会一起改。worktree 根目录不变，已有的临时目录、快照和编译脚本照常使用。"
+                         "页面上还没保存的修改不会保留，请先保存。").classes("wb-muted wb-pre")
+                err = ui.label("").classes("wb-small").style("color:var(--red)")
+
+                def go() -> None:
+                    name, problems = backend.rename_project(old, new.value or "")
+                    if problems:
+                        err.text = "；".join(problems)
+                        return
+                    dlg.close()
+                    ui.navigate.to(f"/project?name={name}")
+                ui.separator()
+                with ui.row().classes("w-full justify-end gap-3"):
+                    btn("返回", dlg.close)
+                    btn("确认改名", go, "primary")
+            dlg.open()
 
         def ids_row(v: dict[str, Any]) -> None:
             """The two project parts of the ID rule (configuration management guide): new SRS / SAD / SWDD and test
@@ -1798,7 +1853,7 @@ def register_pages(backend: Any) -> None:
                 state = projects.dir_state(v["repo"], st["w"]["branch"].value, rel)
                 set_status(row, *{
                     "exists": ("目录已存在", "green", f"使用仓库里的 {rel}。"),
-                    "new": ("保存时新建", "blue", f"{rel} 还不存在，保存项目信息时自动新建。"),
+                    "new": ("保存时新建", "blue", f"{rel} 还不存在，保存项目时自动新建。"),
                     "file": ("不能使用", "red", f"{rel}（或它的上一级）已经是一个文件，请换一个目录。"),
                 }.get(state, ("不能使用", "red", f"目录要在仓库里面，例如 {default}。")), line)
             box.on_value_change(update)
@@ -1946,8 +2001,26 @@ def register_pages(backend: Any) -> None:
                     st["show_mods"] = show_mods
                     show_mods()
 
+        def branch_taken(branch: str) -> None:
+            """Another project already registered for this branch of the repository: say so, offer to open it."""
+            v, box = st["view"], st["w"]["branch_note"]
+            box.clear()
+            other = projects.registered_as(backend.cfg()["projects"], v["repo"], branch, but=v.get("registered") or "")
+            if other:
+                with box, banner(f"分支 {branch} 已经登记为工程 {other}", "一个分支只能登记一个工程。请换一个分支，"
+                                 "或打开那个工程修改。", "amber"):
+                    btn(f"打开工程 {other}", lambda: ui.navigate.to(f"/project?name={other}"))
+
         def change_branch(branch: str) -> None:
             v = st["view"]
+            old, w = v["target_branch"], st["w"]
+            if not v.get("registered"):          # follow the branch while the suggested name / folder are untouched
+                if (w["name"].value or "") in ("", projects.default_name(v["repo"], old)):
+                    w["name"].value = projects.default_name(v["repo"], branch)
+                old_wt = projects.default_worktree_root(projects.default_name(v["repo"], old)).as_posix()
+                if (w["wt"].value or "") == old_wt:
+                    w["wt"].value = projects.default_worktree_root(projects.default_name(v["repo"], branch)).as_posix()
+            branch_taken(branch)
             current = {k: (st["w"][f"doc_{k}"].value or "") for k in v["docs"] if st["w"].get(f"doc_{k}")}
             v["target_branch"] = branch
             v["docs"] = projects.doc_info(v["repo"], branch, current)
@@ -1994,7 +2067,7 @@ def register_pages(backend: Any) -> None:
             except docconv.ConversionError as e:
                 show_problems([str(e)])
                 return
-            problems = projects.validate_project(converted, pending=set(files))
+            problems = projects.validate_project(converted, pending=set(files)) + backend.project_clashes(converted)
             show_problems(problems)
             if problems:
                 ui.notify("还不能保存，请先处理红色的问题", type="negative")
@@ -2005,7 +2078,7 @@ def register_pages(backend: Any) -> None:
                 do_save(entry)
                 return
             with ui.dialog() as dlg, ui.card().classes("wb-card gap-4").style("max-width:820px;width:94vw;max-height:88vh;overflow:auto"):
-                ui.label("确认保存项目信息").classes("wb-h2 text-2xl")
+                ui.label("确认保存项目").classes("wb-h2 text-2xl")
                 if old and old != entry["target_branch"]:
                     ui.label(f"开发分支将从 {old} 改为 {entry['target_branch']}。").classes("font-bold text-lg")
                 if files:
@@ -2055,7 +2128,7 @@ def register_pages(backend: Any) -> None:
             if entry and entry.get("repo"):
                 path.value = entry["repo"]
                 loading("正在读取仓库信息…")
-                ui.timer(0.01, lambda: open_repo(entry["repo"]), once=True)       # the page is shown first
+                ui.timer(0.01, lambda: open_repo(entry["repo"], open_name=name), once=True)   # the page is shown first
         elif path.value:
             ui.timer(0.01, do_scan, once=True)
 

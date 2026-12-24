@@ -1,8 +1,11 @@
 """Verification and integration tasks use their project's 项目信息 (user request 2026-12-23): the root is the
 repository, the outputs are 软件单元测试 / 软件集成测试, the SWDD comes only from 软件详细设计, the SAD is the
-registered one; read again when a task starts."""
+registered one; read again when a task starts. A started task works in its own worktree of the project's branch and
+commits its deliverables there (2026-12-24)."""
+import subprocess
 from pathlib import Path
 
+from orchestrator import gitops
 from orchestrator import integrate as iz
 from orchestrator import projects
 from orchestrator import verify as vz
@@ -13,7 +16,15 @@ from tests.test_verify import CFG, env, it_task, project, run_all, write  # noqa
 def entry(root: Path, **extra) -> dict:
     return {"repo": root.as_posix(), "target_branch": "main", "docs": {"sad": "aspice/swe.2/fw_SAD.md",
                                                                        "swdd_dir": "design/swdd"},
-            "unit_test": {"root": "tests/unit"}, "integration_test": {"root": "tests/integration"}, **extra}
+            "unit_test": {"root": "tests/unit"}, "integration_test": {"root": "tests/integration"},
+            "worktree_root": (root.parent / "wt").as_posix(), **extra}
+
+
+def commit_all(root: Path) -> None:
+    """The project as a git repository with everything on main (a started task checks the branch out)."""
+    for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
+                 ["add", "-A"], ["commit", "-q", "-m", "base"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
 
 
 def test_project_folders_and_the_registered_sad_are_what_a_verification_task_uses(tmp_path):
@@ -34,6 +45,7 @@ def test_project_folders_and_the_registered_sad_are_what_a_verification_task_use
 
 def test_an_integration_test_without_a_registered_sad_cannot_start(env):
     h, root, store, flow = env
+    commit_all(root)
     t = it_task(store, root)
     t["project"] = "fw"
     store.save(t)
@@ -47,6 +59,7 @@ def test_an_integration_test_without_a_registered_sad_cannot_start(env):
 
 def test_a_started_task_follows_the_project_and_writes_to_its_integration_test_folder(env):
     h, root, store, flow = env
+    commit_all(root)
     t = it_task(store, root)
     t["project"] = "fw"
     store.save(t)
@@ -56,8 +69,14 @@ def test_a_started_task_follows_the_project_and_writes_to_its_integration_test_f
     run_all(f)
     t = store.load(t["id"])
     assert t["status"] == "done", t.get("fail_reason")
-    assert t["out_dir"] == (root / "tests/integration").as_posix()
-    assert (root / "tests/integration/swit_project.json").is_file()
+    # worked in <worktree_root>/IT-001, committed to main, copied to runs/IT-001/output/, worktree removed
+    assert t["out_dir"] == (h.runs / t["id"] / "output" / "tests/integration").as_posix()
+    assert (h.runs / t["id"] / "output/tests/integration/swit_project.json").is_file()
+    pub = t["results"]["published"]
+    assert pub["branch"] == "main" and pub["commit"] and "tests/integration/swit_project.json" in pub["files"]
+    assert gitops.exists_in(root, "main", "tests/integration/swit_project.json")
+    assert not any("/swit_ws/templates/" in f or "/swit_ws/sad/" in f for f in pub["files"])
+    assert not (root.parent / "wt" / t["id"]).exists() and "已提交到分支 main" in t["history"][-1]["note"]
 
 
 def test_the_integration_board_takes_the_sad_and_the_folder_from_the_project(tmp_path):

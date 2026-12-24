@@ -46,10 +46,10 @@ def test_stages_follow_where_the_item_is():
 
 def test_branch_info_before_and_after_approval():
     entry = {"target_branch": "develop"}
-    assert wd.branch_info(item("design_a"), entry) == {"label": "将使用", "branch": "develop", "source": "跟随工程设置"}
+    assert wd.branch_info(item("design_a"), entry) == {"label": "将使用", "branch": "develop", "source": "所属工程"}
     assert wd.branch_info(item("new", dev_branch="diag/dev"), entry)["source"] == "本任务指定"
     done = wd.branch_info(item("done", target_branch="autotest"), {"target_branch": "main"})
-    assert done == {"label": "本次使用的开发分支", "branch": "autotest", "source": "跟随工程设置"}
+    assert done == {"label": "本次使用的开发分支", "branch": "autotest", "source": "所属工程"}
 
 
 def test_last_failure_takes_the_latest_failed_run():

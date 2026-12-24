@@ -169,26 +169,31 @@ def bind_project(task: dict[str, Any], project: dict[str, Any] | None) -> dict[s
     / SAD go into the registered file (updated in place, `targets`), else aspice/swe.1 / swe.2 (registered when
     done); the SWDD into the project's 软件详细设计 folder; the registered SRS (for a SAD) / SAD (for an SWDD) is the
     input. Done on the page and again when the task starts, so a later change in 项目信息 is followed. A task
-    without a registered project (made before 2026-12-23 for any folder) keeps its own paths."""
+    without a registered project (made before 2026-12-23 for any folder) keeps its own paths.
+    Once the task has its worktree (task["work"], 2026-12-24) every path is in there, not in the repository folder."""
     repo = (project or {}).get("repo") or ""
     if not repo:
         return task
-    task["root"] = Path(repo).as_posix()
+    root = (task.get("work") or {}).get("worktree") or repo
+    here = {**project, "repo": root}                 # the registered relative paths, in the task's own checkout
+    task["root"] = Path(root).as_posix()
+    if root != repo:                                 # what the page chose in the repository folder: the same files there
+        task["inputs"] = projects.into_worktree(task.get("inputs") or {}, repo, root)
     outs, targets = {}, {}
     for doc in docs_of(task["kind"]):
         if doc == "swdd":
-            outs[doc] = projects.abs_dir(project, projects.swdd_dir(project, repo, project.get("target_branch") or ""))
+            outs[doc] = projects.abs_dir(here, projects.swdd_dir(project, repo, project.get("target_branch") or ""))
             continue
-        f = projects.doc_file(project, doc)
+        f = projects.doc_file(here, doc)
         if f:
             outs[doc], targets[doc] = Path(f).parent.as_posix(), Path(f).as_posix()
         else:
-            outs[doc] = default_out(repo, doc)
+            outs[doc] = default_out(root, doc)
     task["output_dirs"], task["targets"] = outs, targets
     inputs = task.setdefault("inputs", {})
     for key, doc in PROJECT_INPUTS.items():
         if key in input_keys(task["kind"]):
-            f = projects.doc_file(project, doc)
+            f = projects.doc_file(here, doc)
             inputs[key] = {"paths": [f] if f else [], "candidates": [], "source": "项目信息" if f else ""}
     return task
 
@@ -943,10 +948,15 @@ class DesignFlow:
         to = resume or GEN[docs_of(task["kind"])[0]]
         p = self.project(task)
         if p:                                       # 项目信息 as it is now (user request 2026-12-23)
+            problem = projects.task_workspace(task, p, fresh=not resume)
+            if problem:
+                self._fail(task, to, problem)
+                return f"{task['id']}: queued -> failed"
             bind_project(task, p)
             problems = [x for x in problems_before_start(task) if "多个候选" not in x]
             if problems:
-                self._fail(task, to, "项目信息不满足这个设计任务：" + "；".join(problems))
+                self._fail(task, to, f"项目信息不满足这个设计任务（以分支 {p.get('target_branch')} 的内容为准）："
+                           + "；".join(problems))
                 return f"{task['id']}: queued -> failed"
         if not resume:
             task["backup"] = self._backup(task)
@@ -1236,10 +1246,11 @@ class DesignFlow:
         name, p = task.get("project") or "", self.project(task)
         if not p:
             return []
-        repo, branch = Path(p["repo"]), p.get("target_branch") or ""
+        repo, branch = Path(p["repo"]), (task.get("work") or {}).get("branch") or p.get("target_branch") or ""
+        root = Path(task.get("root") or repo)          # the task's worktree (2026-12-24), else the repository
         files = {}
         for f in self._outputs(task):
-            rel = projects.relative_in(repo, f)
+            rel = projects.relative_in(root, f)
             if rel and not rel.endswith(".rendered.md") and not any(s.startswith(".") for s in rel.split("/")):
                 files[rel] = f.read_bytes()
         pub: dict[str, Any] = {"branch": branch, "commit": "", "files": sorted(files), "registered": [],
@@ -1247,17 +1258,24 @@ class DesignFlow:
         task.setdefault("results", {})["published"] = pub
         if not files or not branch:
             return []
+        message = f"[req-pipeline] {task['id']} 更新" + "、".join(DOC_NAME[d] for d in docs_of(task["kind"]))
         try:
             before = gitops.rev(repo, branch)
-            sha = gitops.commit_files(repo, branch, files, f"[req-pipeline] {task['id']} 更新"
-                                      + "、".join(DOC_NAME[d] for d in docs_of(task["kind"])))
+            if task.get("work"):
+                sha, problems = gitops.commit_onto(repo, branch, files, message, task["work"].get("base") or "")
+                if problems:
+                    return [f"文档已生成，没有提交到开发分支 {branch}：{problems[0]}。生成的文档在临时工作目录 "
+                            f"{task['work']['worktree']}：可以对照后手动合并；或点「修改配置」后重新生成（基于分支最新内容），"
+                            "或处理后点「重试」"]
+            else:
+                sha = gitops.commit_files(repo, branch, files, message)
         except gitops.GitError as e:
             return [f"文档已生成，但提交到开发分支 {branch} 失败：{e}"]
         pub["commit"] = sha if sha != before else ""
         docs = dict(p.get("docs") or {})
         for doc in ("srs", "sad"):
             if doc in docs_of(task["kind"]) and not docs.get(doc):
-                rel = projects.relative_in(repo, (task["results"].get(doc) or {}).get("md") or "")
+                rel = projects.relative_in(root, (task["results"].get(doc) or {}).get("md") or "")
                 if rel:
                     docs[doc] = rel
                     pub["registered"].append(rel)
@@ -1270,7 +1288,24 @@ class DesignFlow:
             else:
                 pub["registered"] = []
                 pub["note"] = f"工程 {name} 写在 projects.yaml 里：文档已提交，但没有改它的登记，请手动更新 docs"
+        if task.get("work"):
+            self._keep_outputs(task, p)
         return []
+
+    def _keep_outputs(self, task: dict[str, Any], p: dict[str, Any]) -> None:
+        """Committed: copy what this run wrote out of the worktree to runs/<编号>/output/ (the task page opens these
+        copies), point the results there, and remove the worktree (user decision 2026-12-24)."""
+        wt = Path(task["work"]["worktree"])
+        dest = self.runs / task["id"] / "output"
+        for f in self._outputs(task):
+            rel = projects.relative_in(wt, f)
+            if rel:
+                (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dest / rel)
+        projects.relocate(task, wt, dest, ("results", "output_dirs", "targets"))
+        task["root"] = Path(p["repo"]).as_posix()
+        task["work"]["kept"] = dest.as_posix()
+        projects.drop_task_workspace(task, p)
 
     def _export_trace(self, task: dict[str, Any]) -> list[str]:
         """追溯矩阵 (.xlsx) of every document, from the Markdown, with the skills' build_trace_matrix.py and the chosen
@@ -1349,6 +1384,7 @@ class DesignFlow:
             return False
         control.clear(self.runs, task["id"])
         note = (ctl.get("note") or "") + ("；丢弃本步结果" if discard else "")
+        projects.drop_task_workspace(task, self.project(task))
         self.store.transition(task, "cancelled", "human", f"取消（在{STATUS_LABEL.get(step, step)}）{note}".rstrip("；"))
         return True
 
@@ -1384,6 +1420,7 @@ class DesignFlow:
             control.request(self.runs, did, "cancel", note)
             control.kill_running(self.runs, did)
             return "正在停止当前步骤，停下后任务取消"
+        projects.drop_task_workspace(task, self.project(task))
         self.store.transition(task, "cancelled", "human", ("取消；" + note).rstrip("；"))
         return "已取消"
 

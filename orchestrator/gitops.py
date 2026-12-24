@@ -193,6 +193,49 @@ def remove_worktree(repo: Path, wt: Path, feature: str, *, delete_branch: bool) 
     return warnings
 
 
+def task_worktree(repo: Path, branch: str, wt: Path) -> str:
+    """A detached checkout of `branch`'s tip at `wt` for one design / verification task (user decision 2026-12-24):
+    the branch itself stays free, so the repository folder (or anyone) can still check it out, and tasks on several
+    branches of one repository do not get in each other's way. One already at `wt` is replaced. Returns the commit
+    it starts from (the base for commit_onto)."""
+    if not branch or not branch_exists(repo, branch):
+        raise GitError(f"分支 {branch or '（未设置）'} 不存在")
+    left = remove_worktree(repo, wt, "", delete_branch=False)
+    if left:
+        raise GitError("；".join(left))
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    commit = rev(repo, branch)
+    git(repo, "worktree", "add", "--detach", str(wt), commit)
+    return commit
+
+
+def commit_onto(repo: Path, branch: str, files: dict[str, bytes], message: str, base: str) -> tuple[str, list[str]]:
+    """commit_files for a task that worked from `base` (where its worktree started): (new tip, []), or ("", problems)
+    without committing when the branch changed the same files since `base`, or when the branch is checked out (the
+    repository folder) with uncommitted changes to them. Nothing a person did is overwritten. Commits on the branch
+    meanwhile that touch other files are fine: these files go on top of them."""
+    for attempt in range(3):
+        tip = rev(repo, branch)
+        if base and tip != base:
+            changed = set(out(repo, "-c", "core.quotepath=false", "diff", "--name-only", base, tip).splitlines())
+            same = sorted(changed & set(files))
+            if same:
+                return "", [f"分支 {branch} 上这些文件在任务开始后有了别的提交：{'、'.join(same[:10])}"
+                            + (f" 等 {len(same)} 个" if len(same) > 10 else "")]
+        at = checked_out_at(repo, branch)
+        if at is not None:
+            dirty = sorted(set(dirty_files(at)) & set(files))
+            if dirty:
+                return "", [f"仓库文件夹 {at.as_posix()} 检出了分支 {branch}，这些文件有未提交的修改：{'、'.join(dirty[:10])}"
+                            + (f" 等 {len(dirty)} 个" if len(dirty) > 10 else "")]
+        try:
+            return commit_files(repo, branch, files, message), []
+        except GitError:
+            if attempt == 2 or rev(repo, branch) == tip:     # not a commit that came in between: a real failure
+                raise
+    raise GitError(f"提交到分支 {branch} 没有成功")
+
+
 KEEP_IN_ROOT = ("_build",)          # worktree_root entries the pipeline keeps: the project's build command lives here
 
 
@@ -261,12 +304,14 @@ def ensure_excludes(repo: Path, patterns: list[str]) -> None:
 SNAPSHOT_PREFIX = "_snapshot-"
 
 
-def remove_snapshots(repo: Path, root: Path) -> None:
-    """Remove every design snapshot of this repository (best effort; a locked folder is retried by the next
-    design). Snapshots are recognised by name wherever they are, so moving worktree_root leaves none behind."""
+def remove_snapshots(repo: Path, root: Path, keep_roots: list[Path] | tuple = ()) -> None:
+    """Remove the design snapshots of this repository (best effort; a locked folder is retried by the next design).
+    Snapshots are recognised by name wherever they are, so moving worktree_root leaves none behind -- except under
+    `keep_roots`, the worktree roots of the repository's other projects (other branches, 2026-12-24): theirs may be
+    read right now."""
     for w in worktrees(repo):
         p = Path(w["worktree"])
-        if p.name.startswith(SNAPSHOT_PREFIX):
+        if p.name.startswith(SNAPSHOT_PREFIX) and not any(_same(p.parent, k) for k in keep_roots if not _same(k, root)):
             git(repo, "worktree", "remove", "--force", str(p), check=False)
     git(repo, "worktree", "prune", check=False)
 

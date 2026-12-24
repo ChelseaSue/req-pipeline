@@ -1,6 +1,9 @@
 """Design tasks belong to a project and use its 项目信息 (user request 2026-12-23): the registered SRS / SAD is the
 input and is updated in place (backed up first); a new one goes to aspice/swe.1 / swe.2 and is registered; the SWDD
-goes to the project's 软件详细设计 folder; the result is committed to the development branch (not pushed)."""
+goes to the project's 软件详细设计 folder; the result is committed to the development branch (not pushed).
+Each task works in its own worktree, a detached checkout of the project's branch (user decision 2026-12-24: tasks on
+several branches of one repository); the outputs are committed from there, copied to runs/<编号>/output/ and the
+worktree is removed."""
 import subprocess
 from pathlib import Path
 
@@ -34,7 +37,8 @@ def setup(tmp_path: Path, docs: dict, page: bool = True):
     git(repo, "branch", "develop")
     h = Home(tmp_path / "home")
     h.root.mkdir(parents=True)
-    entry = {"repo": repo.as_posix(), "target_branch": "develop", "docs": docs, "module_roots": ["src"]}
+    entry = {"repo": repo.as_posix(), "target_branch": "develop", "docs": docs, "module_roots": ["src"],
+             "worktree_root": (tmp_path / "wt").as_posix()}
     if page:                                        # registered on the 项目信息 page (not in projects.yaml)
         projects.save_project(h, "fw", entry)
     cfg = {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}}, "projects": {"fw": dict(entry)}}
@@ -70,7 +74,12 @@ def test_the_registered_sad_is_updated_in_place_backed_up_committed_and_the_srs_
     run_all(flow)
     t = store.load(t["id"])
     assert t["status"] == "done", t.get("fail_reason")
-    assert t["results"]["sad"]["md"] == (repo / "docs/SAD.md").as_posix()                  # in place
+    kept = h.runs / t["id"] / "output"
+    assert t["results"]["sad"]["md"] == (kept / "docs/SAD.md").as_posix()                  # in place, then copied
+    assert "（假）" in (kept / "docs/SAD.md").read_text(encoding="utf-8")
+    assert not (tmp_path / "wt" / t["id"]).exists() and t["work"]["removed"]               # worktree removed
+    assert (repo / "docs/SAD.md").read_text(encoding="utf-8") == "# SAD 上一版\n"           # repository folder untouched
+    assert git(repo, "status", "--porcelain") == "" and git(repo, "branch", "--show-current") == "main"
     assert "上一版" in calls[0] and "已有条目沿用原来的编号" in calls[0]
     backup = Path(t["results"]["published"]["backup"])
     assert (backup / "sad" / "SAD.md").read_text(encoding="utf-8") == "# SAD 上一版\n"
@@ -129,4 +138,4 @@ def test_a_change_in_the_project_after_the_task_was_made_is_followed_when_it_sta
     flow.confirm(t["id"], AUTOSAR)
     run_all(flow)
     t = store.load(t["id"])
-    assert t["status"] == "done" and t["results"]["sad"]["md"] == (repo / "docs/SAD.md").as_posix()
+    assert t["status"] == "done" and t["results"]["sad"]["md"].endswith("/output/docs/SAD.md")

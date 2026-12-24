@@ -186,7 +186,7 @@ def test_merge_info_and_labels():
     entry = {"target_branch": "develop"}
     r = {"id": "REQ-1", "status": "design_a", "merge": False, "history": []}
     assert wd.merge_info(r, entry) == {"temp": "", "temp_note": "审核通过后创建", "merge": False, "decision": "验收时决定",
-                                       "target": "develop", "source": "跟随工程设置"}
+                                       "target": "develop", "source": "所属工程"}
     r.update(status="merging", feature_branch="req-x", target_branch="develop")
     assert wd.status_text(r) == "整理与推送" and wd.stages(r)[5]["name"] == "整理推送"
     assert wd.stages(r)[5]["notes"] == ["验收时决定是否合并"]

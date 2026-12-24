@@ -79,7 +79,10 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         s.setdefault("people", (vz.remembered(h, "people", {}) or {}).get(vz.root_key(repo), {}))
         if not projects.id_ready({"ids": s.get("ids")}):
             s["ids"] = projects.id_scheme(project)
-        inp.setdefault("target", project.get("target_branch") or "")
+        if not ((base or {}).get("work") or {}).get("worktree"):
+            # the project's branch, read-only (a project is one branch of a repository, 2026-12-24); once merging
+            # began the task keeps the branch it merges into
+            inp["target"] = project.get("target_branch") or ""
         inp.setdefault("branches", [])
         st: dict[str, Any] = {"refs": {"local": [], "remote": [], "tags": []}, "commits": [], "preview": None,
                               "scan": {}, "busy": False, "comp_busy": False, "comp_error": ""}
@@ -352,11 +355,8 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                             w.project_picker(name, locked=bool(editing))
                         with w.labeled("工程仓库", "w-full col-span-2", hint="SAD 和集成测试目录取自这个工程的项目信息"):
                             w.readonly_box(repo or "未设置工程")
-                        with w.labeled("目标分支 *", hint="合并进哪个分支"):
-                            ui.select(list(dict.fromkeys(([target] if target else []) + refs_["local"])),
-                                      value=target or None,
-                                      on_change=lambda e: (inp.update(target=e.value or ""), st.update(preview=None),
-                                                           body.refresh())).props("outlined dense").classes("w-full")
+                        with w.labeled("目标分支", hint="合并进所属工程的开发分支；要合进别的分支，请把那个分支登记为工程"):
+                            w.readonly_box(target or "所属工程没有设置开发分支")
                         with w.labeled("本次版本号 *", hint="合入后打成标签"):
                             ui.input(placeholder="例如 V1.2.0", value=s.get("version", ""),
                                      on_change=lambda e: (s.update(version=(e.value or "").strip()), actions.refresh())

@@ -150,7 +150,7 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
 def branch_info(req: dict[str, Any], entry: dict[str, Any]) -> dict[str, str]:
     """The development branch line: before approval '将使用 X', after the temporary branch was created
     '本次使用的开发分支 X' (kept after the item ends), with where it comes from."""
-    source = "本任务指定" if req.get("dev_branch") else "跟随工程设置"
+    source = "本任务指定" if req.get("dev_branch") else "所属工程"      # no new dev_branch since 2026-12-24
     if req.get("target_branch"):
         return {"label": "本次使用的开发分支", "branch": req["target_branch"], "source": source}
     return {"label": "将使用", "branch": req.get("dev_branch") or entry.get("target_branch") or "（未设置）",

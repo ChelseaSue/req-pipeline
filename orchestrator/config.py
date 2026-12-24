@@ -91,9 +91,51 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
         with open(extra, encoding="utf-8") as f:
             entry = yaml.safe_load(f) or {}
         projects.setdefault(extra.stem, entry)
-    from orchestrator.projects import default_worktree_root
-    for entry in projects.values():                  # optional setting: the default folder when left empty
+    from orchestrator.projects import default_worktree_root, same_path
+    repos = [e["repo"] for e in projects.values() if isinstance(e, dict) and e.get("repo")]
+    for name, entry in projects.items():             # optional setting: the default folder when left empty
         if isinstance(entry, dict) and entry.get("repo") and not entry.get("worktree_root"):
-            entry["worktree_root"] = default_worktree_root(Path(entry["repo"]).name).as_posix()
+            # named after the repository; after the project when the repository has several (one per branch,
+            # 2026-12-24): one folder holds one project's build wrapper (_build) and snapshots
+            shared = sum(1 for r in repos if same_path(r, entry["repo"])) > 1
+            entry["worktree_root"] = default_worktree_root(name if shared else Path(entry["repo"]).name).as_posix()
     cfg["projects"] = projects
     return cfg
+
+
+def config_signature(path: Path | None = None) -> tuple:
+    """Changes whenever projects.yaml or a project registered from the web page is written, added, renamed or
+    removed: the loop reloads the settings then (it holds them from its start)."""
+    p = Path(path) if path else home().config
+    files = [p, *sorted((p.parent / "projects").glob("*.yaml"))]
+    out = []
+    for f in files:
+        try:
+            st = f.stat()
+            out.append((f.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((f.name, None, None))
+    return tuple(out)
+
+
+def config_refresher(*cfgs: dict[str, Any] | None, path: Path | None = None):
+    """For the loop: a function that reloads the settings into `cfgs` in place (the workflow, its executor and the
+    boards each hold one; in place, so everything that keeps a reference sees the new ones) when
+    config_signature changed. A file that does not load is reported once; the settings in use stay."""
+    targets = [c for c in {id(c): c for c in cfgs if c is not None}.values()]
+    seen = {"sig": config_signature(path)}
+
+    def refresh() -> str:
+        sig = config_signature(path)
+        if sig == seen["sig"]:
+            return ""
+        seen["sig"] = sig
+        try:
+            new = load_config(path)
+        except (Exception, SystemExit) as e:          # a half-written or broken file: keep going with what we have
+            return f"项目设置读取失败，继续用之前的设置：{e}"
+        for c in targets:
+            c.clear()
+            c.update(new)
+        return "项目设置已更新，后面的步骤按新设置执行"
+    return refresh

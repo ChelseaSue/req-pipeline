@@ -20,13 +20,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, projects
+from orchestrator import control, gitops, projects
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError, doc_names, find_modules, is_output
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
@@ -83,13 +84,18 @@ def project_out(project: dict[str, Any], kind: str) -> str:
 def bind_project(task: dict[str, Any], project: dict[str, Any] | None) -> dict[str, Any]:
     """Point a verification task at its project's 项目信息 (user request 2026-12-23): the root is the repository,
     the output is 软件单元测试 / 软件集成测试, an integration test's SAD is the registered one. Done on the page and
-    again when the task starts. A task without a registered project keeps its own paths."""
+    again when the task starts. A task without a registered project keeps its own paths.
+    Once the task has its worktree (task["work"], 2026-12-24) every path is in there, not in the repository folder."""
     repo = (project or {}).get("repo") or ""
     if not repo or task.get("kind") not in OUT:
         return task
-    task["root"], task["out_dir"] = Path(repo).as_posix(), project_out(project, task["kind"])
+    root = (task.get("work") or {}).get("worktree") or repo
+    here = {**project, "repo": root}                 # the registered relative paths, in the task's own checkout
+    task["root"], task["out_dir"] = Path(root).as_posix(), project_out(here, task["kind"])
+    if root != repo:                                 # modules / SWDD chosen in the repository folder: the same there
+        task["inputs"] = projects.into_worktree(task.get("inputs") or {}, repo, root)
     if task["kind"] == "it":
-        f = projects.doc_file(project, "sad")
+        f = projects.doc_file(here, "sad")
         task.setdefault("inputs", {})["sad"] = {"paths": [f] if f else [], "candidates": [],
                                                 "source": "项目信息" if f else ""}
     return task
@@ -804,9 +810,15 @@ class VerifyFlow:
         return p if p and p.get("repo") else None
 
     def start(self, task: dict[str, Any]) -> str:
-        to = task.pop("resume_to", None) or GEN[task["kind"]]
+        resume = task.pop("resume_to", None)
+        to = resume or GEN[task["kind"]]
         p = self.project(task)
         if p:                                       # 项目信息 as it is now (user request 2026-12-23)
+            problem = projects.task_workspace(task, p, fresh=not resume)     # its own worktree (2026-12-24)
+            if problem:
+                task["failed_step"], task["fail_reason"] = to, problem
+                self.store.transition(task, "failed", "orchestrator", problem)
+                return f"{task['id']}: queued -> failed"
             bind_project(task, p)
             problems = problems_before_start(task)
             if problems:
@@ -851,7 +863,10 @@ class VerifyFlow:
             self._step_it(task)
 
     def _registered(self, task: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        """(name, settings) of the registered project whose folder is the task's root, ("", {}) when none."""
+        """(name, settings) of the task's project, else of the registered project whose folder is the task's root
+        (older tasks), ("", {}) when none."""
+        if self.project(task):
+            return task["project"], self.project(task)
         for name, entry in (self.cfg.get("projects") or {}).items():
             if entry.get("repo") and projects.same_path(entry["repo"], task.get("root", "")):
                 return name, entry
@@ -1003,7 +1018,11 @@ class VerifyFlow:
             bad = [n for n, m in mods.items() if not m.get("passed")]
             res["passed"] = not bad
             res["verdict"] = "通过" if not bad else f"未通过（{'、'.join(bad)}）"
-            self.store.transition(task, "done", "orchestrator", f"单元测试{res['verdict']}，结果在 {out_dir(task)}")
+            where = out_dir(task)
+            if self._publish(task):
+                return
+            self.store.transition(task, "done", "orchestrator", f"单元测试{res['verdict']}，结果在 {where}"
+                                  + self._published_note(task))
             return
         pf = Path(res.get("project_file") or Path(out_dir(task)) / "swit_project.json")
         mode = res.get("mode") or build_it_job(task, pf, "")["mode"]
@@ -1019,7 +1038,61 @@ class VerifyFlow:
         failed = ((res.get("cases") or {}).get("failed") or 0)
         reasons = ([f"{failed} 条用例失败"] if failed else []) + ([] if code == 0 else ["发布门禁（swit check）未通过"])
         res["passed"], res["verdict"] = not reasons, "通过" if not reasons else f"未通过（{'；'.join(reasons)}）"
-        self.store.transition(task, "done", "orchestrator", f"集成测试{res['verdict']}，交付物在 {out_dir(task)}")
+        where = out_dir(task)
+        if self._publish(task):
+            return
+        self.store.transition(task, "done", "orchestrator", f"集成测试{res['verdict']}，交付物在 {where}"
+                              + self._published_note(task))
+
+    # ---------------------------------------------------------- the deliverables into the project's branch
+    def _publish(self, task: dict[str, Any]) -> bool:
+        """From the task's worktree (2026-12-24, user decision: committed like the design documents): what the run
+        wrote under its folder -- not build/ (Ceedling's), not what .gitignore leaves out, not swit's caches of the
+        converted templates and SAD -- is committed to the project's branch, copied to runs/<编号>/output/ for the
+        task page, and the worktree is removed. A commit that would overwrite someone's change fails the export
+        instead (the worktree stays). True when it failed."""
+        p, w = self.project(task), task.get("work") or {}
+        if not p or not w.get("worktree") or w.get("removed"):
+            return False
+        wt, res = Path(w["worktree"]), task.setdefault("results", {})
+        rel_out = (projects.relative_in(wt, out_dir(task)) or "").rstrip("/")
+        caches = (f"{rel_out}/swit_ws/templates/", f"{rel_out}/swit_ws/sad/") if task["kind"] == "it" else ()
+        files = {}
+        for f in gitops.dirty_files(wt):
+            inside = rel_out in ("", ".") or f.startswith(rel_out + "/")
+            if not inside or "build" in f.split("/")[:-1] or f.startswith(caches) or not (wt / f).is_file():
+                continue
+            files[f] = (wt / f).read_bytes()
+        branch = w.get("branch") or p.get("target_branch") or ""
+        pub = res["published"] = {"branch": branch, "commit": "", "files": sorted(files)}
+        if files:
+            try:
+                sha, problems = gitops.commit_onto(Path(p["repo"]), branch, files,
+                                                   f"[req-pipeline] {task['id']} {KIND_TITLE[task['kind']]}交付物",
+                                                   w.get("base") or "")
+            except gitops.GitError as e:
+                sha, problems = "", [str(e)]
+            if problems:
+                self._fail(task, "export", f"测试已完成，交付物没有提交到分支 {branch}：{problems[0]}。交付物在临时工作目录 "
+                           f"{wt.as_posix()}：处理后点「重试」")
+                return True
+            pub["commit"] = sha
+        dest = self.runs / task["id"] / "output"
+        for rel in files:
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(wt / rel, dest / rel)
+        projects.relocate(task, wt, dest, ("results", "out_dir"))
+        task["root"] = Path(p["repo"]).as_posix()
+        w["kept"] = dest.as_posix()
+        projects.drop_task_workspace(task, p)
+        return False
+
+    @staticmethod
+    def _published_note(task: dict[str, Any]) -> str:
+        pub = (task.get("results") or {}).get("published") or {}
+        if pub.get("commit"):
+            return f"；{len(pub['files'])} 个文件已提交到分支 {pub['branch']}（{pub['commit'][:10]}）"
+        return ""
 
     # ---------------------------------------------------------- endings
     def _event(self, vid: str, text: str) -> None:
@@ -1041,6 +1114,7 @@ class VerifyFlow:
             return False
         control.clear(self.runs, task["id"])
         note = (ctl.get("note") or "") + ("；丢弃本步结果" if discard else "")
+        projects.drop_task_workspace(task, self.project(task))
         self.store.transition(task, "cancelled", "human", f"取消（在{STATUS_LABEL.get(step, step)}）{note}".rstrip("；"))
         return True
 
@@ -1073,6 +1147,7 @@ class VerifyFlow:
             control.request(self.runs, vid, "cancel", note)
             control.kill_running(self.runs, vid)
             return "正在停止当前步骤，停下后任务取消"
+        projects.drop_task_workspace(task, self.project(task))
         self.store.transition(task, "cancelled", "human", ("取消；" + note).rstrip("；"))
         return "已取消"
 

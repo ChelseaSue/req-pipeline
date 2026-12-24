@@ -176,7 +176,7 @@ def problems_before_start(task: dict[str, Any], project: dict[str, Any] | None) 
         out.append("工程还没有编译命令：请先在「项目信息 → 编译与模块」填写（或先在开发流程里做一次编译适配）")
     target = inp.get("target") or ""
     if not target:
-        out.append("请选择目标分支（合并进哪个分支）")
+        out.append("所属工程没有设置开发分支（目标分支）：请先在「项目信息」里设置")
     elif not gitops.branch_exists(repo, target):
         out.append(f"目标分支 {target} 在本地不存在")
     branches = inp.get("branches") or []
@@ -501,6 +501,9 @@ class IntegrateFlow:
 
     def start(self, task: dict[str, Any]) -> str:
         to = task.pop("resume_to", None) or "merging"
+        p = (self.cfg.get("projects") or {}).get(task.get("project") or "") or {}
+        if p.get("target_branch") and not (task.get("work") or {}).get("worktree"):
+            task["inputs"]["target"] = p["target_branch"]       # the project's branch as it is now (2026-12-24)
         self.store.transition(task, to, "orchestrator", f"轮到该集成任务，开始{STATUS_LABEL[to]}")
         return f"{task['id']}: queued -> {to}"
 
