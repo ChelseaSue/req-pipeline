@@ -1659,9 +1659,10 @@ def register_pages(backend: Any) -> None:
             back = backend.cancel_new_project()
             ui.navigate.to(f"/project?name={back}" if back else "/project")
 
-        async def open_repo(repo: str, keep_choice: bool = False, open_name: str = "") -> None:
+        async def open_repo(repo: str, keep_choice: bool = False, open_name: str = "", target: str = "") -> None:
             """Read the repository in a worker thread (many git calls: seconds on a slow start), then draw the page.
-            `open_name`: that registered project (a project is one branch of a repository, 2026-12-24)."""
+            `open_name`: that registered project (a project is one branch of a repository, 2026-12-24); `target`: the
+            development branch chosen for a new project."""
             choice = st.get("repo_choice_box") if keep_choice else None
             if choice is None:
                 load = loading("正在读取仓库信息…")
@@ -1675,7 +1676,8 @@ def register_pages(backend: Any) -> None:
                     ui.label("正在读取仓库信息…").classes("wb-muted")
                 load = st["load"] = st.get("load", 0) + 1
             results: dict = {}
-            view = await run.io_bound(partial(backend.project_view, repo, None, results, name=open_name, new=st["new"]))
+            view = await run.io_bound(partial(backend.project_view, repo, target or None, results, name=open_name,
+                                              new=st["new"]))
             if load != st["load"]:                  # another repository was chosen meanwhile
                 return
             st["uploads"] = {}
@@ -1715,6 +1717,9 @@ def register_pages(backend: Any) -> None:
                     error_box(v["fatal"])
                 return
             path.value = v["repo"]
+            if v.get("branch_unset"):
+                render_pick_branch(v, w, box)
+                return
             with notice:
                 if v["readonly"]:
                     banner(f"工程 {v['registered']} 写在 projects.yaml 里", "页面只展示、不修改，请直接编辑该文件。", "blue")
@@ -2000,6 +2005,33 @@ def register_pages(backend: Any) -> None:
                     w["roots"].on_value_change(show_mods)
                     st["show_mods"] = show_mods
                     show_mods()
+
+        def render_pick_branch(v: dict[str, Any], w: dict[str, Any], box: Any) -> None:
+            """A new project: the development branch is chosen by hand (user request 2026-12-24); its documents, build
+            and modules are recognised once it is chosen. A branch registered already is marked and not opened."""
+            save_top.disable()
+            with notice:
+                banner("请选择开发分支", "这个工程还没有登记。选好开发分支后，再识别这个分支里的项目文档、编译方式和模块目录。",
+                       "amber")
+            info = ("当前检出：" + (v["current_branch"] or "（游离 HEAD）")
+                    + (f"；远程 origin：{v['remote']}" if v["remote"] else ""))
+            options = {b: (f"{b}（已登记为工程 {v['taken'][b]}）" if b in v["taken"] else b) for b in v["branches"]}
+
+            async def chosen(branch: str | None) -> None:
+                if not branch:
+                    return
+                if branch in v["taken"]:
+                    branch_taken(branch)
+                    return
+                # awaited here, not from a ui.timer in this box: open_repo clears the box, and a deleted timer
+                # cancels what it runs (the page stayed at 正在读取仓库信息…)
+                await open_repo(v["repo"], keep_choice=True, target=branch)
+            with box:
+                with form_row("开发分支 *", "用于读取项目文档及合入任务改动。一个分支登记为一个工程，已登记的分支不能再选。"
+                              f"{info}"):
+                    w["branch"] = ui.select(options, value=None, label="请选择开发分支",
+                                            on_change=lambda e: chosen(e.value)).props("outlined dense").classes("w-full")
+                    w["branch_note"] = ui.column().classes("w-full gap-2")
 
         def branch_taken(branch: str) -> None:
             """Another project already registered for this branch of the repository: say so, offer to open it."""

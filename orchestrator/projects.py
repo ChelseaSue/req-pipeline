@@ -437,9 +437,12 @@ def _swdd_dir(tracked: list[str]) -> str:
     return DEFAULT_SWDD_DIR
 
 
-def inspect_repo(repo: str | Path, home: Home, target: str | None = None, taken: Any = ()) -> dict[str, Any]:
+def inspect_repo(repo: str | Path, home: Home, target: str | None = None, taken: Any = (),
+                 pick: bool = False) -> dict[str, Any]:
     """Everything the project page shows for one repository. "fatal" when it has no commit yet.
-    `taken`: branches already registered as projects; without a `target` another branch is suggested first."""
+    `taken`: branches already registered as projects; without a `target` another branch is suggested first.
+    `pick`: a new project, whose development branch the user chooses (user request 2026-12-24): only the branches,
+    nothing recognised yet ("target_branch" empty)."""
     repo = Path(repo)
     info: dict[str, Any] = {"repo": repo.as_posix(), "name": safe_name(repo.name), "branches": [], "fatal": "", "problems": []}
     # A registered repository may have been moved or deleted since: say so instead of failing the whole page.
@@ -458,6 +461,11 @@ def inspect_repo(repo: str | Path, home: Home, target: str | None = None, taken:
         info["fatal"] = f"git 仓库 {repo} 里还没有任何提交（没有分支）。请先至少提交一次，再重新选择。"
         return info
     current = gitops.out(repo, "branch", "--show-current")
+    if pick:
+        info.update({"branches": branches, "target_branch": "", "current_branch": current, "name": "",
+                     "remote": gitops.git(repo, "remote", "get-url", "origin", check=False).stdout.strip(),
+                     "last_commit": "", "dirty": len(gitops.dirty_files(repo))})
+        return info
     dev = [b for b in branches if b.lower().startswith(("develop", "dev/", "dev-"))]
     if target not in branches:
         order = list(dict.fromkeys(dev + ([current] if current else []) + branches))

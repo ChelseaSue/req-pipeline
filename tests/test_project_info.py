@@ -248,7 +248,8 @@ def test_folder_that_is_only_in_the_development_branch_is_not_created_again(repo
 # ------------------------------------------------------------------ document paths are empty until the user fills them
 def test_empty_folders_are_saved_empty_and_not_created(repo, home):
     b = Backend(home)
-    v = b.project_view(str(repo))
+    assert b.project_view(str(repo))["branch_unset"]        # not registered: the development branch is chosen first
+    v = b.project_view(str(repo), TARGET)
     assert v["swdd_dir"] == "" and v["unit_test"]["root"] == "" and all(d["value"] == "" for d in v["docs"].values())
     d = {**detected(repo, home), "docs": {"srs": "", "sad": "", "swdd_dir": ""}, "unit_test": v["unit_test"]}
     assert b.save_project_info(d)[1] == [] and b.created_dirs == []

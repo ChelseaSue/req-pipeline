@@ -589,12 +589,14 @@ class Backend:
                      new: bool = False) -> dict[str, Any]:
         """What the page shows for one branch of a repository: recognised contents, overlaid with the registered
         settings when that branch is registered ("registered": its project; "readonly": written in projects.yaml).
-        A project is one branch of a repository (user decision 2026-12-24): `name` opens that project; `new` (新建项目)
-        suggests a branch that is not registered yet; else the branch `target`, else the repository's first project.
+        A project is one branch of a repository (user decision 2026-12-24): `name` opens that project; else the branch
+        `target`; else the repository's first project. A repository with no project yet, or `new` (新建项目) without a
+        `target`, shows the branches only ("branch_unset"): the user chooses the development branch (user request
+        2026-12-24), the page then asks again with that `target`.
         `results`: filled with the git results read here, for drawing the page with gitops.reuse(results)."""
         with gitops.reuse({} if results is None else results):
             info = self._project_view(repo, target, name, new)
-            if not info["fatal"]:                    # what the page asks while it is drawn
+            if not info["fatal"] and not info.get("branch_unset"):     # what the page asks while it is drawn
                 r, b = info["repo"], info["target_branch"]
                 gitops.ahead(*(partial(projects.doc_state, r, b, d["value"]) for d in info["docs"].values()),
                              partial(projects.dir_state, r, b, info["swdd_dir"]),
@@ -608,10 +610,13 @@ class Backend:
             name = ((projects.registered_as(projs, repo, target) if target else "")
                     or ("" if new or target else self.project_by_repo(repo) or ""))
         entry = projs.get(name) if name else None
-        taken = {e.get("target_branch") for e in projs.values()
-                 if e.get("repo") and projects.same_path(e["repo"], repo)} if new and not target else ()
-        info = projects.inspect_repo(repo, self.home, target or (entry or {}).get("target_branch"), taken=taken)
-        if not entry and not info["fatal"]:     # the suggested branch may be registered already (all of them are)
+        if not entry and not target:            # a new project: the user chooses its development branch
+            info = projects.inspect_repo(repo, self.home, pick=True)
+            info.update(registered="", readonly=False, branch_unset=not info["fatal"],
+                        taken={b: n for b in info["branches"] if (n := projects.registered_as(projs, repo, b))})
+            return info
+        info = projects.inspect_repo(repo, self.home, target or (entry or {}).get("target_branch"))
+        if not entry and not info["fatal"]:     # the chosen branch may be registered already
             name = projects.registered_as(projs, repo, info["target_branch"])
             entry = projs.get(name) if name else None
         info["registered"], info["readonly"] = name or "", bool(name and name in self.handwritten())

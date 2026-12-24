@@ -26,8 +26,12 @@ HARA = {"hara": {"choice": "na", "text": ""}}
 def test_each_branch_of_a_repository_is_its_own_project(repo, home, tmp_path):
     b = Backend(home)
     assert b.save_project_info(detected(repo, home))[1] == []                      # "demo" on develop/v0.1
-    view = b.project_view(str(repo), new=True)                                    # 新建项目 on the same folder
-    assert view["registered"] == "" and view["target_branch"] == "main"           # a branch not registered yet
+    # 新建项目 on the same folder: the branch is chosen by hand (user request 2026-12-24), registered ones are marked
+    pick = b.project_view(str(repo), new=True)
+    assert pick["branch_unset"] and pick["target_branch"] == "" and pick["registered"] == "" and pick["name"] == ""
+    assert set(pick["branches"]) == {"main", TARGET} and pick["taken"] == {TARGET: "demo"} and "docs" not in pick
+    view = b.project_view(str(repo), "main", new=True)                            # chosen: recognised for that branch
+    assert view["registered"] == "" and view["target_branch"] == "main" and not view.get("branch_unset")
     assert view["name"] == "repo-main" and view["worktree_root"].endswith("worktrees/repo-main")
     second = {**detected(repo, home), "name": view["name"], "target_branch": "main",
               "worktree_root": view["worktree_root"]}
@@ -39,8 +43,8 @@ def test_each_branch_of_a_repository_is_its_own_project(repo, home, tmp_path):
     assert b.project_view(str(repo), name="demo")["target_branch"] == TARGET
     assert b.project_view(str(repo), name="repo-main")["registered"] == "repo-main"
     assert b.project_view(str(repo), "main")["registered"] == "repo-main"
-    # every branch registered: 新建项目 shows the first one (registered), nothing to add
-    assert b.project_view(str(repo), new=True)["registered"] in ("demo", "repo-main")
+    # every branch registered: all of them are marked
+    assert b.project_view(str(repo), new=True)["taken"] == {TARGET: "demo", "main": "repo-main"}
     # one worktree root per project: the build wrapper (_build) of one project lives there
     sh(repo, "branch", "feat/x")
     third = {**second, "name": "", "target_branch": "feat/x", "worktree_root": b.cfg()["projects"]["demo"]["worktree_root"]}
