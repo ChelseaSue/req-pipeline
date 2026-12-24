@@ -16,6 +16,7 @@ from typing import Any
 
 from orchestrator import design as dz
 from orchestrator import folder_picker, projects
+from orchestrator import webdata as wd
 
 SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "工程引用": "green", "步骤传递": "blue", "上次使用": "blue"}
 
@@ -33,6 +34,31 @@ def hm(iso: str) -> str:
     return t.strftime("%m-%d %H:%M")
 
 
+def duration_text(seconds: float) -> str:
+    """12 分钟, 1 小时 5 分, 不到 1 分钟."""
+    m = int(seconds // 60)
+    if m < 1:
+        return "不到 1 分钟"
+    return f"{m} 分钟" if m < 60 else f"{m // 60} 小时" + (f" {m % 60} 分" if m % 60 else "")
+
+
+def step_clock(runs: Path, t: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    """How the step a task is in goes (user request 2026-12-24: a long generation looked stuck): `elapsed` seconds
+    since it began (its history), `idle` seconds since the agent's log last grew (None before its first action),
+    `running` whether an agent process is there (its .pid file, removed when it ends)."""
+    import time as time_
+    now = time_.time() if now is None else now
+    try:
+        began = datetime.fromisoformat(t["history"][-1]["time"]).timestamp()
+    except (KeyError, IndexError, TypeError, ValueError):
+        began = now
+    d = runs / t["id"]
+    logs = [p.stat().st_mtime for p in d.glob("*.jsonl")] if d.is_dir() else []
+    last = max((m for m in logs if m >= began - 1), default=None)
+    return {"elapsed": max(0.0, now - began), "idle": None if last is None else max(0.0, now - last),
+            "running": d.is_dir() and any(d.glob("*.pid"))}
+
+
 def progress_text(t: dict[str, Any]) -> str:
     s = t["status"]
     res = t.get("results") or {}
@@ -45,8 +71,13 @@ def progress_text(t: dict[str, Any]) -> str:
         mods = dz.module_list(t)
         done = len(((res.get("swdd") or {}).get("modules") or {}))
         return f"模块 {min(done + 1, len(mods))}/{len(mods)} 生成中"
-    if s in ("gen_srs", "gen_sad"):
-        return "SRS 已生成" if s == "gen_sad" and "srs" in res else "生成中"
+    if s in ("gen_srs", "gen_sad", "gen_trace"):
+        what = ("SRS 已生成" if s == "gen_sad" and "srs" in res else "整理追溯关系中" if s == "gen_trace" else "生成中")
+        try:
+            since = datetime.now().astimezone() - datetime.fromisoformat(t["history"][-1]["time"])
+            return f"{what} · 已用 {duration_text(since.total_seconds())}"
+        except (KeyError, IndexError, TypeError, ValueError):
+            return what
     if s == "export":
         return "校验与输出"
     if s == "done" and t["kind"] == "swdd":
@@ -54,6 +85,8 @@ def progress_text(t: dict[str, Any]) -> str:
         word = bool(mods) and all(m.get("docx") for m in mods)
         trace = " + 追溯矩阵" if (res.get("swdd") or {}).get("trace") else ""
         return f"SWDD {len(mods)} 个模块{' + Word' if word else ''}{trace}"
+    if s == "done" and t["kind"] == dz.TRACE_ONLY:
+        return "追溯矩阵" if (res.get("srs") or {}).get("trace") else "—"
     if s == "done":
         docs = [d for d in dz.docs_of(t["kind"]) if d in res]
         return " · ".join(f"{d.upper()}{' + Word' if res[d].get('docx') else ''}{' + 追溯矩阵' if res[d].get('trace') else ''}"
@@ -65,7 +98,7 @@ def progress_text(t: dict[str, Any]) -> str:
 
 def new_kind(t: dict[str, Any]) -> str:
     """The kind a new task made from `t` gets: its own, or for an old joint design (no longer offered) its SRS half."""
-    return t["kind"] if t["kind"] in dz.CREATABLE else "srs"
+    return t["kind"] if t["kind"] in dz.CREATABLE + (dz.TRACE_ONLY,) else "srs"
 
 
 def work_info(t: dict[str, Any]) -> list[tuple[str, str]]:
@@ -158,7 +191,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             except KeyError:
                 base = None
         # joint design is no longer created; an old joint task can still have its configuration changed
-        if kind not in dz.CREATABLE and not (kind in dz.KINDS and base and edit and base["kind"] == kind):
+        if kind not in dz.CREATABLE + (dz.TRACE_ONLY,) and not (kind in dz.KINDS and base and edit and base["kind"] == kind):
             ui.navigate.to("/design/new")
             return
         w.frame(dz.KIND_TITLE[kind], "/design/new")
@@ -177,6 +210,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
             "ids": projects.id_scheme(base) if base else {},
             "version": (base.get("version") or "V0.1") if base else "V0.1",
             "targets": {}, "auto": {"title": "", "prefix": ""}}   # what the page filled in itself
+        trace_only = kind == dz.TRACE_ONLY                # 只生成追溯矩阵 (user request 2026-12-24)
+        if trace_only:
+            st["word"], st["trace"] = False, True
         st["root"] = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
         st["ids"] = projects.id_scheme(cur)            # the ID rule of the task's project (项目信息)
         editing = base if (base and edit and base["kind"] == kind and base["status"] in ("draft", "failed", "cancelled")) else None
@@ -205,12 +241,13 @@ def register_design_pages(backend: Any, w: Any) -> None:
 
         def problems() -> list[str]:
             out = [] if st["root"] and Path(st["root"]).is_dir() else ["请先在「项目信息」登记工程，并在「所属工程」里选它"]
-            for key, doc in dz.PROJECT_INPUTS.items():
-                if key in dz.required_inputs(kind, st["word"], st["trace"]) and not (st["inputs"].get(key) or {}).get("paths"):
+            for key, doc in dz.PROJECT_INPUTS.items():     # 只生成追溯矩阵 may pick another SRS: not only 项目信息's
+                if not trace_only and key in dz.required_inputs(kind, st["word"], st["trace"]) \
+                        and not (st["inputs"].get(key) or {}).get("paths"):
                     out.append(f"项目信息里没有登记{projects.DOC_KINDS[doc]['label']}：请先到「项目信息」登记")
             if not projects.doc_version(st["version"]):
                 out.append("文档版本要写成 V0.1 这样的格式（草稿用 0.Y，正式发布用 X.Y）")
-            if not projects.id_ready({"ids": st["ids"]}):
+            if not trace_only and not projects.id_ready({"ids": st["ids"]}):
                 out.append("所属工程还没有设置 ID 规则：请先到「项目信息」填写产品英文名缩写和平台/客户+项目名称")
             return out + dz.problems_before_start(draft())
 
@@ -392,13 +429,14 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         if spec.get("pick"):
                             pick_row(key, spec, row, paths, cands, key in required)
                             continue
-                        if key in dz.PROJECT_INPUTS:          # read-only: 项目信息's (user request 2026-12-23)
+                        # read-only: 项目信息's (user request 2026-12-23); 只生成追溯矩阵 starts from it, may change it
+                        if key in dz.PROJECT_INPUTS and not trace_only:
                             project_row(key, spec, paths, key in required)
                             continue
                         # optional, nothing found, no fixed consequence: TBD or 本期不涉及, chosen per row (user
                         # decision 2026-12-19)
                         choosable = (not paths and len(cands) <= 1 and key not in required
-                                     and not spec.get("missing_text") and kind != "swdd")
+                                     and not dz.missing_text(kind, key) and kind != "swdd")
                         choice = (st["decisions"].get(key) or {}).get("choice")
                         choice = choice if choice in ("tbd", "na") else "tbd"
                         with ui.element("tr"):
@@ -422,9 +460,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                               ).props("outlined dense").classes("w-full").style("min-width:260px")
                                     if spec.get("hint"):
                                         ui.label(spec["hint"]).classes("wb-small")
-                                elif spec.get("missing_text") and key not in required:
-                                    ui.label(f"未找到：{spec['missing_text']}").classes("wb-muted")
-                                    if spec.get("hint"):
+                                elif dz.missing_text(kind, key) and key not in required:
+                                    ui.label(f"未找到：{dz.missing_text(kind, key)}").classes("wb-muted")
+                                    if spec.get("hint") and not trace_only:   # the text above says it
                                         ui.label(spec["hint"]).classes("wb-small")
                                 else:
                                     ui.label(spec.get("hint") or "未找到").classes("wb-muted")
@@ -477,7 +515,11 @@ def register_design_pages(backend: Any, w: Any) -> None:
         def outputs() -> None:
             """Where the documents go: 项目信息's (read-only, user decisions 2026-12-23)."""
             branch = cur.get("target_branch") or ""
-            for d in dz.docs_of(kind):
+            if trace_only:
+                xlsx = dz.trace_path({**draft(), "title": st["title"] or dz.KIND_TITLE[kind]}, "srs").as_posix()
+                with w.labeled("软件需求追溯矩阵"):
+                    w.readonly_box(f"{rel(xlsx)}：按追溯矩阵模板生成，文件名跟随所选的软件需求文档；已有的改前备份")
+            for d in () if trace_only else dz.docs_of(kind):
                 out = st["output"].get(d) or ""
                 if d == "swdd":
                     text = f"{rel(out) or out}/<模块>/：项目信息的软件详细设计目录；已有的原地更新，改前备份"
@@ -489,7 +531,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                if pname in backend.handwritten() else "项目信息里还没有登记，生成后自动登记"))
                 with w.labeled(dz.DOC_NAME[d]):
                     w.readonly_box(text)
-            ui.label(f"完成后提交到开发分支 {branch}（不推送）；备份在任务的运行目录。路径要改请到「项目信息」。"
+            ui.label(f"完成后提交到开发分支 {branch}，工程有远程时推送；备份在任务的运行目录。路径要改请到「项目信息」。"
                      if branch else "路径要改请到「项目信息」。").classes("wb-small")
 
         @ui.refreshable
@@ -580,7 +622,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         ui.label(dz.KIND_TITLE[kind] + ("（修改配置）" if editing else "")).classes("wb-h2")
                         ui.label(f"{dz.KIND_SWE[kind]} · {skills}").classes("wb-muted")
                 else:
-                    with ui.tabs(value=kind, on_change=lambda e: ui.navigate.to(f"/design/new/{e.value}")).classes(
+                    with ui.tabs(value="srs" if trace_only else kind,
+                                 on_change=lambda e: ui.navigate.to(f"/design/new/{e.value}")).classes(
                             "wb-tabs wb-kind-tabs").props("align=left no-caps inline-label"):
                         for k in dz.CREATABLE:
                             ui.tab(k, dz.KIND_TITLE[k])     # no "SWE.x · /skill" beside them (user request 2026-12-19)
@@ -599,7 +642,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             title_in = ui.input(placeholder="例如：诊断服务", value=st["title"],
                                                 on_change=lambda e: st.update(title=e.value or "")).props(
                                 "outlined dense").classes("w-full")
-                        with w.labeled("文档版本", hint="写进 Word 的页眉和修订记录；草稿用 0.Y，如 V0.1"):
+                        # the 追溯矩阵 gets no document version (only its revision history line)
+                        with w.labeled("文档版本", "w-full hidden" if trace_only else "w-full",
+                                       hint="写进 Word 的页眉和修订记录；草稿用 0.Y，如 V0.1"):
                             ui.input(placeholder="V0.1", value=st["version"],
                                      on_change=lambda e: (st.update(version=(e.value or "").strip()), actions.refresh())
                                      ).props("outlined dense").classes("w-full")
@@ -609,7 +654,13 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                 prefix_in = ui.input(placeholder="默认用工程名", value=st["prefix"],
                                                      on_change=lambda e: st.update(prefix=e.value or "")).props(
                                     "outlined dense").classes("w-full")
-                    with w.labeled("ID 规则"):
+                    if kind in ("srs", dz.TRACE_ONLY):
+                        with w.labeled("生成内容", hint="已经有软件需求文档时，可以只生成它与系统需求、系统架构的追溯矩阵"):
+                            mode = ui.radio({"srs": "软件需求规范（SRS）", dz.TRACE_ONLY: "只生成追溯矩阵"}, value=kind,
+                                            on_change=lambda e: ui.navigate.to(f"/design/new/{e.value}")).props("inline")
+                            if editing or base:              # a task's configuration keeps its kind
+                                mode.disable()
+                    with w.labeled("ID 规则", "w-full hidden" if trace_only else "w-full"):   # no new IDs
                         ids_text = (f"{st['ids']['product']} / {st['ids']['project']}，新文档的编号如 "
                                     f"{st['ids']['product']}-{dz.ID_AREA[kind]}-{st['ids']['project']}-"
                                     f"{'<组件>' if kind == 'sad' else '<模块>'}-00001；在「项目信息」里修改"
@@ -624,30 +675,38 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         st["scope_box"] = ui.expansion("范围决定").classes("w-full wb-scope")
                         with st["scope_box"]:
                             scope()
-                with w.section("输出", "Word 选了公司模板时套用模板的封面、修订页和样式，不选按内置版式生成；追溯矩阵需要对应的追溯矩阵模板"):
+                with w.section("输出", "按追溯矩阵模板生成 .xlsx" if trace_only else
+                               "Word 选了公司模板时套用模板的封面、修订页和样式，不选按内置版式生成；追溯矩阵需要对应的追溯矩阵模板"):
                     outputs()
-                    with w.labeled("交付格式"):
-                        with ui.row().classes("items-center gap-6"):
-                            ui.checkbox("Markdown", value=True).props("disable")
-                            word_box = ui.checkbox("Word（.docx）", value=st["word"],
-                                                   on_change=lambda e: (st.update(word=bool(e.value)), inputs_table.refresh()))
-                            ui.checkbox("追溯矩阵（.xlsx）",
-                                        value=st["trace"],
-                                        on_change=lambda e: (st.update(trace=bool(e.value)), inputs_table.refresh()))
-                    tools = [x for x in dz.tools_status(backend.home, backend.cfg(), kind) if not x[1]]
+                    if trace_only:
+                        with w.labeled("交付格式"):
+                            w.readonly_box("追溯矩阵（.xlsx）")
+                    else:
+                        with w.labeled("交付格式"):
+                            with ui.row().classes("items-center gap-6"):
+                                ui.checkbox("Markdown", value=True).props("disable")
+                                word_box = ui.checkbox("Word（.docx）", value=st["word"],
+                                                       on_change=lambda e: (st.update(word=bool(e.value)),
+                                                                            inputs_table.refresh()))
+                                ui.checkbox("追溯矩阵（.xlsx）",
+                                            value=st["trace"],
+                                            on_change=lambda e: (st.update(trace=bool(e.value)), inputs_table.refresh()))
+                        tools = [x for x in dz.tools_status(backend.home, backend.cfg(), kind) if not x[1]]
 
-                    @ui.refreshable
-                    def tool_note() -> None:
-                        if word_box.value and tools:
-                            w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
-                    tool_note()
-                    word_box.on_value_change(lambda _: tool_note.refresh())
+                        @ui.refreshable
+                        def tool_note() -> None:
+                            if word_box.value and tools:
+                                w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
+                        tool_note()
+                        word_box.on_value_change(lambda _: tool_note.refresh())
                     for t_, ok_, n_ in dz.gen_tools_status(kind):
                         if not ok_:
                             w.banner(f"缺少 {t_}", n_, "amber")
                 ui.separator()
                 ui.label(("追溯矩阵覆盖输出目录下的全部模块。提交后按顺序为每个模块生成一份 SWDD，已有的原地更新。")
-                         if kind == "swdd"
+                         if kind == "swdd" else
+                         ("提交后 agent 只整理三份文档里已经写明的追溯关系（不推断），工作台再核对编号、按模板生成追溯矩阵；"
+                          "没有写覆盖关系的需求在矩阵里列为未追溯。") if trace_only
                          else "提交前核对 Word 模板的版本。提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
                          ).classes("wb-muted")
                 with ui.row().classes("w-full justify-end items-center gap-3"):      # like the development pages
@@ -667,7 +726,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
     # ================================================================== the task
     def stage_bar(t: dict[str, Any]) -> None:
         steps = [("输入检查", ("draft",))]
-        if "srs" in dz.docs_of(t["kind"]):
+        if t["kind"] == dz.TRACE_ONLY:
+            steps.append(("整理追溯关系", ("gen_trace",)))
+        elif "srs" in dz.docs_of(t["kind"]):
             steps.append(("生成需求", ("gen_srs",)))
         if "sad" in dz.docs_of(t["kind"]):
             steps.append(("生成架构", ("gen_sad",)))
@@ -700,6 +761,34 @@ def register_design_pages(backend: Any, w: Any) -> None:
         if start < 0:
             return []
         return [x.strip() for x in text[start + 1:] if re.match(r"\s+\d\d:\d\d:\d\d agent\d ", x)][-lines:]
+
+    def short_paths(text: str) -> str:
+        """A file's name for its full path (the worktree paths filled the line)."""
+        return re.sub(r"\b[A-Za-z]:(?:[\\/][^\s\\/（]+)*[\\/]([^\s\\/（]+)", r"\1", text)
+
+    def live_block(t: dict[str, Any]) -> None:
+        """While a step runs: how long it has taken, when the agent last did something and whether it is there, then
+        its latest actions in words (user request 2026-12-24: a long generation looked stuck)."""
+        from orchestrator.lock import InstanceLock
+        s = t["status"]
+        c = step_clock(backend.home.runs, t)
+        agent_step = s in dz.AGENT_STEPS
+        bits = [f"{dz.STATUS_LABEL.get(s, s)} · 已用 {duration_text(c['elapsed'])}"]
+        if agent_step:
+            if c["idle"] is not None:
+                bits.append(f"最近一次动作：{duration_text(c['idle'])}前")
+            bits.append("agent 运行中" if c["running"] else "agent 未在运行")
+        ui.label(" · ".join(bits)).classes("font-bold wb-small")
+        quiet = c["idle"] if c["idle"] is not None else c["elapsed"]
+        timeout = (backend.cfg().get("timeouts") or {}).get(s, dz.DEFAULT_TIMEOUT_S)
+        if agent_step and c["running"] and quiet >= 180:
+            ui.label("agent 一次写出较长的内容（整份文档或生成脚本）时，这段时间不会有新动作；进程仍在运行，不是卡住。"
+                     f"本步超过 {duration_text(timeout)}没有结束会被停止。").classes("wb-small wb-warn")
+        elif agent_step and not c["running"] and c["elapsed"] > 60 and not InstanceLock.holder(backend.home.lock):
+            ui.label("后台编排程序没有在运行，任务不会继续：回到任务列表按提示启动。").classes("wb-small wb-warn")
+        for r in wd.parse_activity(activity(t["id"], lines=40), backend.agent_names(), keep=8):
+            ui.label(f"{r['time']} {r['verb']} {short_paths(r['target'])}".rstrip()).classes("wb-small").style(
+                "overflow-wrap:anywhere")
 
     def preview(path: str) -> None:
         p = Path(path)
@@ -743,6 +832,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
 
         def doc_cards(t: dict[str, Any]) -> None:
             res = t.get("results") or {}
+            if t["kind"] == dz.TRACE_ONLY:
+                trace_card(t, res.get("srs") or {})
+                return
             for doc in dz.docs_of(t["kind"]):
                 if doc != "swdd":
                     doc_card(dz.DOC_NAME[doc], res.get(doc) or {})
@@ -754,6 +846,31 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     with w.card("gap-2"):
                         ui.label("SWDD 追溯矩阵（输出目录下全部模块）").classes("wb-h2")
                         trace_block(res["swdd"]["trace"])
+
+        def trace_card(t: dict[str, Any], r: dict[str, Any]) -> None:
+            """只生成追溯矩阵: the matrix, and the 追溯整理 it was filled from (to check what the agent copied)."""
+            srs = next(iter(((t.get("inputs") or {}).get("srs") or {}).get("paths") or []), "")
+            with w.card("gap-2"):
+                ui.label("软件需求追溯矩阵").classes("wb-h2")
+                if srs:
+                    ui.label(f"软件需求文档：{srs}").classes("wb-small").style("overflow-wrap:anywhere")
+                if not r.get("trace_source"):
+                    ui.label("等待整理追溯关系").classes("wb-muted")
+                    return
+                if r.get("summary"):
+                    ui.label(r["summary"]).classes("wb-pre")
+                with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
+                    ui.label("追溯整理").classes("wb-inline-label").style("min-width:80px")
+                    ui.label(Path(r["trace_source"]).name).classes("grow").tooltip(r["trace_source"])
+                    w.btn("预览", lambda _=None, p=r["trace_source"]: preview(p), "link")
+                    w.btn("打开文件夹", lambda _=None, p=r["trace_source"]: open_folder(p), "link")
+                if r.get("trace"):
+                    trace_block(r["trace"])
+                else:
+                    for x in r.get("source_warnings") or []:
+                        ui.label(f"⚠ {x}").classes("wb-small wb-warn")
+                if r.get("notes"):
+                    ui.label(r["notes"]).classes("wb-small")
 
         def trace_block(tr: dict[str, Any]) -> None:
             """The 追溯矩阵 of a document: the file, the coverage, and what is not traced (to fix in the Markdown)."""
@@ -884,9 +1001,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     with ui.column().classes("gap-5").style("flex:1;min-width:0"):
                         with w.card():
                             ui.label("执行动态").classes("wb-h2")
-                            acts = activity(did) if s in dz.GEN.values() else []
-                            for a in acts:
-                                ui.label(a).classes("wb-small")
+                            if s in dz.AUTO:
+                                live_block(t)
                             for h in reversed(t["history"][-8:]):
                                 with ui.element("div").classes("wb-tl-item"):
                                     ui.label(f"{hm(h['time'])} {dz.STATUS_LABEL.get(h['to'], h['to'])}").classes("head")
@@ -895,11 +1011,13 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         with w.card():
                             ui.label("任务信息").classes("wb-h2")
                             dec = t.get("decisions") or {}
-                            info = [("当前技能", " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(t["kind"]))),
+                            info = [("当前技能", "/srs-generator（追溯整理）" if t["kind"] == dz.TRACE_ONLY
+                                     else " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(t["kind"]))),
                                     ("所属工程", t.get("project") or "（未绑定工程）"),
                                     *(work_info(t) or [("项目根目录", t["root"] or t["project"])]),
-                                    ("交付格式", " + ".join(["Markdown"] + (["Word"] if t.get("word") else [])
-                                                            + (["追溯矩阵"] if t.get("trace") else [])))]
+                                    ("交付格式", "追溯矩阵" if t["kind"] == dz.TRACE_ONLY else
+                                     " + ".join(["Markdown"] + (["Word"] if t.get("word") else [])
+                                                + (["追溯矩阵"] if t.get("trace") else [])))]
                             if t["kind"] == "swdd":
                                 sad = ((t.get("inputs") or {}).get("sad_doc") or {}).get("paths") or []
                                 info += [("文档前缀", dz.doc_prefix(t)), ("模块", f"{len(dz.module_list(t))} 个"),
@@ -909,7 +1027,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                 info.append(("ID 规则", " / ".join(projects.id_scheme(t).values())))
                             if "autosar" in dec:
                                 info.append(("架构平台", dec["autosar"].get("text") or dz.CHOICES.get(dec["autosar"].get("choice"), "")))
-                            if t["kind"] != "swdd":
+                            if t["kind"] not in ("swdd", dz.TRACE_ONLY):
                                 info.append(("标 TBD 的缺口", f"{sum(1 for r in dz.gap_rows(t) if r['choice'] == 'tbd')} 项"))
                             for k, v in info:
                                 with ui.row().classes("gap-3 no-wrap"):

@@ -34,9 +34,9 @@ STAGE_OF = {s: i for i, (_, states) in enumerate(STAGES) for s in states}
 
 CLI_NAMES = {"claude": "Claude Code", "codex": "Codex"}
 TOOL_VERBS = {"Read": "读取", "NotebookRead": "读取", "Glob": "查找", "Grep": "查找", "LS": "查找",
-              "Edit": "修改", "MultiEdit": "修改", "Write": "修改", "NotebookEdit": "修改",
+              "Edit": "修改", "MultiEdit": "修改", "Write": "写入", "NotebookEdit": "修改",
               "Bash": "执行", "PowerShell": "执行", "Task": "子任务", "Agent": "子任务", "TodoWrite": "计划",
-              "WebFetch": "查询", "WebSearch": "查询"}
+              "WebFetch": "查询", "WebSearch": "查询", "Skill": "加载技能", "StructuredOutput": "返回结果"}
 FAILED_OUTCOMES = ("fail", "conflict", "timeout", "agent_error", "env", "blocked")
 
 
@@ -221,7 +221,10 @@ def parse_activity(lines: list[str], names: dict[str, str], keep: int = 4) -> li
             else:
                 tool, _, arg = part.partition(" ")
                 verb, target = TOOL_VERBS.get(tool, tool), arg
-            rows.append({"time": t, "who": who, "verb": verb, "target": target.strip()})
+            target = target.strip()
+            if verb == "执行" and target.startswith("运行"):     # 运行脚本 x.py / 运行 Python 代码片段 (progress.command_text)
+                verb, _, target = target.partition(" ")
+            rows.append({"time": t, "who": who, "verb": verb, "target": target})
     return rows[-keep:]
 
 

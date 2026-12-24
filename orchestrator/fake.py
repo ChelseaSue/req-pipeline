@@ -130,6 +130,16 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
     from orchestrator.agents import AgentResult
     job_path = Path(re.search(r"任务文件：(\S+?)。", prompt).group(1))
     job = json.loads(job_path.read_text(encoding="utf-8"))
+    if job["doc"] == "srs_trace":                  # 只生成追溯矩阵: the 追溯整理 of one requirement
+        md = Path(job["output"]["md"])
+        md.write_text("\n".join([
+            "# 追溯整理（假）", "", "| 需求ID | 标题 | 覆盖需求 | 覆盖系统架构 | 出处 |", "|---|---|---|---|---|",
+            "| FAKE_SRS_APP_001 | 假需求 | SR-01-001 |  | 3.1 |", "",
+            "| 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |", "|---|---|---|---|",
+            "| SR-01-001 | 假系统需求 | FAKE_SRS_APP_001 |  |"]) + "\n", encoding="utf-8")
+        return AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={
+            "md_path": md.as_posix(), "summary": "（假）整理追溯关系", "software_requirements": 1,
+            "system_requirements": 1, "system_architecture": 0, "linked": 1, "notes": ""})
     out = Path(job["output"]["dir"]) / job["output"]["md"]
     out.parent.mkdir(parents=True, exist_ok=True)
     tbd = [d for d in job["decisions"] if d["choice"] == "tbd"]

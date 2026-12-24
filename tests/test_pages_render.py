@@ -114,6 +114,20 @@ def design_items(h: Home, repo: Path) -> list[str]:
         if status != "draft":
             s.transition(t, status, "orchestrator", f"to {status}")
         ids.append(t["id"])
+    # 只生成追溯矩阵 (2026-12-24): running (the step clock, actions in words) and done
+    src = repo / "runs-demo" / "trace_source.md"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text("| 需求ID | 标题 | 覆盖需求 |\n|---|---|---|\n| SW-1 | 甲 | SR-1 |\n", encoding="utf-8")
+    srs = {"paths": [md.as_posix()], "candidates": [], "source": "项目信息"}
+    for status, extra in (("gen_trace", {}), ("done", {"results": {"srs": {
+            "trace_source": src.as_posix(), "summary": "整理了 1 条", "notes": "", "source_warnings": [],
+            "trace": {"xlsx": md.with_suffix(".xlsx").as_posix(), "lines": ["系统需求 1 条，已追溯 1，覆盖率 100.0%"],
+                      "gaps": [], "gap_count": 0, "warnings": ["追溯整理里有 1 个软件需求编号在软件需求规范 SRS里找不到原文"]}}}})):
+        t = s.create(kind="srs_trace", title=f"trace-{status}", project="demo", root=str(repo), word=False, trace=True,
+                     inputs={"srs": srs}, output_dirs={"srs": (repo / "design").as_posix()})
+        t.update(extra)
+        s.transition(t, status, "orchestrator", f"to {status}")
+        ids.append(t["id"])
     return ids
 
 
@@ -295,7 +309,7 @@ PAGES = ["/", "/?tab=history", "/?tab=current&status=blocked", "/new", "/new?kin
          "/new?tab=batch&kind=bug", "/project", "/stats", "/stats?tab=single",
          "/design", "/design?status=draft&days=", "/design/new", "/design/new/srs", "/design/new/sad",
          "/design/new/joint", "/design/new/joint?from=DS-001", "/design/new/srs?from=DS-001&edit=1",
-         "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design?kind=swdd",
+         "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design?kind=swdd", "/design/new/srs_trace",
          "/verify", "/verify/new", "/verify/new/ut", "/verify/new/it", "/verify/new/qt", "/verify/new/xx",
          "/verify/new/ut?from=UT-001&edit=1", "/verify/new/it?from=IT-001&edit=1", "/verify/new/it?from=IT-003",
          "/?board=verify", "/?board=verify&kind=ut", "/integrate", "/integrate/new", "/integrate/new?from=IN-001&edit=1",
@@ -362,6 +376,24 @@ def test_the_submit_button_is_at_the_bottom_right(server):
     body = get(base + f"/design/{draft}")[1]
     assert "继续配置" in body and "确认并生成" not in body and "输入缺口确认" not in body
     assert "保存并入队" in get(base + f"/design/new/srs?from={draft}&edit=1")[1]
+
+
+def test_only_the_trace_matrix_can_be_made_for_an_srs(server):
+    """User request 2026-12-24: 软件需求设计 can make only the 追溯矩阵 of an SRS that exists; a running design step says
+    how long it has taken and whether its agent is there."""
+    base, ids, _ = server
+    body = get(base + "/design/new/srs")[1]
+    assert "生成内容" in body and "只生成追溯矩阵" in body
+    body = get(base + "/design/new/srs_trace")[1]
+    for text in ("系统需求", "系统架构", "软件需求规范 SRS", "软件需求追溯矩阵模板", "追溯矩阵（.xlsx）", "不推断"):
+        assert text in body, text
+    assert "Word（.docx）" not in body and "范围决定" not in body
+    trace = [i for i in ids if i.startswith("DS-")][-2:]
+    body = get(base + f"/design/{trace[0]}")[1]
+    assert "整理追溯关系" in body and "已用" in body and "agent 未在运行" in body
+    body = get(base + f"/design/{trace[1]}")[1]
+    for text in ("软件需求追溯矩阵", "追溯整理", "trace_source.md", "找不到原文", "/srs-generator（追溯整理）"):
+        assert text in body, text
 
 
 def test_scope_decisions_and_missing_files_are_decided_on_the_tab(server):
