@@ -79,7 +79,7 @@ def test_only_the_matrix_is_made_from_the_written_links_and_committed_without_to
     wb = openpyxl.load_workbook(Path(r["trace"]["xlsx"]))
     fwd = [[c.value for c in row] for row in wb["与系统需求正向"].iter_rows(min_row=4, max_row=4, min_col=2, max_col=6)]
     assert fwd[0][1] == "SR-01-001" and fwd[0][3] == "FAKE_SRS_APP_001"
-    assert "追溯矩阵到" in t["history"][-1]["note"]
+    assert "追溯矩阵到" in t["history"][-2]["note"] and t["history"][-2]["to"] == "review"
 
 
 def test_another_srs_may_be_picked_and_ids_its_documents_do_not_have_are_reported(tmp_path):

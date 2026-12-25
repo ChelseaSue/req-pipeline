@@ -132,6 +132,18 @@ def design_items(h: Home, repo: Path) -> list[str]:
         t.update(extra)
         s.transition(t, status, "orchestrator", f"to {status}")
         ids.append(t["id"])
+    # 人工验收 (2026-12-25): waiting, after one round of feedback, with a refused acceptance
+    shot = repo / "runs-demo" / "截图.png"
+    shot.write_bytes(b"\x89PNG")
+    t = s.create(kind="srs", title="srs-review", project="demo", root=str(repo), word=False, inputs={},
+                 output_dir=(repo / "design").as_posix())
+    t.update(results={"srs": {"md": md.as_posix(), "tbd": 1, "summary": "生成了"}},
+             feedback=[{"round": 1, "text": "3.2 节超时改为 500 ms", "files": [shot.as_posix()], "time": "2026-12-25T10:00:00+08:00",
+                        "reply": {"summary": "改了 3.2 节", "changes": ["SRS 3.2 SWR-012：超时 500 ms"],
+                                  "not_done": ["4.1 节的 CAN 表：输入里没有通信矩阵"], "notes": ""}}],
+             accept_error="文档已生成，没有提交到开发分支 main：有了别的提交：x_SRS.md")
+    s.transition(t, "review", "orchestrator", "第 1 轮修改已输出；等待人工验收")
+    ids.append(t["id"])
     return ids
 
 
@@ -392,7 +404,7 @@ def test_only_the_trace_matrix_can_be_made_for_an_srs(server):
     for text in ("系统需求", "系统架构", "软件需求规范 SRS", "软件需求追溯矩阵模板", "追溯矩阵（.xlsx）", "不推断"):
         assert text in body, text
     assert "Word（.docx）" not in body and "范围决定" not in body
-    trace = [i for i in ids if i.startswith("DS-")][-2:]
+    trace = [i for i in ids if i.startswith("DS-")][-3:-1]        # the last one is the 待验收 task
     body = get(base + f"/design/{trace[0]}")[1]
     assert "整理追溯关系" in body and "已用" in body and "agent 未在运行" in body
     body = get(base + f"/design/{trace[1]}")[1]
@@ -409,6 +421,19 @@ def test_a_project_with_functional_safety_gives_its_safety_design_requirements(s
     draft = next(i for i in ids if i.startswith("DS-"))
     body = get(base + f"/design/new/srs?from={draft}&edit=1")[1]
     assert "已提供（见输入里的「功能安全设计要求」）" in body
+
+
+def test_a_design_task_waits_for_acceptance_and_takes_feedback(server):
+    """User request 2026-12-25: every design task is accepted by a person, or gets feedback with files."""
+    base, ids, _ = server
+    did = next(i for i in ids if i.startswith("DS-") and "srs-review" in get(base + f"/design/{i}")[1])
+    body = get(base + f"/design/{did}")[1]
+    for text in ("待验收", "验收通过", "有问题：填写反馈意见", "提交意见并修改", "粘贴截图", "人工验收",
+                 "验收记录（1 轮意见）", "3.2 节超时改为 500 ms", "截图.png", "SWR-012：超时 500 ms",
+                 "没有照做：4.1 节的 CAN 表", "没有提交", "取消任务"):
+        assert text in body, text
+    listing = get(base + "/?board=design")[1]
+    assert "待验收" in listing and "已修改 1 轮" in listing
 
 
 def test_scope_decisions_and_missing_files_are_decided_on_the_tab(server):

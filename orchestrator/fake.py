@@ -130,6 +130,15 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
     from orchestrator.agents import AgentResult
     job_path = Path(re.search(r"任务文件：(\S+?)。", prompt).group(1))
     job = json.loads(job_path.read_text(encoding="utf-8"))
+    if job.get("mode") == "revise":                # 验收不通过: one line per document saying what the feedback asked
+        changes = []
+        for d in job["documents"]:
+            p = Path(d["md"])
+            p.write_text(p.read_text(encoding="utf-8") + f"\n<!-- 第 {job['round']} 轮意见：{job['feedback']['text']} -->\n",
+                         encoding="utf-8")
+            changes.append(f"{d['label']}：按意见修改（假）")
+        return AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={
+            "summary": f"（假）按第 {job['round']} 轮意见修改", "changes": changes, "not_done": [], "notes": ""})
     if job["doc"] == "srs_trace":                  # 只生成追溯矩阵: the 追溯整理 of one requirement
         md = Path(job["output"]["md"])
         md.write_text("\n".join([

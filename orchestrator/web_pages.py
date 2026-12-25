@@ -2453,7 +2453,8 @@ def register_pages(backend: Any) -> None:
     blocks = SimpleNamespace(
         frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, section=section, tabs=tabs,
         confirm_dialog=confirm_dialog, error_box=error_box, dialog_head=dialog_head, native_pick=native_pick,
-        stall_banner=stall_banner, readonly_box=readonly_box, project_picker=project_picker, page_project=page_project)
+        stall_banner=stall_banner, readonly_box=readonly_box, project_picker=project_picker, page_project=page_project,
+        attachment_box=attachment_box)
     register_design_pages(backend, blocks)
 
     # ================================================================== 验证板块 (web_verify.py)

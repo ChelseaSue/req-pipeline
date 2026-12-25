@@ -146,10 +146,10 @@ def test_a_change_to_the_same_file_meanwhile_is_not_overwritten(tmp_path):
     flow.confirm(t["id"], AUTOSAR)
     run_all(flow)
     t = store.load(t["id"])
-    assert t["status"] == "failed" and "有了别的提交：docs/SAD.md" in t["fail_reason"]
+    assert t["status"] == "review" and "有了别的提交：docs/SAD.md" in t["accept_error"]       # refused on 验收通过
     assert git(r, "show", "develop:docs/SAD.md") == "# SAD changed by a colleague"                # not overwritten
     wt = Path(t["work"]["worktree"])
-    assert "临时工作目录" in t["fail_reason"] and "（假）" in (wt / "docs/SAD.md").read_text(encoding="utf-8")
+    assert "临时工作目录" in t["accept_error"] and "（假）" in (wt / "docs/SAD.md").read_text(encoding="utf-8")
     flow.cancel(t["id"])                                                          # cancelled: the worktree goes
     assert not wt.exists() and store.load(t["id"])["work"]["removed"]
 
@@ -174,11 +174,10 @@ def test_uncommitted_changes_in_the_repository_folder_are_not_overwritten(tmp_pa
     flow.confirm(t["id"], AUTOSAR)
     run_all(flow)
     t = store.load(t["id"])
-    assert t["status"] == "failed" and "检出了分支 develop，这些文件有未提交的修改：docs/SAD.md" in t["fail_reason"]
+    assert t["status"] == "review" and "检出了分支 develop，这些文件有未提交的修改：docs/SAD.md" in t["accept_error"]
     assert (r / "docs/SAD.md").read_text(encoding="utf-8") == "# SAD 我正在改\n"
-    git(r, "checkout", "-q", "--", "docs/SAD.md")                                 # the person cleans up, retries
-    flow.retry(t["id"])
-    run_all(flow)
+    git(r, "checkout", "-q", "--", "docs/SAD.md")                     # the person cleans up, accepts again
+    flow.accept(t["id"])
     assert store.load(t["id"])["status"] == "done"
     assert "（假）" in (r / "docs/SAD.md").read_text(encoding="utf-8")               # committed in that checkout
 

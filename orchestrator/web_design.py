@@ -80,6 +80,11 @@ def progress_text(t: dict[str, Any]) -> str:
             return what
     if s == "export":
         return "校验与输出"
+    rounds = len(t.get("feedback") or [])
+    if s == "revise":
+        return f"按第 {rounds} 轮意见修改中"
+    if s == "review":
+        return ("提交失败，见任务页" if t.get("accept_error") else "等待人工验收") + (f" · 已修改 {rounds} 轮" if rounds else "")
     if s == "done" and t["kind"] == "swdd":
         mods = list(((res.get("swdd") or {}).get("modules") or {}).values())
         word = bool(mods) and all(m.get("docx") for m in mods)
@@ -132,7 +137,8 @@ def push_text(t: dict[str, Any]) -> str:
     return text + "".join("；" + n for n in ((t.get("work") or {}).get("sync") or []) + (pub.get("sync") or []))
 
 
-CANCEL_TEXT = ("取消后任务结束；临时工作目录会删除，开发分支不受影响（没有所属工程的旧任务：已经写到输出目录的文件保留）。")
+CANCEL_TEXT = ("取消后任务结束；临时工作目录会删除，里面还没验收的文档不会提交，开发分支不受影响"
+               "（没有所属工程的旧任务：已经写到输出目录的文件保留）。")
 
 
 def open_folder(path: str) -> None:
@@ -215,7 +221,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             st["word"], st["trace"] = False, True
         st["root"] = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
         st["ids"] = projects.id_scheme(cur)            # the ID rule of the task's project (项目信息)
-        editing = base if (base and edit and base["kind"] == kind and base["status"] in ("draft", "failed", "cancelled")) else None
+        editing = base if (base and edit and base["kind"] == kind and base["status"] in ("draft", "failed", "cancelled", "review")) else None
         # scope decisions: the ones remembered for the root, under the task's own; the ones changed on this page
         # survive a scan of another root
         own = dict(base.get("decisions") or {}) if base else {}
@@ -738,15 +744,19 @@ def register_design_pages(backend: Any, w: Any) -> None:
         if "swdd" in dz.docs_of(t["kind"]):
             steps.append(("生成详设", ("gen_swdd",)))
         steps.append(("校验与输出", ("export",)))
+        steps.append(("人工验收", ("review", "revise")))
         s = t["status"]
         cur = s if s not in ("failed",) else (t.get("failed_step") or "")
+        if s == "queued" and t.get("resume_to"):        # back in the queue for a later step (重试, 按意见修改)
+            cur = t["resume_to"]
         order = [x for _, states in steps for x in states]
         idx = len(steps) if s == "done" else next((i for i, (_, st_) in enumerate(steps) if cur in st_),
                                                     1 if s == "queued" else 0)
         html = ['<div class="wb-stages">']
         for i, (name, _) in enumerate(steps):
             cls = "done" if i < idx else "current" if i == idx and s not in ("cancelled",) else ""
-            tone = " tone-red" if s == "failed" and i == idx else " tone-amber" if s == "draft" and i == idx else ""
+            tone = (" tone-red" if s == "failed" and i == idx else
+                    " tone-amber" if s in ("draft", "review") and i == idx else "")
             dot = "✓" if cls == "done" else ""
             html.append(f'<div class="wb-stage {cls}{tone}"><div class="dot">{dot}</div><div class="name">{name}</div></div>')
         html.append("</div>")
@@ -832,6 +842,68 @@ def register_design_pages(backend: Any, w: Any) -> None:
         def cancel() -> None:
             w.confirm_dialog(f"取消 {did}", [CANCEL_TEXT, "正在生成时会先结束 agent。"],
                              "确认取消", lambda: (ui.notify(flow().cancel(did), type="info"), body.refresh()), "danger")
+
+        def accept() -> None:
+            t = store().load(did)
+            branch = (t.get("work") or {}).get("branch") or ""
+            what = (f"文档提交到开发分支 {branch}，并推送到远程；新的 SRS / SAD 登记到项目信息。任务随后关闭。" if branch
+                    else "任务随后关闭（没有所属工程：文档已在输出目录，不提交）。")
+            def go() -> None:
+                try:
+                    ui.notify(flow().accept(did), type="positive", multi_line=True)
+                except dz.ActionError as e:
+                    ui.notify(str(e), type="warning", multi_line=True)
+                body.refresh()
+            w.confirm_dialog(f"验收通过 {did}", ["确认文档没有问题？", what], "验收通过", go)
+
+        def send_feedback(text: str, files: list[tuple[str, bytes]]) -> None:
+            try:
+                said = flow().feedback(did, text, files)
+            except dz.ActionError as e:
+                ui.notify(str(e), type="warning", multi_line=True)
+                return
+            ui.notify(said + "；" + kick_note(), type="positive", multi_line=True)
+            body.refresh()
+
+        def feedback_form() -> None:
+            """验收不通过: what is wrong and how to change it, with files or pasted screenshots (user request 2026-12-25)."""
+            with w.card("gap-3"):
+                ui.label("有问题：填写反馈意见").classes("wb-h2")
+                ui.label("写明哪份文档、哪一节或哪个编号有问题，希望怎么改。agent 会在现有文档上只改这些地方，"
+                         "改完重新出图、生成 Word 和追溯矩阵，再回到待验收。").classes("wb-small")
+                text = ui.textarea(placeholder="例如：3.2 节 SWR-012 的超时时间应为 500 ms；删除 4.1 节重复的 CAN 报文表"
+                                   ).props("outlined autogrow").classes("w-full")
+                files = w.attachment_box({"label": "附件（可选：截图、批注过的文档、补充资料）"})
+                with ui.row().classes("w-full justify-end"):
+                    w.btn("提交意见并修改", lambda: send_feedback(text.value or "", files), "primary")
+
+        def feedback_history(t: dict[str, Any]) -> None:
+            """验收记录: every round's feedback, its files and what the agent changed or did not."""
+            rounds = t.get("feedback") or []
+            if not rounds:
+                return
+            with w.card("gap-2"):
+                ui.label(f"验收记录（{len(rounds)} 轮意见）").classes("wb-h2")
+                for fb in reversed(rounds):
+                    ui.label(f"第 {fb['round']} 轮意见 · {hm(fb.get('time', ''))}").classes("font-bold")
+                    ui.label(fb.get("text", "")).classes("wb-pre")
+                    for f in fb.get("files") or []:
+                        with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
+                            ui.label(Path(f).name).classes("grow wb-small").style("overflow-wrap:anywhere;min-width:0")
+                            w.btn("下载", lambda _=None, p=f: ui.download(p), "link")
+                    reply = fb.get("reply")
+                    if not reply:
+                        ui.label("修改中" if t["status"] in ("queued", "revise") else "还没有修改").classes("wb-muted")
+                    else:
+                        if reply.get("summary"):
+                            ui.label("修改：" + reply["summary"]).classes("wb-small")
+                        for x in reply.get("changes") or []:
+                            ui.label(f"· {x}").classes("wb-small")
+                        for x in reply.get("not_done") or []:
+                            ui.label(f"⚠ 没有照做：{x}").classes("wb-small wb-warn")
+                        if reply.get("notes"):
+                            ui.label(reply["notes"]).classes("wb-small")
+                    ui.separator()
 
         def doc_cards(t: dict[str, Any]) -> None:
             res = t.get("results") or {}
@@ -957,7 +1029,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 ui.label(f"{t['id']} {t['title']}").classes("wb-h2 text-2xl")
                 w.chip(dz.STATUS_LABEL.get(s, s), dz.STATUS_TONE.get(s, "grey"))
                 ui.space()
-                if s in ("draft", "queued") + dz.AUTO:
+                if s in ("draft", "queued", "review") + dz.AUTO:
                     w.btn("取消任务", cancel, "danger")
             ui.label(f"{t['root'] or t['project']} / {dz.KIND_TITLE[t['kind']]} · 输出到 "
                      + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"])))
@@ -977,6 +1049,18 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 with w.banner("任务已取消", "临时工作目录已删除，开发分支没有改动。" if t.get("work")
                               else "已经写到输出目录的文档保留。", "blue"):
                     w.btn("用这份配置重新生成", lambda: ui.navigate.to(f"/design/new/{new_kind(t)}?from={did}"), "primary")
+            elif s == "review":
+                wk = t.get("work") or {}
+                where = (f"文档在临时工作目录 {wk['worktree']}，还没有提交到开发分支 {wk.get('branch', '')}。"
+                         if wk.get("worktree") and not wk.get("removed")
+                         else "文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"]))) + "。")
+                with w.banner("待验收", where + "请预览或下载文档检查：没问题点「验收通过」，提交、推送并关闭任务；"
+                              "有问题在下面填写反馈意见，agent 会按意见修改后再请你验收。", "amber"):
+                    w.btn("验收通过", accept, "primary")
+                    w.btn("修改配置", lambda: ui.navigate.to(f"/design/new/{t['kind']}?from={did}&edit=1"))
+                if t.get("accept_error"):
+                    with w.banner("没有提交", t["accept_error"], "red"):
+                        pass
             elif s == "done":
                 pub = (t.get("results") or {}).get("published")
                 if pub is None:                       # a task from before 2026-12-23 (or for a folder, not a project)
@@ -1000,7 +1084,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
             if s != "draft":
                 with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):
                     with ui.column().classes("gap-5").style("flex:1.4;min-width:0"):
+                        if s == "review":
+                            feedback_form()
                         doc_cards(t)
+                        feedback_history(t)
                     with ui.column().classes("gap-5").style("flex:1;min-width:0"):
                         with w.card():
                             ui.label("执行动态").classes("wb-h2")

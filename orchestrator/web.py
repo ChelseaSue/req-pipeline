@@ -368,7 +368,7 @@ class Backend:
 
     def attention(self, include_dismissed: bool = False) -> list[dict[str, str]]:
         """Items waiting for a person, oldest first, for the 任务列表 banner: development items (待审核 / 需要人工处理 /
-        待验收 / 未推送) and design tasks (待确认 / 生成失败). Reminders a person dismissed (忽略) are left out until the
+        待验收 / 未推送) and design tasks (待确认 / 生成失败 / 待验收). Reminders a person dismissed (忽略) are left out until the
         item needs attention again (see attention_key). `label` counts them, `url` opens them."""
         from orchestrator import design as dz
         from orchestrator import webdata as wd
@@ -386,7 +386,7 @@ class Backend:
                    "label": unpushed(t, dz.STATUS_LABEL)[1], "url": f"/design/{t['id']}", "time": t.get("created_at", ""),
                    "key": self.attention_key(t)}
                   for t in self.design_store().all()
-                  if t["status"] in ("draft", "failed") or (t["status"] == "done" and t.get("push_pending"))]
+                  if t["status"] in ("draft", "failed", "review") or (t["status"] == "done" and t.get("push_pending"))]
         from orchestrator import verify as vz
         items += [{"id": t["id"], "title": t["title"], "status": t["status"], "text": unpushed(t, vz.STATUS_LABEL)[0],
                    "label": unpushed(t, vz.STATUS_LABEL)[1], "url": f"/verify/{t['id']}", "time": t.get("created_at", ""),
@@ -503,7 +503,7 @@ class Backend:
                          "status": t["status"], "status_text": dz.STATUS_LABEL.get(t["status"], t["status"]),
                          "tone": dz.STATUS_TONE.get(t["status"], "grey"), "push_pending": bool(t.get("push_pending")),
                          "history": t["status"] in dz.TERMINAL, "fails": "—",
-                         "note": progress_text(t) if t["status"] in ("draft", "failed") + dz.AUTO else "",
+                         "note": progress_text(t) if t["status"] in ("draft", "failed", "review") + dz.AUTO else "",
                          "updated": wd.short_time(t.get("updated_at", "")), "created": t.get("created_at", ""),
                          "running": t["status"] in dz.AUTO, "queue_no": order.get(t["id"]), "url": f"/design/{t['id']}"})
         for t in checks:

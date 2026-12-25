@@ -75,10 +75,21 @@ def make_task(store, root, kind="joint", word=False, out=None):
                         output_dir=str(out or root / "design"), word=word, inputs=inputs)
 
 
-def run_all(flow, limit=20):
+def run_all(flow, limit=20, accept=True):
+    """Tick until nothing is left to do; then, with `accept`, a person accepts every task waiting in 待验收
+    (2026-12-25) -- the tests of the review itself are in test_design_review.py. A refused acceptance (the commit
+    could not be made) leaves the task in review with accept_error."""
     for _ in range(limit):
         if not flow.tick():
-            return
+            break
+    if accept:
+        from orchestrator.design import ActionError
+        for t in flow.store.all():
+            if t["status"] == "review":
+                try:
+                    flow.accept(t["id"])
+                except ActionError:
+                    pass
 
 
 def test_scan_finds_inputs_with_the_skills_scripts_and_keeps_hand_picked_files(env, tmp_path):
@@ -128,7 +139,7 @@ def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env)
     run_all(flow)
     t = store.load(task["id"])
     assert t["status"] == "done", t["history"][-1]
-    assert [h["to"] for h in t["history"]] == ["draft", "queued", "gen_srs", "gen_sad", "export", "done"]
+    assert [h["to"] for h in t["history"]] == ["draft", "queued", "gen_srs", "gen_sad", "export", "review", "done"]
     srs, sad = Path(t["results"]["srs"]["md"]), Path(t["results"]["sad"]["md"])
     assert srs.parent == root / "design" and srs.is_file() and sad.is_file()
     job = json.loads((h.runs / t["id"] / "sad_job.json").read_text(encoding="utf-8"))
@@ -237,9 +248,12 @@ def test_design_and_development_share_one_processing_slot(env, tmp_path):
     req = s.create(title="长按", description="d", acceptance_criteria=["c"], project="demo")
     assert sched.tick() == f"{task['id']}: queued -> gen_srs"     # the earlier one starts
     assert wf.tick() is None and s.load(req["id"])["status"] == "new"   # development waits while design runs
-    while dstore.load(task["id"])["status"] != "done":
+    for _ in range(10):
+        if dstore.load(task["id"])["status"] == "review":
+            break
         sched.tick()
-    assert sched.tick() == f"{req['id']}: new -> design_a"
+    assert dstore.load(task["id"])["status"] == "review"
+    assert sched.tick() == f"{req['id']}: new -> design_a"            # waiting for acceptance holds no slot
     second = make_task(dstore, root, kind="srs")
     flow.confirm(second["id"], {})
     assert flow.tick() is None and dstore.load(second["id"])["status"] == "queued"   # and the other way round
@@ -362,7 +376,7 @@ def test_swdd_generates_one_document_per_module_into_swe3(tmp_path):
     run_all(flow)
     t = store.load(task["id"])
     assert t["status"] == "done", t.get("fail_reason")
-    assert [x["to"] for x in t["history"]] == ["draft", "queued", "gen_swdd", "gen_swdd", "export", "done"]
+    assert [x["to"] for x in t["history"]] == ["draft", "queued", "gen_swdd", "gen_swdd", "export", "review", "done"]
     for m in ("ModA", "ModB"):
         md = root / "aspice/swe.3" / m / f"fw_{m}_Software_Detailed_Design_Document_EN.md"
         assert t["results"]["swdd"]["modules"][m]["md"] == md.as_posix() and md.is_file()

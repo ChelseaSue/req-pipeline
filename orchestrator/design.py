@@ -7,12 +7,16 @@ Rules the user set:
 - the inputs are found by the skills' own scripts (discover_inputs.py), or chosen by hand; the model never searches
   for or swaps inputs. A person confirms the gaps (provided / TBD / not this time / a decision) before generating;
 - generation runs without questions; gaps found on the way are written as 【TBD】 and listed in the result;
-- the documents go straight into the chosen output folder, nothing is committed;
+- a project's task works in its own worktree; the documents are committed to the project's branch and pushed only
+  when a person accepts them (2026-12-25);
 - design tasks share the one processing slot with development tasks (scheduler.Scheduler);
-- Markdown always, Word on request (rendered with the skills' render_diagrams.py / build_*_docx.py).
+- Markdown always, Word on request (rendered with the skills' render_diagrams.py / build_*_docx.py);
+- every task is accepted by a person (user request 2026-12-25): 验收通过 commits, pushes and closes it; feedback (text,
+  files, pasted screenshots) has the agent change the documents it wrote as the feedback says (the skills' 工作台验收修改
+  模式), then they are checked and output again and wait for acceptance once more.
 
 States: draft (待确认) -> queued -> gen_srs / gen_sad / gen_swdd (agent; gen_swdd once per module) -> export
-(scripts) -> done;
+(scripts) -> review (待验收) -> done; review -> (feedback) queued -> revise (agent) -> export -> review;
 failed (failed_step: a retry starts again there), cancelled.
 """
 from __future__ import annotations
@@ -53,13 +57,16 @@ CREATABLE = ("srs", "sad", "swdd")
 DOC_NAME = {"srs": "软件需求规范（SRS）", "sad": "软件架构设计（SAD）", "swdd": "软件详细设计（SWDD）"}
 DOC_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-generator"}
 GEN = {"srs": "gen_srs", "sad": "gen_sad", "swdd": "gen_swdd"}
-AUTO = ("gen_srs", "gen_sad", "gen_swdd", "gen_trace", "export")
-AGENT_STEPS = ("gen_srs", "gen_sad", "gen_swdd", "gen_trace")
+AUTO = ("gen_srs", "gen_sad", "gen_swdd", "gen_trace", "revise", "export")
+AGENT_STEPS = ("gen_srs", "gen_sad", "gen_swdd", "gen_trace", "revise")
 TERMINAL = ("done", "cancelled")
 STATUS_LABEL = {"draft": "待确认", "queued": "排队中", "gen_srs": "生成需求", "gen_sad": "生成架构", "gen_swdd": "生成详设", "gen_trace": "整理追溯",
-                "export": "校验与输出", "done": "已完成", "failed": "生成失败", "cancelled": "已取消"}
-STATUS_TONE = {"draft": "amber", "queued": "grey", "gen_srs": "blue", "gen_sad": "blue", "gen_swdd": "blue", "gen_trace": "blue", "export": "blue",
-               "done": "green", "failed": "red", "cancelled": "grey"}
+                "revise": "按意见修改", "export": "校验与输出", "review": "待验收", "done": "已完成", "failed": "生成失败",
+                "cancelled": "已取消"}
+STATUS_TONE = {"draft": "amber", "queued": "grey", "gen_srs": "blue", "gen_sad": "blue", "gen_swdd": "blue", "gen_trace": "blue",
+               "revise": "blue", "export": "blue", "review": "amber", "done": "green", "failed": "red", "cancelled": "grey"}
+FEEDBACK_MAX_FILES, FEEDBACK_MAX_BYTES = 20, 20 * 1024 * 1024
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
 ID_RE = re.compile(r"^DS-(\d+)\.json$")
 DEFAULT_TIMEOUT_S = 3600
 
@@ -937,6 +944,72 @@ def swdd_prompt(task: dict[str, Any], module: str, job_path: Path) -> str:
             "`notes` 其他需要人知道的事（如按默认值处理的地方），没有就写空字符串。")
 
 
+REVISE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["summary", "changes", "not_done", "notes"],
+    "properties": {
+        "summary": {"type": "string"}, "changes": {"type": "array", "items": {"type": "string"}},
+        "not_done": {"type": "array", "items": {"type": "string"}}, "notes": {"type": "string"},
+    },
+}
+
+
+def written_docs(task: dict[str, Any]) -> list[dict[str, str]]:
+    """The documents the task wrote, which feedback may change: {doc, label, md} (SWDD: one per module; 只生成追溯
+    矩阵: its 追溯整理, the matrix is built from it)."""
+    res, out = task.get("results") or {}, []
+    if task["kind"] == TRACE_ONLY:
+        src = (res.get("srs") or {}).get("trace_source")
+        return [{"doc": "srs_trace", "label": "追溯整理（追溯矩阵由它生成）", "md": src}] if src else []
+    for doc in docs_of(task["kind"]):
+        if doc == "swdd":
+            for name, m in ((res.get("swdd") or {}).get("modules") or {}).items():
+                out.append({"doc": "swdd", "label": f"SWDD · {name}", "md": m.get("md", "")})
+        elif (res.get(doc) or {}).get("md"):
+            out.append({"doc": doc, "label": DOC_NAME[doc], "md": res[doc]["md"]})
+    return [d for d in out if d["md"]]
+
+
+def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
+    """revise_job.json: the documents to change, this round's feedback with its files, the earlier rounds (already
+    done, for context), and the task's inputs and decisions (still the rules the documents follow)."""
+    rounds = task.get("feedback") or []
+    fb = rounds[-1]
+    inputs = [{"key": k, "label": INPUTS[k]["label"], "path": p}
+              for k in input_keys(task["kind"]) if k in INPUTS
+              for p in ((task.get("inputs") or {}).get(k) or {}).get("paths") or []]
+    decisions = [{"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]}
+                 for r in gap_rows(task) if r["kind"] == "decision"] if task["kind"] not in ("swdd", TRACE_ONLY) else []
+    return {"task": task["id"], "mode": "revise", "title": task["title"], "round": fb["round"],
+            "documents": written_docs(task),
+            "feedback": {"text": fb["text"], "files": fb.get("files") or []},
+            "earlier_rounds": [{"round": r["round"], "text": r["text"],
+                                "reply": (r.get("reply") or {}).get("summary", "")} for r in rounds[:-1]],
+            "inputs": inputs, "decisions": decisions,
+            **({"ids": projects.id_scheme(task)} if projects.id_ready(task) else {})}
+
+
+def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
+    skills = (["srs-generator"] if task["kind"] == TRACE_ONLY
+              else list(dict.fromkeys(DOC_SKILL[d] for d in docs_of(task["kind"]))))
+    fb = (task.get("feedback") or [{}])[-1]
+    docs = "\n".join(f"  - {d['label']}：{d['md']}" for d in written_docs(task))
+    return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里，按人工验收的第 {fb.get('round', 1)} 轮反馈意见"
+            "修改已经生成的文档。\n\n"
+            f"使用 {'、'.join(f'`{s}`' for s in skills)} skill，按其中的「工作台验收修改模式」执行。\n"
+            f"- 任务文件：{job_path.as_posix()}。先读它：`feedback` 是这一轮的意见和附件（附件只读，图片可以直接查看），"
+            "`earlier_rounds` 是之前几轮已经处理过的意见，`inputs` / `decisions` 仍是这些文档要遵守的输入和范围决定。\n"
+            f"- 要修改的文档（原地修改）：\n{docs}\n"
+            "- 只改意见涉及的地方，其余内容、章节结构和编号保持不变；意见要求删除的条目按 skill 的规则处理。"
+            "意见和输入文档或范围决定矛盾、或信息不够时，不要猜：写进 `not_done` 说明原因。\n"
+            "- 不要修改输入文件和附件，不改上面这些文档以外的文件（文档引用的图片目录除外）；"
+            "不渲染图、不生成 Word 和追溯矩阵（工作台随后重新生成）。\n"
+            + PROGRESS_NOTE + "\n\n"
+            "完成后按要求的 JSON 返回：`summary` 一两句说明这一轮改了什么；`changes` 逐条列出改动"
+            "（哪份文档、哪一节或哪个编号、改成了什么）；`not_done` 没有照做的意见及原因，全部照做就给空数组；"
+            "`notes` 其他需要人知道的事，没有就写空字符串。")
+
+
 def _json_in(text: str) -> dict[str, Any]:
     """The JSON object a script printed (with --json), {} when there is none."""
     i = (text or "").find("{")
@@ -1165,6 +1238,9 @@ class DesignFlow:
         if step == "gen_trace":
             self._step_trace(task)
             return
+        if step == "revise":
+            self._step_revise(task)
+            return
         doc = "srs" if step == "gen_srs" else "sad"
         d = self.runs / did
         d.mkdir(parents=True, exist_ok=True)
@@ -1298,8 +1374,50 @@ class DesignFlow:
                               f"追溯关系已整理：软件需求 {data.get('software_requirements', 0)} 条，"
                               f"其中写了覆盖关系的 {data.get('linked', 0)} 条")
 
+    def _step_revise(self, task: dict[str, Any]) -> None:
+        """验收不通过: the agent changes the documents it wrote as the latest feedback says; then export checks and
+        outputs them again and the task waits for acceptance once more."""
+        did, step = task["id"], "revise"
+        fb = (task.get("feedback") or [None])[-1]
+        docs = written_docs(task)
+        if not fb or not docs:
+            self._fail(task, step, "没有反馈意见或没有可修改的文档")
+            return
+        missing = [d["md"] for d in docs if not Path(d["md"]).is_file()]
+        if missing:
+            self._fail(task, step, "要修改的文档不见了：" + "、".join(missing))
+            return
+        d = self.runs / did
+        job_path = d / f"revise_job.{fb['round']}.json"
+        job_path.write_text(json.dumps(build_revise_job(task), ensure_ascii=False, indent=2), encoding="utf-8")
+        n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
+        started = now_iso()
+        workdir = d if task["kind"] == TRACE_ONLY else Path(out_dir(task, docs_of(task["kind"])[0]))
+        images = [f for f in fb.get("files") or [] if Path(f).suffix.lower() in IMAGE_EXTS and Path(f).is_file()]
+        res = self._call(task, step, docs[0]["doc"] if docs[0]["doc"] in DOC_SKILL else "srs", job_path,
+                         d / f"{step}.{n}", prompt=revise_prompt(task, job_path), schema=REVISE_SCHEMA,
+                         workdir=workdir, images=images)
+        task = self.store.load(did)
+        task["runs"].append({"step": step, "round": fb["round"], "agent": "agent1", "started_at": started,
+                             "ended_at": now_iso(), "ok": res.ok, "error": res.error or "",
+                             "duration_s": res.duration_s, "cost_usd": res.cost_usd, "logs": res.logs})
+        if self._stopped(task, step, discard=True):
+            return
+        if not res.ok:
+            self._fail(task, step, f"按意见修改失败：{res.error_kind or ''} {res.error or ''}".strip())
+            return
+        data = res.data or {}
+        task["feedback"][-1]["reply"] = {k: data.get(k) or ([] if k in ("changes", "not_done") else "")
+                                         for k in ("summary", "changes", "not_done", "notes")}
+        if task["kind"] == TRACE_ONLY:                # the IDs are looked up in their documents again
+            src = task["results"]["srs"]
+            src["source_warnings"] = check_trace_source(Path(src["trace_source"]), task.get("inputs") or {})
+        self.store.transition(task, "export", "orchestrator",
+                              f"已按第 {fb['round']} 轮意见修改：{data.get('summary', '')}".rstrip("："))
+
     def _call(self, task: dict[str, Any], step: str, doc: str, job_path: Path, log_base: Path, *,
-              prompt: str = "", schema: dict[str, Any] | None = None, workdir: Path | None = None):
+              prompt: str = "", schema: dict[str, Any] | None = None, workdir: Path | None = None,
+              images: list[str] | None = None):
         from orchestrator.agents import StepPolicy, run_agent, spec_from_config
         runner = self.runner or run_agent
         dirs = {Path(out_dir(task, d)).as_posix() for d in docs_of(task["kind"])} | {job_path.parent.as_posix()}
@@ -1315,7 +1433,7 @@ class DesignFlow:
                                            "Bash(python *)", "Bash(python3 *)", "Bash(py *)"]
                             + (["Bash(cscope *)"] if doc == "swdd" else []),
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"],
-                            codex_sandbox="workspace-write", add_dirs=sorted(dirs))
+                            codex_sandbox="workspace-write", add_dirs=sorted(dirs), images=list(images or []))
         timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S)
         return runner("agent1", spec_from_config(self.cfg, "agent1", step), prompt or gen_prompt(task, doc, job_path),
                       workdir=workdir or Path(out_dir(task, doc)), timeout_s=timeout, schema=schema or RESULT_SCHEMA,
@@ -1388,21 +1506,73 @@ class DesignFlow:
             res["docx"], res["render_warnings"] = docx.as_posix(), warn[:20]
         if (task.get("trace") or task["kind"] == TRACE_ONLY) and not problems:
             problems += self._export_trace(task)
-        if not problems:
-            problems += self._publish(task)
         self.store.save(task)
         if problems:
             self._fail(task, "export", "；".join(problems))
             return
-        done = ("；".join(f"{DOC_NAME[d]}到 {out_dir(task, d)}" for d in docs_of(task["kind"]))
-                if task["kind"] != TRACE_ONLY else f"追溯矩阵到 {out_dir(task, 'srs')}")
+        task.pop("accept_error", None)
+        where = ("；".join(f"{DOC_NAME[d]}到 {out_dir(task, d)}" for d in docs_of(task["kind"]))
+                 if task["kind"] != TRACE_ONLY else f"追溯矩阵到 {out_dir(task, 'srs')}")
+        rounds = len(task.get("feedback") or [])
+        self.store.transition(task, "review", "orchestrator",
+                              (f"第 {rounds} 轮修改已输出" if rounds else "已输出") + f"{where}；等待人工验收")
+
+    def accept(self, did: str, note: str = "") -> str:
+        """验收通过 (user request 2026-12-25): commit the documents to the project's branch, push, register a new SRS /
+        SAD in 项目信息, then the task is done. When the commit cannot be made the task stays 待验收 with the reason."""
+        task = self.store.load(did)
+        if task["status"] != "review":
+            raise ActionError(f"{did} 不在待验收状态")
+        problems = self._publish(task)
+        if problems:
+            task["accept_error"] = "；".join(problems)
+            self.store.save(task)
+            raise ActionError(task["accept_error"])
+        task.pop("accept_error", None)
         pub = (task.get("results") or {}).get("published") or {}
+        rounds = len(task.get("feedback") or [])
+        done = "验收通过" + (f"（修改 {rounds} 轮）" if rounds else "") + (f"：{note}" if note else "")
         if pub.get("commit"):
             done += f"；已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + (pub.get("push_note") or "")
+        elif pub.get("files"):
+            done += "；内容和开发分支里的一样，没有新提交"
         done += "".join("；" + n for n in (task.get("work") or {}).get("sync") or [])
         if pub.get("registered"):
             done += "；已登记到项目信息：" + "、".join(pub["registered"])
-        self.store.transition(task, "done", "orchestrator", f"已输出{done}")
+        self.store.transition(task, "done", "human", done)
+        return done
+
+    def feedback(self, did: str, text: str, files: list[tuple[str, bytes]] | None = None) -> str:
+        """验收不通过 with feedback (user request 2026-12-25): the text and its files (runs/<编号>/feedback/<轮>/) go to
+        the agent, which changes the documents in place; the task goes back into the queue for that."""
+        task = self.store.load(did)
+        if task["status"] != "review":
+            raise ActionError(f"{did} 不在待验收状态")
+        text, files = (text or "").strip(), list(files or [])
+        if not text:
+            raise ActionError("请填写反馈意见：哪里有问题、希望怎么改")
+        if len(files) > FEEDBACK_MAX_FILES:
+            raise ActionError(f"附件最多 {FEEDBACK_MAX_FILES} 个")
+        big = [n for n, b in files if len(b) > FEEDBACK_MAX_BYTES]
+        if big:
+            raise ActionError(f"附件超过 {FEEDBACK_MAX_BYTES // 1024 // 1024} MB：" + "、".join(big))
+        rounds = task.setdefault("feedback", [])
+        n = len(rounds) + 1
+        folder = self.runs / did / "feedback" / str(n)
+        saved: list[str] = []
+        for name, data in files:
+            base = safe_filename(Path(name).name) or "附件"
+            p, i = folder / base, 1
+            while p.exists():
+                p, i = folder / f"{Path(base).stem}-{i}{Path(base).suffix}", i + 1
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+            saved.append(p.as_posix())
+        rounds.append({"round": n, "text": text, "files": saved, "time": now_iso()})
+        task.pop("accept_error", None)
+        self._go(task, "revise", f"验收不通过，第 {n} 轮意见" + (f"（附件 {len(saved)} 个）" if saved else "")
+                 + f"：{text[:80]}")
+        return f"已提交第 {n} 轮意见，排队按意见修改"
 
     def _outputs(self, task: dict[str, Any]) -> list[Path]:
         """Every file this run wrote: the Markdown, its Word file and pictures, the 追溯矩阵; the SWDD folders."""
@@ -1454,8 +1624,8 @@ class DesignFlow:
                 sha, problems = gitops.commit_onto(repo, branch, files, message, task["work"].get("base") or "")
                 if problems:
                     return [f"文档已生成，没有提交到开发分支 {branch}：{problems[0]}。生成的文档在临时工作目录 "
-                            f"{task['work']['worktree']}：可以对照后手动合并；或点「修改配置」后重新生成（基于分支最新内容），"
-                            "或处理后点「重试」"]
+                            f"{task['work']['worktree']}：可以对照后手动合并，处理后再点「验收通过」；或点「修改配置」后重新生成"
+                            "（基于分支最新内容）"]
             else:
                 sha = gitops.commit_files(repo, branch, files, message)
         except gitops.GitError as e:
@@ -1605,6 +1775,8 @@ class DesignFlow:
         if problems:
             raise ActionError("；".join(problems))
         task["results"] = {}                          # a new run (a done SWDD module would otherwise be skipped)
+        task["feedback"] = []                         # earlier feedback was about the documents of the earlier run
+        task.pop("accept_error", None)
         if remember:
             save_decisions(self.h, scope_key(task), {k: v for k, v in decisions.items() if k in DECISIONS})
         self._go(task, first_step(task["kind"]), "提交并入队")
@@ -1633,7 +1805,7 @@ class DesignFlow:
 
     def update_draft(self, did: str, **changes: Any) -> dict[str, Any]:
         task = self.store.load(did)
-        if task["status"] not in ("draft", "failed", "cancelled", "done"):
+        if task["status"] not in ("draft", "failed", "cancelled", "done", "review"):
             raise ActionError(f"{did} 正在排队或执行，不能修改配置")
         task.update(changes)
         if task["status"] != "draft":
