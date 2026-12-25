@@ -219,9 +219,12 @@ def front_matter(doc: docx.Document, layout: dict, meta: dict) -> None:
         _cell_shading(c, "D9D9D9")
         for run in c.paragraphs[0].runs:
             run.bold = True
-    first = ("1", meta.get("version", ""), meta.get("change", "初稿 Initial draft"), meta.get("author", ""),
-             meta.get("date", ""))
-    for row in (first,) + (("", "", "", "", ""),) * 3:
+    history = meta.get("history") or [{"version": meta.get("version", ""),
+                                       "change": meta.get("change", "初稿 Initial draft"),
+                                       "author": meta.get("author", ""), "date": meta.get("date", "")}]
+    filled = tuple((str(n), h.get("version", ""), h.get("change", ""), h.get("author", ""), h.get("date", ""))
+                   for n, h in enumerate(history, 1))
+    for row in filled + (("", "", "", "", ""),) * max(0, 4 - len(filled)):
         cells = t.add_row().cells
         for j, v in enumerate(row[:len(cols)]):
             cells[j].text = v
@@ -389,6 +392,48 @@ def split_title(md_text: str) -> tuple[str, str]:
     return "", md_text
 
 
+HISTORY_HEADING = re.compile(r"^#{1,6}\s*(文档)?修订(历史|记录)|^#{1,6}\s*(doc(ument)?\s+)?revision\s+history", re.I)
+
+
+def _history_key(header: str) -> str:
+    h = header.lower()
+    for key, words in (("date", ("日期", "date")), ("change", ("变更", "内容", "说明", "change", "描述")),
+                       ("author", ("作者", "修改人", "author")), ("version", ("版本", "revision", "version"))):
+        if any(w in h for w in words):
+            return key
+    return ""
+
+
+def split_history(body: str) -> tuple[list[dict], str]:
+    """The document revision history kept in the Markdown, before the first numbered chapter:
+    a heading such as `## 文档修订历史` followed by a table `| 版本 | 变更说明 | 作者 | 日期 |`, one row per version.
+    Returns ([{version, change, author, date}], the body without that section). It fills the revision table of the
+    Word file, so the history of earlier versions is not lost when a later version is generated."""
+    lines = body.splitlines()
+    for k, line in enumerate(lines):
+        s = line.strip()
+        if re.match(r"^#\s+\d", s):                          # the first numbered chapter: no history before it
+            break
+        if not HISTORY_HEADING.match(s):
+            continue
+        j = k + 1
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        if j + 1 >= len(lines) or not lines[j].lstrip().startswith("|"):
+            break
+        header = [c.strip() for c in lines[j].strip().strip("|").split("|")]
+        keys = [_history_key(h) for h in header]
+        rows, e = [], j + 2
+        while e < len(lines) and lines[e].lstrip().startswith("|"):
+            cells = [strip_inline(c.strip()) for c in lines[e].strip().strip("|").split("|")]
+            row = {key: cells[i] for i, key in enumerate(keys) if key and i < len(cells)}
+            if any(row.values()):
+                rows.append(row)
+            e += 1
+        return rows, "\n".join(lines[:k] + lines[e:])
+    return [], body
+
+
 def build(kind: str, md_path: str, out_path: str, *, img_base: str | None = None, project: str = "",
           version: str = "V0.1", date: str = "", author: str = "", change: str = "",
           template: str | None = None) -> str:
@@ -398,10 +443,13 @@ def build(kind: str, md_path: str, out_path: str, *, img_base: str | None = None
     layout = LAYOUTS[kind]
     with open(md_path, encoding="utf-8") as f:
         title, body = split_title(f.read())
+    history, body = split_history(body)
     meta = {"project": project or title, "version": version, "date": date or dt.date.today().isoformat(),
             "author": author}
     if change:
         meta["change"] = change
+    if history:
+        meta["history"] = history
     img_base = img_base or (os.path.dirname(os.path.abspath(md_path)) or ".")
     out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
     if template:

@@ -23,6 +23,9 @@ from doc_names import kind_of  # noqa: E402  company documents by their name, no
 # category -> (dir-name keywords, filename keywords). A file matches a category if its directory
 # OR its filename contains any keyword. Categories are checked in order; first match wins.
 CATEGORIES = [
+    # first: "功能安全需求" / "技术安全需求" would otherwise go by their folder (系统需求/…)
+    ("safety_req",  (["功能安全"], ["功能安全", "安全概念", "安全需求", "functional safety", "safety concept",
+                                  "safety requirement"])),
     ("system_req",  (["系统需求"], ["系统需求", "system requirement", "system_req"])),
     ("sys_arch",    (["系统架构"], ["系统架构", "system architecture"])),      # before hw_arch ("架构")
     ("product_req", (["产品需求"], ["产品需求", "product requirement"])),
@@ -39,6 +42,7 @@ EXPECTED = {
     "system_req":  ("系统需求文档", "必需：SRS 的主输入"),
     "srs_template":("软件需求规格说明书模板", "可选：出 Word 时套用它的封面和样式（适配 V3.1 版），不给按内置版式"),
     "sys_arch":    ("系统架构文档", "可选：填各需求的「覆盖系统架构」和追溯矩阵的系统架构两页"),
+    "safety_req":  ("功能安全设计要求", "可选：有功能安全要求的项目提供（安全概念、FSR / TSR）；给了就按它填 ASIL 和 5.7.1 安全需求"),
     "srs_trace_template": ("软件需求追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
     "product_req": ("产品需求文档", "可选：补 2.1/2.2 产品定义与功能列表"),
     "hsi":         ("HSI 端口/管脚定义", "可选：补 3.2 HSI 与 3.6 信号映射"),

@@ -597,9 +597,12 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                 ui.label(r["label"]).classes("font-bold wb-nowrap")
                             with ui.element("td").style("min-width:300px"):
                                 opts = {"tbd": "标 TBD", "na": "本期不涉及", "decision": "填写决策"}
-                                ui.select({"": "请选择", **opts} if not r["choice"] else opts, value=r["choice"],
-                                          on_change=lambda e, k=r["key"]: set_choice(k, e.value)).props(
-                                    "outlined dense").classes("w-full")
+                                if r["choice"] == "provided":     # settled by a chosen input (功能安全设计要求)
+                                    w.readonly_box(f"已提供（见输入里的「{r['covered_by']}」）")
+                                else:
+                                    ui.select({"": "请选择", **opts} if not r["choice"] else opts, value=r["choice"],
+                                              on_change=lambda e, k=r["key"]: set_choice(k, e.value)).props(
+                                        "outlined dense").classes("w-full")
                                 if r["choice"] == "decision":
                                     ui.input(placeholder="、".join(r.get("examples") or ()) or "写下决定",
                                              value=r["text"], on_change=lambda e, k=r["key"]: set_text(k, e.value or "")

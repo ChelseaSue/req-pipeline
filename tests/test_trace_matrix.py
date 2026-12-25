@@ -235,3 +235,91 @@ def test_discover_scripts_file_the_matrix_templates_apart_from_the_document_temp
     assert not any("追溯矩阵" in x for k, v in found.items() if k != cat for x in v)
     if skill.startswith("srs"):
         assert found["sys_arch"] == ["系统架构设计说明.docx"]
+
+
+PISCES_LIKE = """# P 软件需求规格说明书
+
+## 文档修订历史
+
+| 版本 | 变更说明 | 作者 | 日期 |
+|---|---|---|---|
+| V0.1 | 初稿 |  | 2026-12-24 |
+| V0.2 | 修改：P-SWRD-X-PWR-00001 |  | 2026-12-25 |
+
+# 1 引言
+
+| 字段 | 值 |
+|---|---|
+| 需求ID | P-SWRD-X-PWR-00001 |
+| 标题 | 休眠 |
+| 描述 | 休眠条件【TBD-待补充：休眠电流】。 |
+| 验证标准 | 测量电流。 |
+| 覆盖需求 | SR-01-001 |
+
+| 字段 | 值 |
+|---|---|
+| 需求ID | P-SWRD-X-SYS-00001 |
+| 标题 | 编码规范 |
+| 描述 | 遵循编码规范。 |
+| 验证标准 | 代码评审。 |
+| 覆盖需求 | NA（公司软件开发过程要求，非系统需求派生） |
+
+# 附录 A 系统需求覆盖清单
+
+| 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |
+|---|---|---|---|
+| SR-01-001 | 休眠 | P-SWRD-X-PWR-00001 | ✅ |
+"""
+
+
+def test_srs_matrix_names_this_project_and_tells_linked_from_acceptable(tmp_path):
+    """Review of HOD Phoenix SRS V0.2 (2026-12-25): the matrix had been generated from another project's matrix and
+    kept its cover (HOD_Pisces, SRS V1.3) and history; an appendix ✅ hid requirements still holding TBDs; a
+    requirement with no system-level source (coding rules) was reported as untraced."""
+    tpl = template(tmp_path / "t.xlsx", ["与系统需求正向Fwd", "与系统需求反向Bwd"])
+    wb = openpyxl.load_workbook(tpl)
+    wb["封面Cover"]["A11"] = "HOD_Pisces\n软件需求追溯矩阵\nSoftware Requirement Traceability Matrix\nSRS V1.3"
+    rv = wb["修订履历Revision History"]
+    rv["B1"], rv["B2"] = "HOD_Pisces 软件需求追溯矩阵", "SRS V1.3 / Sys V1.1"
+    rv["B5"], rv["C5"], rv["E5"] = "2026-11-02", "V1.0", "其他项目的记录"
+    wb.save(tpl)
+    srs = tmp_path / "srs.md"
+    srs.write_text(PISCES_LIKE, encoding="utf-8")
+    args = (srs, "--template", tpl, "--out", tmp_path / "o.xlsx", "--project", "HOD P", "--subtitle", "SRS V0.2",
+            "--reset-history")
+    code, res = run("srs-generator", *args)
+    assert code == 0, res
+    assert any("HOD_Pisces" in w for w in res["warnings"])
+    assert any("SR-01-001" in w and "✅" in w for w in res["warnings"])
+    s = res["system_requirements"]
+    assert s["software_no_source"] == ["P-SWRD-X-SYS-00001"] and s["software_untraced"] == []
+    out = openpyxl.load_workbook(tmp_path / "o.xlsx")
+    assert out["封面Cover"]["A11"].value.split("\n")[0] == "HOD P"
+    assert "HOD_Pisces" not in out["封面Cover"]["A11"].value and out["封面Cover"]["A11"].value.endswith("SRS V0.2")
+    h = out["修订履历Revision History"]
+    assert (h["B1"].value, h["B2"].value) == ("HOD P 软件需求追溯矩阵", "SRS V0.2")
+    assert h["C5"].value == "V0.2" and h["B6"].value in (None, "")        # history cleared, version from the SRS
+    assert "关联需求含待确认项：P-SWRD-X-PWR-00001" in rows(out["与系统需求正向Fwd"])[0][-1]
+    assert "不计入统计" in rows(out["与系统需求反向Bwd"])[1][-1]
+    # generated again for the same version: the line is updated, not repeated
+    run("srs-generator", srs, "--template", tmp_path / "o.xlsx", "--out", tmp_path / "o2.xlsx", "--project", "HOD P")
+    h2 = openpyxl.load_workbook(tmp_path / "o2.xlsx")["修订履历Revision History"]
+    assert h2["C5"].value == "V0.2" and h2["B6"].value in (None, "")
+
+
+def test_srs_word_file_takes_the_revision_history_from_the_markdown(tmp_path):
+    """Phoenix SRS V0.2: the Word revision table only got the current version, so V0.1 was lost on each new version."""
+    import docx
+    sys.path.insert(0, str(SKILLS / "srs-generator" / "scripts"))
+    try:
+        import docx_builder
+        md = tmp_path / "srs.md"
+        md.write_text(PISCES_LIKE, encoding="utf-8")
+        out = docx_builder.build("srs", str(md), str(tmp_path / "srs.docx"), version="V0.2")
+    finally:
+        sys.path.remove(str(SKILLS / "srs-generator" / "scripts"))
+    d = docx.Document(out)
+    table = next(t for t in d.tables if any("Revision" in c.text or "版本" in c.text for c in t.rows[0].cells))
+    versions = [r.cells[1].text for r in table.rows[1:] if r.cells[1].text]
+    assert versions == ["V0.1", "V0.2"] and "P-SWRD-X-PWR-00001" in table.rows[2].cells[2].text
+    assert not any(p.text.strip() == "文档修订历史" for p in d.paragraphs)    # not repeated in the body

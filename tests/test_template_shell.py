@@ -39,6 +39,7 @@ def form(path: Path, kind: str, custom: bool = False) -> Path:
     instructions page (说明页), the chapters with example text. `custom`: own heading styles (like 037's), not bold
     in the style but in the text."""
     d = docx.Document()
+    d.sections[0].header.paragraphs[0].text = "文件编号Document NO：【FORM-0001】"
     d.add_paragraph(TITLE[kind])
     d.add_paragraph("文档修订历史")
     t = d.add_table(rows=3, cols=4)
@@ -106,6 +107,9 @@ def test_srs_and_sad_on_the_template_keep_its_front_matter_and_replace_its_body(
     assert first._p.pPr.find(qn("w:numPr")).find(qn("w:numId")).get(qn("w:val")) == "0"   # no second number
     assert "---" not in texts and d.tables[1].rows[1].cells[1].text == "读故障码"
     assert d.settings.element.find(qn("w:updateFields")) is not None
+    # the SRS keeps the form's 文件编号, the other documents leave it to whoever releases them (user, 2026-12-25)
+    number = d.sections[0].header.paragraphs[0].text
+    assert number == ("文件编号Document NO：【FORM-0001】" if kind == "srs" else "文件编号Document NO：【】")
 
 
 def test_another_version_of_the_form_is_refused_with_exit_code_3(tmp_path):

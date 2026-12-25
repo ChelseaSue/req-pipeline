@@ -239,20 +239,85 @@ def fill_sheet(ws, rows: list[Row], n_left: int, n_right: int, n_traced: int) ->
     ws["J7"].number_format = "0.0%"
 
 
-def add_revision(wb, version: str = "V0.1", change: str = "新建", status: str = "草稿", author: str = "") -> None:
-    """One line in the document's revision history (日期 | 版本 | 作者 | 变更履历 | 文档状态), below the header."""
+def _history_sheet(wb):
+    """(sheet, header row) of the document's revision history (日期 | 版本 | 作者 | 变更履历 | 文档状态 from column B)."""
     ws = find_sheet(wb, "修订履历") or find_sheet(wb, "revision history")
     if ws is None:
-        return
+        return None, None
     head = next((r for r in range(1, min(ws.max_row, 20) + 1)
                  if "日期" in str(ws.cell(r, 2).value or "") or "date" in str(ws.cell(r, 2).value or "").lower()), None)
+    return ws, head
+
+
+def clear_revisions(wb) -> int:
+    """Empty the revision history rows (a matrix generated from another project's file carries that project's
+    history); returns how many rows were cleared."""
+    ws, head = _history_sheet(wb)
+    if head is None:
+        return 0
+    n, r = 0, head + 1
+    while ws.cell(r, 2).value not in (None, ""):
+        for c in range(2, 7):
+            ws.cell(r, c).value = None
+        n, r = n + 1, r + 1
+    return n
+
+
+def add_revision(wb, version: str = "V0.1", change: str = "", status: str = "草稿", author: str = "") -> None:
+    """One line in the document's revision history (日期 | 版本 | 作者 | 变更履历 | 文档状态), below the header.
+    A last line of the same version is updated in place (a matrix generated again for the same document version
+    does not pile up lines); `change` defaults to 新建 for the first line and 更新 afterwards."""
+    ws, head = _history_sheet(wb)
     if head is None:
         return
     r = head + 1
     while ws.cell(r, 2).value not in (None, ""):
         r += 1
+    if r > head + 1 and str(ws.cell(r - 1, 3).value or "").strip() == version:
+        r -= 1
+    change = change or ("新建" if r == head + 1 else "更新")
     for c, v in zip(range(2, 7), (_dt.date.today().isoformat(), version, author, change, status)):
         ws.cell(r, c, v)
+
+
+def fill_cover(wb, project: str, subtitle: str = "") -> list[str]:
+    """Write the project name (and a subtitle line such as `SRS V0.3 / Sys V0.2`) on the cover and above the
+    revision history, keeping the template's title lines (…追溯矩阵 / …Traceability Matrix). Returns the old
+    lines that named something else — a sign that the "template" was another project's matrix."""
+    found: list[str] = []
+    title_rx = re.compile(r"追溯矩阵|traceability\s+matrix", re.I)
+    wanted = [project] + ([subtitle] if subtitle else [])
+    cover = find_sheet(wb, "封面") or find_sheet(wb, "cover")
+    done = False
+    for row in (cover.iter_rows() if cover is not None else []):
+        for c in row:
+            v = c.value
+            if done or not isinstance(v, str) or not title_rx.search(v):
+                continue
+            lines = [x for x in v.split("\n")]
+            keep = [x for x in lines if title_rx.search(x)]
+            old = [x.strip() for x in lines if x.strip() and x not in keep]
+            found += [x for x in old if x not in wanted]
+            c.value = "\n".join([project] + keep + ([subtitle] if subtitle else []))
+            done = True
+    ws, head = _history_sheet(wb)
+    for r in range(1, head or 1):
+        for c in range(1, ws.max_column + 1):
+            v = ws.cell(r, c).value
+            if not (isinstance(v, str) and title_rx.search(v)):
+                continue
+            parts = v.strip().split(maxsplit=1)
+            title = parts[1] if len(parts) == 2 and not title_rx.search(parts[0]) else v.strip()
+            if len(parts) == 2 and parts[0] != project and not title_rx.search(parts[0]):
+                found.append(v.strip())
+            ws.cell(r, c).value = f"{project} {title}"
+            nxt = ws.cell(r + 1, c) if r + 1 < head else None
+            if subtitle and nxt is not None:
+                if nxt.value not in (None, "") and str(nxt.value).strip() != subtitle:
+                    found.append(str(nxt.value).strip())
+                nxt.value = subtitle
+            return found
+    return found
 
 
 def coverage(traced: int, total: int) -> float:

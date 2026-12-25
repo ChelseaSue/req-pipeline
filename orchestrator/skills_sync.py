@@ -36,6 +36,23 @@ def _differs(a: Path, b: Path) -> bool:
     return walk(cmp)
 
 
+def edited_here(src: Path, dst: Path) -> list[str]:
+    """Files of the installed copy `dst` that differ from the source and are newer than it (or exist only there):
+    someone changed the installed copy itself. Those changes belong in req-pipeline/skills, merged file by file —
+    copying the whole installed folder back over the source loses what the source got meanwhile (lesson 116)."""
+    out = []
+    if not dst.is_dir():
+        return out
+    for f in sorted(dst.rglob("*")):
+        if not f.is_file() or "__pycache__" in f.parts or f.suffix == ".pyc":
+            continue
+        rel = f.relative_to(dst)
+        s = src / rel
+        if not s.exists() or (f.stat().st_mtime > s.stat().st_mtime and not filecmp.cmp(s, f, shallow=False)):
+            out.append(rel.as_posix())
+    return out
+
+
 def check() -> list[tuple[str, str, str]]:
     """[(agent, skill, state)] with state in {"same", "differs", "missing"}."""
     rows = []
@@ -64,6 +81,11 @@ def sync(home: Home, agents: set[str] | None = None) -> list[str]:
             shutil.copytree(dst, backup, ignore=IGNORE)
             shutil.rmtree(dst)
             lines.append(f"{agent:<6} {skill:<16} 已更新（旧版备份到 {backup}）")
+            edited = edited_here(SOURCE / skill, backup)
+            if edited:
+                lines.append(f"{'':<6} {'':<16} 注意：已安装的副本里有比源新的改动（{'、'.join(edited[:5])}"
+                             f"{' 等' if len(edited) > 5 else ''}），可能是直接改了已安装的 skill；"
+                             "要保留就从备份里按文件合并回 req-pipeline/skills，不要整份覆盖")
         else:
             lines.append(f"{agent:<6} {skill:<16} 已安装")
         dst.parent.mkdir(parents=True, exist_ok=True)

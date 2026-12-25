@@ -77,7 +77,9 @@ def design_items(h: Home, repo: Path) -> list[str]:
     md.write_text("# SRS\n【TBD-待补充：NVM】\n", encoding="utf-8")
     ids = []
     for kind, status, extra in (
-            ("srs", "draft", {}), ("sad", "draft", {}), ("joint", "queued", {}), ("joint", "gen_sad", {}),
+            # the SRS draft has a 功能安全设计要求 (2026-12-25): its HARA / ASIL decision shows as provided
+            ("srs", "draft", {"inputs": {"safety_req": {"paths": [md.as_posix()], "candidates": [], "source": "手动选择"}}}),
+            ("sad", "draft", {}), ("joint", "queued", {}), ("joint", "gen_sad", {}),
             ("srs", "done", {"trace": True, "results": {"srs": {
                 "trace": {"xlsx": md.with_suffix(".xlsx").as_posix(), "lines": ["系统需求 3 条，已追溯 2，覆盖率 66.7%"],
                           "gaps": ["系统需求 SR-01-003 未追溯到软件需求"], "gap_count": 1, "warnings": ["引用了清单里没有的 SR-9"]},
@@ -91,6 +93,8 @@ def design_items(h: Home, repo: Path) -> list[str]:
         t.update(extra)
         if status != "draft":
             s.transition(t, status, "orchestrator", f"to {status}")
+        else:
+            s.save(t)
         ids.append(t["id"])
     # 软件详细设计: modules instead of documents, one result per module
     mods = {"paths": [(repo / "Source/ModA").as_posix(), (repo / "Source/ModB").as_posix()],
@@ -394,6 +398,17 @@ def test_only_the_trace_matrix_can_be_made_for_an_srs(server):
     body = get(base + f"/design/{trace[1]}")[1]
     for text in ("软件需求追溯矩阵", "追溯整理", "trace_source.md", "找不到原文", "/srs-generator（追溯整理）"):
         assert text in body, text
+
+
+def test_a_project_with_functional_safety_gives_its_safety_design_requirements(server):
+    """User request 2026-12-25: 软件需求 tasks take an optional 功能安全设计要求; chosen, it settles HARA / ASIL."""
+    base, ids, _ = server
+    body = get(base + "/design/new/srs")[1]
+    assert "功能安全设计要求" in body and "按范围决定「功能安全 HARA / ASIL」处理" in body
+    assert "功能安全设计要求" not in get(base + "/design/new/sad")[1]
+    draft = next(i for i in ids if i.startswith("DS-"))
+    body = get(base + f"/design/new/srs?from={draft}&edit=1")[1]
+    assert "已提供（见输入里的「功能安全设计要求」）" in body
 
 
 def test_scope_decisions_and_missing_files_are_decided_on_the_tab(server):

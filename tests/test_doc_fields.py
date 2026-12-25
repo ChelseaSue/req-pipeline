@@ -37,6 +37,16 @@ def test_header_fields_are_this_documents_even_when_split_over_runs(tmp_path):
     assert h.paragraphs[2].runs[0].text == "编制日期Compilation date：  【2026-12-20"     # the runs are kept
 
 
+def test_the_number_can_be_kept_as_the_form_has_it():
+    """The SRS keeps the form's 文件编号 (user request 2026-12-25); 版本 and 编制日期 are still this document's."""
+    d = docx.Document()
+    h = d.sections[0].header
+    runs(h.paragraphs[0], "文件编号Document NO：  【FORM", "-0001】")
+    runs(h.add_paragraph(), "版本Version：【V3.1】")
+    assert doc_fields.fill_headers(d, "V0.2", dt.date(2026, 12, 25), keep_number=True) == 2
+    assert [p.text for p in h.paragraphs] == ["文件编号Document NO：  【FORM-0001】", "版本Version：【V0.2】"]
+
+
 def test_cover_title_loses_the_template_word_and_the_dates_are_left_blank():
     d = docx.Document()
     runs(d.add_paragraph(), "软件集成和集成测试策略模版", "Software integration and integration testing strategies template")

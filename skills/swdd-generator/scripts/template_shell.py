@@ -41,6 +41,8 @@ FORMS = {
                                                              "备选方案", "架构设计", "软件组件", "时序管理")},
     "swdd": {"form": "软件详细设计规格说明书 V1.4", "chapters": ("概述", "组件设计", "附录")},
 }
+# the documents whose header keeps the form's 文件编号 (user request 2026-12-25: the SRS); the others leave it empty
+KEEP_NUMBER = ("srs",)
 # front-matter pages that are not chapters even though they sit at outline level 1
 NOT_CHAPTERS = ("目录", "contents", "说明页", "instructions")
 # the cover's title lines: "...规格说明书模板", "... Specification Template", "软件详细设计规格说明书Software ... Specification"
@@ -257,7 +259,8 @@ def _column(header: str) -> str:
 
 def _fill_revision(doc: docx.Document, front: list, meta: dict) -> None:
     """The document revision history (the table after 文档修订 / Doc(ument) revision): its rows are the template's
-    own examples or empty; the first one becomes this draft."""
+    own examples or empty; they become meta["history"] (one row per version, oldest first, kept in the source
+    Markdown) or, without it, a single row for this draft. Rows are added when the history is longer."""
     label = False
     for el in front:
         text = "".join(el.itertext())
@@ -267,11 +270,16 @@ def _fill_revision(doc: docx.Document, front: list, meta: dict) -> None:
         if el.tag == qn("w:tbl") and label:
             t = docx.table.Table(el, doc)
             cols = [_column(c.text) for c in t.rows[0].cells]
-            values = {"no": "1", "version": meta.get("version", ""), "change": meta.get("change", "初稿 Initial draft"),
-                      "author": meta.get("author", ""), "date": meta.get("date", "")}
+            history = meta.get("history") or [{"version": meta.get("version", ""),
+                                               "change": meta.get("change", "初稿 Initial draft"),
+                                               "author": meta.get("author", ""), "date": meta.get("date", "")}]
+            while len(t.rows) - 1 < len(history):
+                t._tbl.append(copy.deepcopy(t.rows[-1]._tr))
+            rows_values = [{"no": str(n), **h} for n, h in enumerate(history, 1)]
             for r, row in enumerate(t.rows[1:]):
                 for j, cell in enumerate(row.cells):
-                    value = values.get(cols[j], "") if r == 0 and j < len(cols) else ""
+                    values = rows_values[r] if r < len(rows_values) else {}
+                    value = values.get(cols[j], "") if j < len(cols) else ""
                     for extra in cell.paragraphs[1:]:
                         extra._p.getparent().remove(extra._p)
                     _set_text(cell.paragraphs[0], value)
@@ -316,14 +324,15 @@ def open_shell(template: str | Path, kind: str, meta: dict, workdir: str | Path 
     meta = {"version": "V0.1", "date": dt.date.today().isoformat(), **{k: v for k, v in meta.items() if v}}
     _fill_cover(doc, keep, meta)
     _fill_revision(doc, keep, meta)
-    # header 文件编号 / 版本 / 编制日期 and the cover's 发布 / 实施 dates belong to this document (doc_fields.py)
+    # header 文件编号 / 版本 / 编制日期 and the cover's 发布 / 实施 dates belong to this document (doc_fields.py);
+    # the SRS keeps the form's 文件编号 (user request 2026-12-25)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import doc_fields
     try:
         day = dt.date.fromisoformat(str(meta["date"])[:10])
     except ValueError:
         day = dt.date.today()
-    doc_fields.fill_headers(doc, meta["version"], day)
+    doc_fields.fill_headers(doc, meta["version"], day, keep_number=kind in KEEP_NUMBER)
     doc_fields.clean_cover(doc_fields.cover_elements(doc))
     if meta.get("project"):
         doc.core_properties.title = meta["project"]

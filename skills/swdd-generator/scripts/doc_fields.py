@@ -6,6 +6,7 @@ User decisions 2026-12-20:
     its 编制日期 / 日期 the day the document is generated;
   - the header's 文件编号 and the cover's 发布 / 实施 dates are left for whoever releases the document
     (文件编号 empty, the dates XXXX-XX-XX): the form's own values describe the form, not this document;
+    except the SRS, whose 文件编号 stays as the form has it (user request 2026-12-25: keep_number);
   - the word 模板 / 模版 / Template goes from the cover title.
 
 Text in Word is split over runs at arbitrary places ("【20", "2", "6-4】"), and header fields often sit in text
@@ -78,12 +79,14 @@ def _paragraph_text(p) -> tuple[list, str]:
     return ts, "".join(t.text or "" for t in ts)
 
 
-def fill_header_paragraph(p, version: str, date: dt.date) -> bool:
+def fill_header_paragraph(p, version: str, date: dt.date, keep_number: bool = False) -> bool:
     ts, text = _paragraph_text(p)
     hits = list(HEADER_FIELD.finditer(text))
     for m in reversed(hits):
         label, old = m.group("label").lower(), m.group("val")
         if "编号" in label or label.replace(" ", "").startswith("documentno"):
+            if keep_number:                                # the form's own number (SRS, 2026-12-25)
+                continue
             new = ""
         elif "日期" in label or "date" in label:
             sep = "/" if "/" in old else "-"
@@ -97,8 +100,9 @@ def fill_header_paragraph(p, version: str, date: dt.date) -> bool:
     return bool(hits)
 
 
-def fill_headers(doc, version: str = "V0.1", date: dt.date | None = None) -> int:
-    """The 文件编号 / 版本 / 编制日期 fields of every header and footer. Returns how many paragraphs changed."""
+def fill_headers(doc, version: str = "V0.1", date: dt.date | None = None, keep_number: bool = False) -> int:
+    """The 文件编号 / 版本 / 编制日期 fields of every header and footer. Returns how many paragraphs changed.
+    keep_number: leave 文件编号 as the form has it (the SRS) instead of emptying it."""
     date = date or dt.date.today()
     n, seen = 0, set()
     for rel in doc.part.rels.values():
@@ -109,7 +113,7 @@ def fill_headers(doc, version: str = "V0.1", date: dt.date | None = None) -> int
             continue
         seen.add(id(part))
         for p in part.element.iter(W + "p"):
-            n += fill_header_paragraph(p, version, date)
+            n += fill_header_paragraph(p, version, date, keep_number)
     return n
 
 

@@ -26,10 +26,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from trace_common import (Row, add_revision, col, coverage, field_of, fill_sheet, find_ids, find_sheet,  # noqa: E402
-                          first_id, iter_tables, parse_requirements, plain)
+from trace_common import (TBD, Row, add_revision, clear_revisions, col, coverage, field_of, fill_cover,  # noqa: E402
+                          fill_sheet, find_ids, find_sheet, first_id, iter_tables, parse_requirements, plain)
 
 NA = re.compile(r"🔩|不适用|not applicable", re.I)
+NO_SOURCE = re.compile(r"^NA\s*[（(]", re.I)          # 「NA（<为什么没有上游来源>）」 in a cover field
 
 
 def parse_list(text: str, kind: str) -> list[dict]:
@@ -66,10 +67,31 @@ def shape(ids: list[str]) -> re.Pattern | None:
     return re.compile(r"(?<![A-Za-z0-9_\-])(" + "|".join(sorted(forms)) + r")(?![A-Za-z0-9_\-])") if forms else None
 
 
-def build(srs: Path, template: Path, out: Path) -> dict:
+def doc_identity(text: str) -> tuple[str, str]:
+    """(title, latest version) of the SRS: the leading `# ` title and the last row of its 文档修订历史 table."""
+    m = re.search(r"^#\s+(?!\d)(.+)$", text, flags=re.M)
+    title = plain(m.group(1)) if m else ""
+    version = ""
+    for header, rows in iter_tables(text):
+        k = col(header, r"^(版本|revision|version)")
+        if k is not None and col(header, r"变更|说明|change") is not None and rows:
+            version = plain(rows[-1][k]) if k < len(rows[-1]) else ""
+            break
+    return title, version
+
+
+def pending_of(reqs) -> set[str]:
+    """Requirements whose description or verification criteria still hold a TBD."""
+    return {r.id for r in reqs if TBD.search(field_of(r, r"^(描述|description)") + field_of(r, r"^(验证标准|verification)"))}
+
+
+def build(srs: Path, template: Path, out: Path, project: str = "", version: str = "", subtitle: str = "",
+          reset_history: bool = False) -> dict:
     import openpyxl
     text = srs.read_text(encoding="utf-8")
     reqs = parse_requirements(text)
+    title, doc_version = doc_identity(text)
+    pending = pending_of(reqs)
     sys_list, arch_list = parse_list(text, "系统需求"), parse_list(text, "系统架构")
     result = {"xlsx": out.as_posix(), "software_requirements": len(reqs), "warnings": []}
     if not reqs:
@@ -99,23 +121,34 @@ def build(srs: Path, template: Path, out: Path) -> dict:
             if i["na"]:
                 remark = f"{i['reason'] or '软件不适用'}（不计入统计）"
             else:
-                remark = "" if rights else "未追溯到软件需求"
+                open_ = [rid for rid, _ in rights if rid in pending]
+                remark = (f"关联需求含待确认项：{'、'.join(open_)}" if open_ else "") if rights else "未追溯到软件需求"
                 traced_left += bool(rights)
+                if open_ and i["reason"].startswith("✅"):
+                    shown = "、".join(open_[:5]) + (f" 等 {len(open_)} 条" if len(open_) > 5 else "")
+                    result["warnings"].append(f"{i['id']} 在附录中标为 ✅，但关联需求含待确认项：{shown}")
             fwd_rows.append(Row(i["id"], i["name"], rights, remark))
+        # a requirement whose cover field says why it has no source (「NA（公司开发过程要求）」) is listed with that
+        # reason and left out of the count, like the 🔩 items of the list
+        no_src = {r.id: plain(field_of(r, cover_field)) for r in reqs
+                  if not links[r.id] and NO_SOURCE.match(plain(field_of(r, cover_field)))}
         bwd_rows = [Row(r.id, r.title, [(s, names[s]) for s in links[r.id]],
-                        "" if links[r.id] else f"未追溯到{what}") for r in reqs]
+                        "" if links[r.id] else (f"{no_src[r.id]}（不计入统计）" if r.id in no_src else f"未追溯到{what}"))
+                    for r in reqs]
         traced_sw = sum(1 for r in reqs if links[r.id])
+        counted_sw = len(reqs) - len(no_src)
         fwd, bwd = find_sheet(wb, *fwd_keys), find_sheet(wb, *bwd_keys)
         if fwd is None or bwd is None:
             result["warnings"].append(f"模板里没有找到{what}的正向 / 反向工作表")
             return None
-        fill_sheet(fwd, fwd_rows, len(counted), len(reqs), traced_left)
-        fill_sheet(bwd, bwd_rows, len(reqs), len(counted), traced_sw)
+        fill_sheet(fwd, fwd_rows, len(counted), counted_sw, traced_left)
+        fill_sheet(bwd, bwd_rows, counted_sw, len(counted), traced_sw)
         return {"total": len(counted), "not_applicable": len(items) - len(counted), "traced": traced_left,
                 "coverage": coverage(traced_left, len(counted)),
                 "untraced": [i["id"] for i in counted if not any(i["id"] in links[r.id] for r in reqs)],
-                "software_traced": traced_sw, "software_coverage": coverage(traced_sw, len(reqs)),
-                "software_untraced": [r.id for r in reqs if not links[r.id]]}
+                "software_traced": traced_sw, "software_coverage": coverage(traced_sw, counted_sw),
+                "software_no_source": sorted(no_src),
+                "software_untraced": [r.id for r in reqs if not links[r.id] and r.id not in no_src]}
 
     result["system_requirements"] = pair(sys_list, r"覆盖需求|covered\s*req", ("系统需求正向",), ("系统需求反向",), "系统需求",
                                          "覆盖需求")
@@ -130,7 +163,13 @@ def build(srs: Path, template: Path, out: Path) -> dict:
             if ws is not None:
                 fill_sheet(ws, [Row("", "", [], "未提供系统架构，本页不适用")], left, right, 0)
         result["system_architecture"] = None
-    add_revision(wb)
+    found = fill_cover(wb, project or title, subtitle)
+    if found:
+        result["warnings"].append("模板封面 / 履历标题原写：" + "；".join(found) + "（已改为本项目）")
+    if reset_history:
+        result["history_cleared"] = clear_revisions(wb)
+    add_revision(wb, version or doc_version or "V0.1")
+    result["pending_requirements"] = len(pending)
     wb.save(out)
     return result
 
@@ -140,13 +179,18 @@ def main() -> int:
     ap.add_argument("srs", type=Path)
     ap.add_argument("--template", type=Path, required=True, help="AU-QR-R&D-056 软件需求追溯矩阵模板（.xlsx）")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--project", default="", help="封面与履历上的项目 / 文档名（默认取 SRS 标题）")
+    ap.add_argument("--version", default="", help="本次矩阵对应的文档版本（默认取 SRS 文档修订历史的最后一行）")
+    ap.add_argument("--subtitle", default="", help="封面副标题，如「SRS V0.3 / 系统需求 V0.2 / 系统架构 V1.0」")
+    ap.add_argument("--reset-history", action="store_true",
+                    help="清空模板里已有的修订履历行（模板来自其他项目的矩阵时用）")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-    res = build(a.srs, a.template, a.out)
+    res = build(a.srs, a.template, a.out, a.project, a.version, a.subtitle, a.reset_history)
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif res.get("error"):
@@ -155,7 +199,8 @@ def main() -> int:
         s = res["system_requirements"]
         print(f"追溯矩阵：{res['xlsx']}")
         print(f"系统需求 {s['total']} 条（另有软件不适用 {s['not_applicable']} 条），已追溯 {s['traced']}，覆盖率 {s['coverage']}%")
-        print(f"软件需求 {res['software_requirements']} 条，追溯到系统需求 {s['software_traced']}，覆盖率 {s['software_coverage']}%")
+        print(f"软件需求 {res['software_requirements']} 条，追溯到系统需求 {s['software_traced']}，覆盖率 {s['software_coverage']}%"
+              + (f"（另有无上游来源 {len(s['software_no_source'])} 条，不计入）" if s["software_no_source"] else ""))
         for k, label in (("untraced", "未追溯的系统需求"), ("software_untraced", "未追溯到系统需求的软件需求")):
             if s[k]:
                 print(f"⚠ {label}：{'、'.join(s[k])}")

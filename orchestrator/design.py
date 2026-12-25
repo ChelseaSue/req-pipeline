@@ -98,6 +98,12 @@ INPUTS: dict[str, dict[str, Any]] = {
     "supplements": {"label": "补充资料", "docs": ("srs", "sad", "swdd"), "required": (), "cats": {}, "multi": True,
                     "missing_text": "不使用",
                     "hint": "硬件架构、外设参数、安全资料、参考样例等，手动选择"},
+    # for projects with functional safety requirements (user request 2026-12-25): safety concept / FSR / TSR; when
+    # given, the 功能安全 HARA / ASIL decision is taken from it ("covered_by" below)
+    "safety_req": {"label": "功能安全设计要求", "docs": ("srs",), "required": (), "cats": {"srs": "safety_req"},
+                   "multi": True, "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx", ".xls"),
+                   "missing_text": "ASIL 和安全需求按范围决定「功能安全 HARA / ASIL」处理",
+                   "hint": "功能安全概念、功能 / 技术安全需求（FSR / TSR）等，有功能安全要求的项目选择"},
     "sys_arch": {"label": "系统架构", "docs": ("srs",), "required": (), "cats": {"srs": "sys_arch"},
                  "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx"), "missing_text": "「覆盖系统架构」填 NA",
                  "hint": "用于需求的「覆盖系统架构」和追溯矩阵的系统架构两页，没有可以不选"},
@@ -127,7 +133,9 @@ FORM_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-gene
 # ------------------------------------------------------------------ gaps that are decisions, not files
 # (from the skills' references/input-checklist.md); default: what happens when nobody changes it
 DECISIONS: dict[str, dict[str, Any]] = {
-    "hara": {"label": "功能安全 HARA / ASIL", "docs": ("srs", "sad"), "default": "tbd",
+    # covered_by: an input that settles the decision when chosen (shown as 已提供, handed to the skill as provided)
+    "hara": {"label": "功能安全 HARA / ASIL", "docs": ("srs", "sad"), "default": "tbd", "covered_by": "safety_req",
+             "covered_text": "已提供功能安全设计要求，ASIL 和安全需求以它为准",
              "hint": "各功能 ASIL 等级与安全机制"},
     "tara": {"label": "网络安全 TARA", "docs": ("srs",), "default": "tbd", "hint": "网络安全需求"},
     "sw_arch": {"label": "软件架构 / SWC 分解", "docs": ("srs",), "default": "tbd",
@@ -567,8 +575,13 @@ def gap_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
         spec, dec = DECISIONS[key], decisions.get(key) or {}
         choice = dec.get("choice") or spec["default"]
         text = dec.get("text", spec.get("default_text", "")) if choice == "decision" else dec.get("text", "")
+        cover = spec.get("covered_by")
+        covered = bool(cover and cover in input_keys(kind) and (inputs.get(cover) or {}).get("paths"))
+        if covered:                                  # the document is chosen: nothing left to decide
+            choice, text = "provided", spec["covered_text"]
         rows.append({"key": key, "label": spec["label"], "stage": _stage(kind, spec["docs"]),
-                     "state": "decide" if not choice else "decision", "choice": choice, "text": text,
+                     "state": "provided" if covered else ("decide" if not choice else "decision"),
+                     "choice": choice, "text": text, "covered_by": INPUTS[cover]["label"] if covered else "",
                      "hint": spec.get("hint", ""), "examples": spec.get("examples", ()), "kind": "decision"})
     return rows
 
@@ -813,8 +826,9 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
             job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]})
         elif r["kind"] == "input" and r["key"] in INPUTS and doc in INPUTS[r["key"]]["docs"] and not r.get("paths") \
                 and not INPUTS[r["key"]].get("trace_only") and not INPUTS[r["key"]].get("word_only"):
+            fixed = missing_text(task["kind"], r["key"])
             job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"],
-                                  "text": "没有这份输入"})
+                                  "text": f"没有这份输入：{fixed}" if fixed else "没有这份输入"})
     names = out_names(task, doc)
     return {"task": task["id"], "doc": doc, "title": task["title"], "inputs": job_inputs, "decisions": job_decisions,
             "output": {"dir": out_dir(task, doc), "md": names["md"], "images_dir": names["images_dir"]},

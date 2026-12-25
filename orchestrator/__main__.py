@@ -109,6 +109,11 @@ def cmd_skills(a) -> None:
     if a.action == "check":
         for agent, skill, state in skills_sync.check():
             print(f"{agent:<6} {skill:<16} {dict(same='一致', differs='不一致', missing='未安装')[state]}")
+            edited = skills_sync.edited_here(skills_sync.SOURCE / skill, skills_sync.targets()[agent] / skill) \
+                if state == "differs" else []
+            if edited:
+                print(f"{'':<23} 已安装的副本比源新：{'、'.join(edited[:5])}{' 等' if len(edited) > 5 else ''}"
+                      "（直接改过已安装的 skill？按文件合并回 req-pipeline/skills，不要整份覆盖）")
     else:
         for line in skills_sync.sync(home()):
             print(line)
