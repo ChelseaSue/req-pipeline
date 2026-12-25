@@ -131,7 +131,7 @@ def test_gaps_block_start_until_required_inputs_and_decisions_are_there(env):
     rows = {r["key"]: r for r in gap_rows(task)}
     assert rows["srs"]["state"] == "required"
     assert rows["autosar"]["choice"] == ""                     # a decision nobody made yet
-    assert rows["brownfield"]["text"] == "只重构架构不改功能"     # appears because a code root was found
+    assert "brownfield" not in rows and rows["code_root"]["paths"] == [(root / "src").as_posix()]   # the code is followed
     probs = problems_before_start(task)
     assert any("软件需求规范" in p for p in probs) and any("AUTOSAR" in p for p in probs)
     with pytest.raises(ActionError):

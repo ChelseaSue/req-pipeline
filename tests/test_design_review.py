@@ -123,3 +123,63 @@ def test_a_new_run_from_the_configuration_forgets_the_earlier_feedback(tmp_path)
     assert store.load(t["id"])["status"] == "draft"
     flow.confirm(t["id"], HARA_NA)
     assert store.load(t["id"])["feedback"] == []
+
+
+CONFLICT = {"item": "SWR-001 超时", "code": "app.c:Timeout() 用 500 ms", "document": "系统需求 SR-01-001 写 300 ms",
+            "adopted": "按代码写 500 ms"}
+
+
+def srs_with_conflicts(tmp_path, n=2):
+    """An SRS in review whose generation reported conflicts between the inputs (code first, user 2026-12-25)."""
+    from orchestrator.agents import AgentResult
+    from orchestrator.fake import fake_design_runner
+    repo, h, cfg, store, flow, calls = setup(tmp_path, {})
+
+    def runner(agent, spec, prompt, **kw):
+        calls.append(prompt)
+        res = fake_design_runner(agent, spec, prompt, **kw)
+        if "conflicts" in (res.data or {}):
+            res = AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={
+                **res.data, "conflicts": [{**CONFLICT, "item": f"SWR-00{i + 1} 超时"} for i in range(n)]})
+        return res
+    flow.runner = runner
+    t = new_task(store, cfg, "srs")
+    flow.confirm(t["id"], HARA_NA)
+    run_all(flow, accept=False)
+    return repo, store, flow, calls, store.load(t["id"])
+
+
+def test_conflicts_between_the_inputs_are_confirmed_one_by_one_before_acceptance(tmp_path):
+    from orchestrator.design import CONFLICT_RULE, conflict_items
+    repo, store, flow, calls, t = srs_with_conflicts(tmp_path)
+    assert t["status"] == "review" and "`adopted`" in calls[0] and CONFLICT_RULE.strip()[:20] in calls[0]
+    items = conflict_items(t)
+    assert [c["key"] for c in items] == ["srs:0", "srs:1"] and items[0]["choice"] == ""
+    with pytest.raises(ActionError, match="2 处输入冲突没有确认"):
+        flow.accept(t["id"])
+    assert "还有 1 处" in flow.confirm_conflicts(t["id"], {"srs:0": {"choice": "ok"}})
+    with pytest.raises(ActionError, match="1 处输入冲突没有确认"):
+        flow.accept(t["id"])
+    assert "可以验收通过" in flow.confirm_conflicts(t["id"], {"srs:1": {"choice": "ok"}})
+    said = flow.accept(t["id"])
+    assert "输入冲突 2 处已确认（保持 2 处，修改 0 处）" in said and store.load(t["id"])["status"] == "done"
+
+
+def test_a_conflict_to_change_becomes_a_round_of_feedback(tmp_path):
+    from orchestrator.design import conflict_items
+    repo, store, flow, calls, t = srs_with_conflicts(tmp_path)
+    with pytest.raises(ActionError, match="请写明要改成什么"):
+        flow.confirm_conflicts(t["id"], {"srs:0": {"choice": "change", "text": " "}})
+    with pytest.raises(ActionError, match="还有 1 处冲突没有确认"):
+        flow.confirm_conflicts(t["id"], {"srs:0": {"choice": "change", "text": "按系统需求写 300 ms"}})
+    said = flow.confirm_conflicts(t["id"], {"srs:1": {"choice": "ok"}})
+    assert "排队按意见修改" in said
+    t = store.load(t["id"])
+    assert t["status"] == "queued" and t["resume_to"] == "revise"
+    fb = t["feedback"][-1]
+    assert "SWR-001 超时：改为 按系统需求写 300 ms" in fb["text"] and "SWR-002" not in fb["text"]
+    run_all(flow, accept=False)
+    t = store.load(t["id"])
+    assert t["status"] == "review"
+    assert [(c["choice"], c["applied"]) for c in conflict_items(t)] == [("change", 1), ("ok", 0)]
+    assert "修改 1 处" in flow.accept(t["id"])

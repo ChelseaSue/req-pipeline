@@ -39,18 +39,37 @@ SKILLS = CODE_ROOT / "skills"
 # srs_trace: 只生成追溯矩阵 (user request 2026-12-24), an option of the 软件需求设计 tab: an SRS that exists already
 # (written by hand, in Word), the system requirements and the system architecture -> the 056 matrix; only the links
 # the documents write down, nothing inferred
+# sad_trace / swdd_trace: the same for an existing SAD (044: requirements <-> components) and existing SWDDs (042:
+# components <-> units), options of their tabs (user request 2026-12-25)
 TRACE_ONLY = "srs_trace"
-KINDS = {"srs": "软件需求", "sad": "软件架构", "joint": "联合设计", "swdd": "软件详细设计", TRACE_ONLY: "需求追溯矩阵"}
+SAD_TRACE, SWDD_TRACE = "sad_trace", "swdd_trace"
+TRACE_KINDS = {TRACE_ONLY: "srs", SAD_TRACE: "sad", SWDD_TRACE: "swdd"}      # kind -> the document it traces
+KINDS = {"srs": "软件需求", "sad": "软件架构", "joint": "联合设计", "swdd": "软件详细设计", TRACE_ONLY: "需求追溯矩阵",
+         SAD_TRACE: "架构追溯矩阵", SWDD_TRACE: "详设追溯矩阵"}
 KIND_TITLE = {"srs": "软件需求设计", "sad": "软件架构设计", "joint": "需求与架构联合设计", "swdd": "软件详细设计",
-              TRACE_ONLY: "软件需求追溯矩阵"}
+              TRACE_ONLY: "软件需求追溯矩阵", SAD_TRACE: "软件架构追溯矩阵", SWDD_TRACE: "软件详细设计追溯矩阵"}
 KIND_FLOW = {"srs": "系统需求 → SRS", "sad": "SRS → SAD", "joint": "系统需求 → SRS → SAD", "swdd": "模块源码 → SWDD",
-             TRACE_ONLY: "系统需求 + 系统架构 + SRS → 追溯矩阵"}
-KIND_SWE = {"srs": "SWE.1", "sad": "SWE.2", "joint": "SWE.1 + SWE.2", "swdd": "SWE.3", TRACE_ONLY: "SWE.1"}
+             TRACE_ONLY: "系统需求 + 系统架构 + SRS → 追溯矩阵", SAD_TRACE: "SRS + SAD → 追溯矩阵",
+             SWDD_TRACE: "SAD + SWDD → 追溯矩阵"}
+KIND_SWE = {"srs": "SWE.1", "sad": "SWE.2", "joint": "SWE.1 + SWE.2", "swdd": "SWE.3", TRACE_ONLY: "SWE.1",
+            SAD_TRACE: "SWE.2", SWDD_TRACE: "SWE.3"}
 # process area of the configuration management guide's IDs written by each kind (joint: its first document)
-ID_AREA = {"srs": "SWRD", "sad": "SWAD", "joint": "SWRD", "swdd": "SWDD", TRACE_ONLY: "SWRD"}
-DOCS_OF = {"srs": ("srs",), "sad": ("sad",), "joint": ("srs", "sad"), "swdd": ("swdd",), TRACE_ONLY: ("srs",)}
-TRACE_INPUTS = ("system_req", "sys_arch", "srs", "srs_trace_template")
-TRACE_REQUIRED = ("system_req", "srs", "srs_trace_template")     # the system architecture is optional (2026-12-24)
+ID_AREA = {"srs": "SWRD", "sad": "SWAD", "joint": "SWRD", "swdd": "SWDD", TRACE_ONLY: "SWRD", SAD_TRACE: "SWAD",
+           SWDD_TRACE: "SWDD"}
+DOCS_OF = {"srs": ("srs",), "sad": ("sad",), "joint": ("srs", "sad"), "swdd": ("swdd",),
+           **{k: (d,) for k, d in TRACE_KINDS.items()}}
+TRACE_INPUTS = {TRACE_ONLY: ("system_req", "sys_arch", "srs", "srs_trace_template"),
+                SAD_TRACE: ("srs", "sad_doc", "sad_trace_template"),
+                SWDD_TRACE: ("sad_doc", "swdd_docs", "swdd_trace_template")}
+TRACE_REQUIRED = {TRACE_ONLY: ("system_req", "srs", "srs_trace_template"),    # the system architecture is optional
+                  SAD_TRACE: ("srs", "sad_doc", "sad_trace_template"),
+                  SWDD_TRACE: ("swdd_docs", "swdd_trace_template")}          # the SAD is optional, as for an SWDD
+TRACE_SKILL_TEXT = {TRACE_ONLY: "三份文档", SAD_TRACE: " SRS 和 SAD ", SWDD_TRACE: " SAD 和各模块的 SWDD "}   # 只整理…里
+
+
+def is_trace(kind: str) -> bool:
+    """只生成追溯矩阵 of an existing SRS / SAD / SWDD."""
+    return kind in TRACE_KINDS
 # what 新建设计 offers; joint design is no longer offered (user decision 2026-12-19) but its old tasks still open,
 # retry and take configuration changes
 CREATABLE = ("srs", "sad", "swdd")
@@ -87,8 +106,11 @@ INPUTS: dict[str, dict[str, Any]] = {
     # the company templates are recognised by their names too, doc_names.py)
     "srs": {"label": "软件需求规范 SRS", "docs": ("sad",), "required": ("sad",), "cats": {"sad": "srs"},
             "exts": (".md", ".docx"), "exclude": ("模板", "template")},
-    "code_root": {"label": "已有源码目录", "docs": ("sad",), "required": (), "cats": {"sad": "code_root"}, "dir": True,
-                  "missing_text": "按新开发设计（不做棕地重构对账）"},
+    # code in the project (user decision 2026-12-25): the documents' logic and parameters follow the code, the
+    # places where other documents say otherwise are listed on the task page (`conflicts`), not in the documents
+    "code_root": {"label": "已有源码目录", "docs": ("srs", "sad"), "required": (), "cats": {"sad": "code_root"},
+                  "dir": True, "missing_text": "没有代码：按输入文档设计",
+                  "hint": "项目里有代码时自动识别：文档里的逻辑、参数以代码为准，和其他文档不一致的地方列在任务页"},
     "product_req": {"label": "产品需求", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "product_req", "sad": "product_req"},
                     "multi": True},
     "hsi": {"label": "软硬件接口 HSI", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "hsi", "sad": "hsi"}, "multi": True},
@@ -106,6 +128,10 @@ INPUTS: dict[str, dict[str, Any]] = {
                 "multi": True, "pick": True, "hint": "从识别出的模块里选择，可以选多个"},
     "sad_doc": {"label": "软件架构设计 SAD", "docs": ("swdd",), "required": (), "cats": {}, "exts": (".md", ".docx"),
                 "missing_text": "不做设计偏差核对", "hint": "用于核对设计偏差，没有可以不选"},
+    # 软件详细设计追溯矩阵 only: the existing SWDDs, one file per module (user request 2026-12-25)
+    "swdd_docs": {"label": "软件详细设计 SWDD", "docs": ("swdd",), "required": (), "cats": {}, "multi": True,
+                  "only": (SWDD_TRACE,), "exts": (".md", ".docx", ".doc", ".pdf"),
+                  "hint": "各模块的详细设计文档，可以选多份"},
     # a catch-all picked by hand: nothing missing when none is picked, so no TBD for it
     "supplements": {"label": "补充资料", "docs": ("srs", "sad", "swdd"), "required": (), "cats": {}, "multi": True,
                     "missing_text": "不使用",
@@ -163,8 +189,7 @@ DECISIONS: dict[str, dict[str, Any]] = {
                 "examples": ("采用 AUTOSAR Classic", "不采用 AUTOSAR")},
     "product_line": {"label": "多项目产品线 / 可配置", "docs": ("sad",), "default": "na",
                      "hint": "多个同类项目统一架构、换硬件不改应用、参数可配置时填写决策"},
-    "brownfield": {"label": "棕地重构边界", "docs": ("sad",), "default": "decision", "needs": "code_root",
-                   "default_text": "只重构架构不改功能", "hint": "有已有源码时：只重构架构不改功能，还是同时修正功能"},
+    # 棕地重构边界 is gone (user decision 2026-12-25): with code in the project the code is followed, always
     "rtos": {"label": "RTOS / 调度选择", "docs": ("sad",), "default": "tbd", "hint": "标 TBD 时给建议方案，待架构评审确认"},
     "resources": {"label": "CPU 负载 / 内存映射", "docs": ("sad",), "default": "tbd", "hint": "资源预算、链接脚本"},
     "watchdog": {"label": "看门狗 / 故障处理", "docs": ("sad",), "default": "tbd", "hint": "喂狗策略、故障处理与复位"},
@@ -179,13 +204,15 @@ def docs_of(kind: str) -> tuple[str, ...]:
 
 def first_step(kind: str) -> str:
     """The first automatic step of a task of this kind."""
-    return "gen_trace" if kind == TRACE_ONLY else GEN[docs_of(kind)[0]]
+    return "gen_trace" if is_trace(kind) else GEN[docs_of(kind)[0]]
 
 
 def missing_text(kind: str, key: str) -> str:
     """What happens without an optional input (shown in its row)."""
     if kind == TRACE_ONLY and key == "sys_arch":
         return "追溯矩阵的系统架构两页写「未提供系统架构」，只做系统需求的双向追溯"
+    if kind == SWDD_TRACE and key == "sad_doc":
+        return "组件取自各 SWDD 里写明的所属组件，还没有详设的组件不会列为未追溯"
     return INPUTS[key].get("missing_text", "")
 
 
@@ -233,14 +260,14 @@ def bind_project(task: dict[str, Any], project: dict[str, Any] | None) -> dict[s
             outs[doc], targets[doc] = Path(f).parent.as_posix(), Path(f).as_posix()
         else:
             outs[doc] = default_out(root, doc)
-    trace_only = task["kind"] == TRACE_ONLY
+    trace_only = is_trace(task["kind"])
     task["output_dirs"], task["targets"] = outs, ({} if trace_only else targets)
     inputs = task.setdefault("inputs", {})
     for key, doc in PROJECT_INPUTS.items():
         if key in input_keys(task["kind"]):
             row = inputs.get(key) or {}
             if trace_only and row.get("source") == "手动选择" and row.get("paths"):
-                continue                             # 只生成追溯矩阵: another SRS may be chosen (2026-12-24)
+                continue                             # 只生成追溯矩阵: another SRS / SAD may be chosen (2026-12-24)
             f = projects.doc_file(here, doc)
             inputs[key] = {"paths": [f] if f else [], "candidates": [], "source": "项目信息" if f else ""}
     return task
@@ -248,17 +275,17 @@ def bind_project(task: dict[str, Any], project: dict[str, Any] | None) -> dict[s
 
 def input_keys(kind: str) -> list[str]:
     """The input rows of a task of this kind, in display order. Joint: the SRS is passed on from the first step."""
-    if kind == TRACE_ONLY:
-        return list(TRACE_INPUTS)
+    if is_trace(kind):
+        return list(TRACE_INPUTS[kind])
     docs = docs_of(kind)
-    keys = [k for k, v in INPUTS.items() if set(v["docs"]) & set(docs)]
+    keys = [k for k, v in INPUTS.items() if set(v["docs"]) & set(docs) and not v.get("only")]
     if kind == "joint":
         keys.remove("srs")
     return keys
 
 
 def decision_keys(kind: str, inputs: dict[str, Any] | None = None) -> list[str]:
-    if kind == TRACE_ONLY:                           # the documents exist: nothing to decide about their content
+    if is_trace(kind):                               # the documents exist: nothing to decide about their content
         return []
     docs = docs_of(kind)
     out = []
@@ -290,8 +317,8 @@ def input_choice(decisions: dict[str, Any], key: str) -> str:
 
 def required_inputs(kind: str, word: bool, trace: bool = False) -> list[str]:
     """`word` adds nothing: the company forms are optional (none: the skill's built-in layout)."""
-    if kind == TRACE_ONLY:
-        return list(TRACE_REQUIRED)
+    if is_trace(kind):
+        return list(TRACE_REQUIRED[kind])
     docs = set(docs_of(kind))
     out = [k for k in input_keys(kind) if set(INPUTS[k]["required"]) & docs]
     if trace:
@@ -302,7 +329,7 @@ def required_inputs(kind: str, word: bool, trace: bool = False) -> list[str]:
 def shown_inputs(kind: str, trace: bool, word: bool = False) -> list[str]:
     """The input rows to show: the 追溯矩阵 templates only when the matrix is asked for, the company forms only when
     Word is."""
-    if kind == TRACE_ONLY:
+    if is_trace(kind):
         return input_keys(kind)
     return [k for k in input_keys(kind) if (trace or not INPUTS[k].get("trace_only"))
             and (word or not INPUTS[k].get("word_only"))]
@@ -495,6 +522,8 @@ def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> 
         return {"inputs": out, "autosar": "", "error": f"目录不存在：{root}"}
     if kind == "swdd":
         return _scan_swdd(root, project)
+    if kind == SWDD_TRACE:
+        return _scan_swdd_trace(root, project)
     try:
         for doc in docs_of(kind):
             res = _run_discover(DOC_SKILL[doc], root)
@@ -520,11 +549,48 @@ def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> 
                           ("BSW 模块目录：" + "、".join(h.get("bsw_module_dirs") or []) if h.get("bsw_module_dirs") else "")
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         return {"inputs": out, "autosar": autosar, "error": f"脚本识别失败：{e}"}
+    if "code_root" in out:
+        try:
+            out["code_root"] = find_code_root(root, kind, out["code_root"])
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+            return {"inputs": out, "autosar": autosar, "error": f"脚本识别失败：{e}"}
     for key in out:                       # a folder that contains another candidate folder: keep the outermost
         if INPUTS[key].get("dir"):
             dirs = sorted(out[key], key=len)
             out[key] = [d for d in dirs if not any(d != o and d.startswith(o.rstrip("/") + "/") for o in dirs)]
     return {"inputs": pick_forms(drop_outputs(out)), "autosar": autosar, "error": ""}
+
+
+def find_code_root(root: Path, kind: str, found: list[str]) -> list[str]:
+    """已有源码目录 (user decision 2026-12-25: with code in the project its logic and parameters are followed): the
+    sad-generator script's code roots (build / entry markers such as main.c, a Makefile), for an SRS too; code
+    without such a marker: the project root itself."""
+    if not found and "sad" not in docs_of(kind):
+        res = _run_discover("sad-generator", root)
+        found = [(root / rel).parent.as_posix() for rel in (res.get("found") or {}).get("code_root") or []]
+    if not found and any(f.lower().endswith(SRC_EXTS) and not _skipped(f) for f in _files_in(root)):
+        found = [root.as_posix()]
+    return found
+
+
+SWDD_NAME = re.compile(r"software_detailed_design|详细设计", re.I)
+
+
+def _scan_swdd_trace(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
+    """软件详细设计追溯矩阵: the SAD and the 042 template as for an SWDD task, and the existing SWDDs (named like one,
+    in any folder, the workbench's aspice/swe.3/<模块>/ included; no templates, no rendered copies)."""
+    base = _scan_swdd(root, project)
+    out = {k: list(base["inputs"].get(k) or []) for k in input_keys(SWDD_TRACE)}
+    try:
+        dn = doc_names()
+        exts = INPUTS["swdd_docs"]["exts"]
+        out["swdd_docs"] = [(root / f).as_posix() for f in _files_in(root)
+                            if SWDD_NAME.search(Path(f).name) and Path(f).suffix.lower() in exts
+                            and not f.lower().endswith(".rendered.md") and "模板" not in f and "template" not in f.lower()
+                            and not dn.kinds_of(f) == ["swdd_trace"] and "/." not in f"/{f}"]
+    except OSError as e:
+        return {"inputs": out, "autosar": "", "error": f"识别详细设计文档失败：{e}"}
+    return {"inputs": out, "autosar": "", "error": base.get("error", "")}
 
 
 def merge_scan(old: dict[str, Any], found: dict[str, list[str]]) -> dict[str, Any]:
@@ -792,15 +858,23 @@ def gen_tools_status(kind: str) -> list[tuple[str, bool, str]]:
 
 
 # ------------------------------------------------------------------ the flow
+# where the inputs disagree (user decisions 2026-12-25): the code first, the documents written that way; listed on
+# the task page, not in the document, and confirmed one by one at acceptance. item: which one; code: what the code
+# does ("" when the code is not involved); document: what the other documents say; adopted: what the document
+# took and why
+CONFLICTS = {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                        "required": ["item", "code", "document", "adopted"],
+                                        "properties": {"item": {"type": "string"}, "code": {"type": "string"},
+                                                       "document": {"type": "string"}, "adopted": {"type": "string"}}}}
 RESULT_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["md_path", "summary", "tbd_count", "new_gaps", "gates", "notes"],
+    "required": ["md_path", "summary", "tbd_count", "new_gaps", "conflicts", "gates", "notes"],
     "properties": {
         "md_path": {"type": "string"}, "summary": {"type": "string"}, "tbd_count": {"type": "integer"},
         "new_gaps": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                                                  "required": ["item", "impact"],
                                                  "properties": {"item": {"type": "string"}, "impact": {"type": "string"}}}},
-        "gates": {"type": "string"}, "notes": {"type": "string"},
+        "conflicts": CONFLICTS, "gates": {"type": "string"}, "notes": {"type": "string"},
     },
 }
 TBD_RE = re.compile(r"【TBD")
@@ -819,8 +893,9 @@ def out_names(task: dict[str, Any], doc: str) -> dict[str, str]:
     """File names of a document: the registered SRS / SAD's own (updated in place, its Word file next to it is
     overwritten), else <名称>_SRS.md and so on."""
     target = (task.get("targets") or {}).get(doc)
-    if task.get("kind") == TRACE_ONLY:               # named after the SRS it traces
-        target = next(iter(((task.get("inputs") or {}).get("srs") or {}).get("paths") or []), "") or target
+    if task.get("kind") in (TRACE_ONLY, SAD_TRACE):  # named after the SRS / SAD it traces
+        key = "srs" if task["kind"] == TRACE_ONLY else "sad_doc"
+        target = next(iter(((task.get("inputs") or {}).get(key) or {}).get("paths") or []), "") or target
     stem = Path(target).stem if target else (safe_filename(f"{task['title']}_{doc.upper()}") or doc.upper())
     return {"md": Path(target).name if target else f"{stem}.md", "docx": f"{stem}.docx", "images_dir": f"{doc}_images",
             "stem": stem, "trace": f"{stem}_追溯矩阵.xlsx"}
@@ -850,7 +925,7 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
     for r in gap_rows(task):
         if r["kind"] == "decision" and doc in DECISIONS[r["key"]]["docs"]:
             job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]})
-        elif r["kind"] == "input" and merged_decision(r["key"]) and task["kind"] != TRACE_ONLY:
+        elif r["kind"] == "input" and merged_decision(r["key"]) and not is_trace(task["kind"]):
             # the decision made in the row reaches the skill under its own key (the skills read `hara`), also for
             # the SAD of a joint task, whose step has no such input row
             k = merged_decision(r["key"])
@@ -874,6 +949,20 @@ PROGRESS_NOTE = ("- 过程中的简短进度说明用中文写（例如「正在
                  "工作台会把它们显示在任务页上。")
 
 
+def code_roots(task: dict[str, Any]) -> list[str]:
+    """已有源码目录 of an SRS / SAD task (none: no code in the project, or a person removed it)."""
+    return list(((task.get("inputs") or {}).get("code_root") or {}).get("paths") or [])
+
+
+CODE_FIRST = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：文档里的逻辑、参数（阈值、时间、"
+              "次数、范围）、状态和状态转换、信号处理、时序等**以代码当前的实现为准**。代码和其他输入文档（系统需求、"
+              "系统架构、软件需求、通信矩阵等）说法不一致时按代码写。代码里找不到对应实现的，照输入文档写。\n")
+CONFLICT_RULE = ("- 输入之间有冲突时（代码和文档、文档和文档说法不一致），正文里只写采用的那一种，不写冲突、不写「与某文档不一致」"
+                 "这类话；每一处冲突写进返回的 `conflicts`，验收时由人逐条确认：`item` 哪一项（带需求或组件编号）；"
+                 "`code` 代码怎么实现（带文件和函数，不涉及代码时写空字符串）；`document` 其他文档在哪里怎么写；"
+                 "`adopted` 文档采用了哪一种、为什么（有代码时采用代码；文档之间矛盾时采用更具体、和其他输入更一致的一种）。\n")
+
+
 def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
     names = out_names(task, doc)
     out_md = Path(out_dir(task, doc)) / names["md"]
@@ -887,46 +976,76 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
             + (f"- 输出文件已经存在，是这份{DOC_NAME[doc]}的上一版（工作台改前已备份）：在它的基础上更新，"
                "已有条目沿用原来的编号，不要无故重新编号或删除仍然成立的内容。\n"
                if (task.get("targets") or {}).get(doc) and out_md.is_file() else "")
+            + (CODE_FIRST if code_roots(task) else "") + CONFLICT_RULE
             + "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n"
             + PROGRESS_NOTE + "\n\n"
             "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成了什么；"
             "`tbd_count` 正文里【TBD】的条数；`new_gaps` 生成中新发现的缺口（`item` 缺什么，`impact` 影响哪一章），没有就给空数组；"
+            "`conflicts` 输入之间的冲突，没有就给空数组；"
             f"{extra}`notes` 其他需要人知道的事，没有就写空字符串。")
 
 
-TRACE_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": ["md_path", "summary", "software_requirements", "system_requirements", "system_architecture",
-                 "linked", "notes"],
-    "properties": {
-        "md_path": {"type": "string"}, "summary": {"type": "string"},
-        "software_requirements": {"type": "integer"}, "system_requirements": {"type": "integer"},
-        "system_architecture": {"type": "integer"}, "linked": {"type": "integer"}, "notes": {"type": "string"},
-    },
-}
+def _schema(*counts: str) -> dict[str, Any]:
+    keys = ["md_path", "summary", *counts, "notes"]
+    return {"type": "object", "additionalProperties": False, "required": keys,
+            "properties": {k: {"type": "integer"} if k in counts else {"type": "string"} for k in keys}}
+
+
+TRACE_SCHEMAS = {TRACE_ONLY: _schema("software_requirements", "system_requirements", "system_architecture", "linked"),
+                 SAD_TRACE: _schema("software_requirements", "components", "linked"),
+                 SWDD_TRACE: _schema("modules", "units", "components", "linked")}
+TRACE_SCHEMA = TRACE_SCHEMAS[TRACE_ONLY]
+TRACE_COUNTS = {k: [x for x in s["required"] if x not in ("md_path", "summary", "notes")] for k, s in TRACE_SCHEMAS.items()}
+
+
+def trace_source_path(task: dict[str, Any], run_dir: Path) -> Path:
+    """Where the agent writes the 追溯整理: one file (SRS, SAD), a folder with one file per module (SWDD)."""
+    return run_dir / ("trace_source" if task["kind"] == SWDD_TRACE else "trace_source.md")
 
 
 def build_trace_job(task: dict[str, Any], run_dir: Path) -> dict[str, Any]:
-    """trace_job.json of an 只生成追溯矩阵 task: the three documents and where the 追溯整理 goes."""
-    inputs = task.get("inputs") or {}
+    """trace_job.json of an 只生成追溯矩阵 task: the documents and where the 追溯整理 goes."""
+    inputs, kind = task.get("inputs") or {}, task["kind"]
     rows = [{"key": key, "label": INPUTS[key]["label"], "path": p}
-            for key in ("system_req", "sys_arch", "srs") for p in (inputs.get(key) or {}).get("paths") or []]
-    return {"task": task["id"], "doc": "srs_trace", "title": task["title"], "inputs": rows,
-            "output": {"md": (run_dir / "trace_source.md").as_posix()}}
+            for key in TRACE_INPUTS[kind] if not key.endswith("_trace_template")
+            for p in (inputs.get(key) or {}).get("paths") or []]
+    src = trace_source_path(task, run_dir)
+    return {"task": task["id"], "doc": kind, "title": task["title"], "inputs": rows,
+            "output": {"dir": src.as_posix()} if kind == SWDD_TRACE else {"md": src.as_posix()}}
+
+
+TRACE_PROMPT = {
+    TRACE_ONLY: ("软件需求文档", "srs-generator",
+                 "软件需求文档没写覆盖关系的需求就留空",
+                 "`software_requirements` / `system_requirements` / `system_architecture` 三类条目各自的数量"
+                 "（没有系统架构时为 0）；`linked` 写了覆盖关系的软件需求条数",
+                 "例如软件需求文档里没有追溯字段、某些编号在系统需求文档里找不到"),
+    SAD_TRACE: ("软件架构文档", "sad-generator",
+                "SAD 没写分配关系的需求、没写实现需求的组件就留空",
+                "`software_requirements` SRS 里的软件需求条数；`components` SAD 里的组件个数；"
+                "`linked` 分配到了组件的软件需求条数",
+                "例如 SAD 里没有组件表或分配表、某些需求编号在 SRS 里找不到"),
+    SWDD_TRACE: ("软件详细设计文档", "swdd-generator",
+                 "SWDD 没写所属组件的单元，组件就留空",
+                 "`modules` 整理了几个模块；`units` 单元总数；`components` SAD 里的组件个数（没有 SAD 时为 0）；"
+                 "`linked` 写明了所属组件的单元个数",
+                 "例如某份 SWDD 没有单元总览表、写的组件编号在 SAD 里找不到"),
+}
 
 
 def trace_prompt(task: dict[str, Any], job_path: Path, md: Path) -> str:
-    return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里为已有的软件需求文档整理追溯关系。\n\n"
-            "使用 `srs-generator` skill，按其中的「工作台追溯整理模式（只生成追溯矩阵）」执行。\n"
+    what, skill, empty, counts, notes = TRACE_PROMPT[task["kind"]]
+    out = (f"- 输出目录：{md.as_posix()}，每个模块一个文件，SAD 组件清单一个文件，按 skill 里规定的格式写。\n"
+           if task["kind"] == SWDD_TRACE else f"- 输出：{md.as_posix()}，按 skill 里规定的格式写。\n")
+    return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里为已有的{what}整理追溯关系。\n\n"
+            f"使用 `{skill}` skill，按其中的「工作台追溯整理模式（只生成追溯矩阵）」执行。\n"
             f"- 任务文件：{job_path.as_posix()}。先读它：只用里面列出的文档，不要提问，不要另找文件。\n"
-            f"- 输出：{md.as_posix()}，按 skill 里规定的格式写。\n"
-            "- 只照抄文档里已经写明的追溯关系，不要根据内容推断或补充；软件需求文档没写覆盖关系的需求就留空。\n"
-            "- 不要修改任何输入文档，只写这一个输出文件；不生成追溯矩阵（工作台随后按模板生成）。\n"
+            + out +
+            f"- 只照抄文档里已经写明的追溯关系，不要根据内容推断或补充；{empty}。\n"
+            "- 不要修改任何输入文档，只写输出；不生成追溯矩阵（工作台随后按模板生成）。\n"
             f"{PROGRESS_NOTE}\n\n"
-            "完成后按要求的 JSON 返回：`md_path` 写出的追溯整理文件绝对路径；`summary` 一两句说明；"
-            "`software_requirements` / `system_requirements` / `system_architecture` 三类条目各自的数量"
-            "（没有系统架构时为 0）；`linked` 写了覆盖关系的软件需求条数；`notes` 需要人知道的事"
-            "（例如软件需求文档里没有追溯字段、某些编号在系统需求文档里找不到），没有就写空字符串。")
+            "完成后按要求的 JSON 返回：`md_path` 写出的追溯整理文件（SWDD 为输出目录）的绝对路径；`summary` 一两句说明；"
+            f"{counts}；`notes` 需要人知道的事（{notes}），没有就写空字符串。")
 
 
 def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path,
@@ -984,9 +1103,14 @@ def written_docs(task: dict[str, Any]) -> list[dict[str, str]]:
     """The documents the task wrote, which feedback may change: {doc, label, md} (SWDD: one per module; 只生成追溯
     矩阵: its 追溯整理, the matrix is built from it)."""
     res, out = task.get("results") or {}, []
-    if task["kind"] == TRACE_ONLY:
-        src = (res.get("srs") or {}).get("trace_source")
-        return [{"doc": "srs_trace", "label": "追溯整理（追溯矩阵由它生成）", "md": src}] if src else []
+    if is_trace(task["kind"]):
+        src = (res.get(TRACE_KINDS[task["kind"]]) or {}).get("trace_source")
+        if not src:
+            return []
+        if Path(src).is_dir():                       # SWDD: one file per module, and the SAD's components
+            return [{"doc": task["kind"], "label": f"追溯整理 · {p.stem}", "md": p.as_posix()}
+                    for p in sorted(Path(src).rglob("*.md"))]
+        return [{"doc": task["kind"], "label": "追溯整理（追溯矩阵由它生成）", "md": src}]
     for doc in docs_of(task["kind"]):
         if doc == "swdd":
             for name, m in ((res.get("swdd") or {}).get("modules") or {}).items():
@@ -994,6 +1118,28 @@ def written_docs(task: dict[str, Any]) -> list[dict[str, str]]:
         elif (res.get(doc) or {}).get("md"):
             out.append({"doc": doc, "label": DOC_NAME[doc], "md": res[doc]["md"]})
     return [d for d in out if d["md"]]
+
+
+def conflict_items(task: dict[str, Any]) -> list[dict[str, Any]]:
+    """The conflicts between the inputs a person confirms at acceptance (user request 2026-12-25): those the SRS / SAD
+    steps reported (code first) and the SWDD's deviations from the SAD (the SWDD follows the code). Each with its
+    confirmation: choice "" (not yet) / "ok" (kept as written) / "change" (text: what it should say; applied: the
+    feedback round that asked for it)."""
+    res, review, out = task.get("results") or {}, task.get("conflict_review") or {}, []
+
+    def add(key: str, label: str, c: dict[str, Any]) -> None:
+        r = review.get(key) or {}
+        out.append({"key": key, "label": label, "item": c.get("item", ""), "code": c.get("code", ""),
+                    "document": c.get("document", ""), "adopted": c.get("adopted", ""),
+                    "choice": r.get("choice", ""), "text": r.get("text", ""), "applied": r.get("applied", 0)})
+    for doc in ("srs", "sad"):
+        for i, c in enumerate((res.get(doc) or {}).get("conflicts") or []):
+            add(f"{doc}:{i}", DOC_NAME[doc], c)
+    for name, m in ((res.get("swdd") or {}).get("modules") or {}).items():
+        for i, x in enumerate(m.get("deviations") or []):
+            add(f"swdd:{name}:{i}", f"SWDD · {name}", {"item": x, "document": "与 SAD 不一致",
+                                                      "adopted": "SWDD 按代码现状写"})
+    return out
 
 
 def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
@@ -1005,7 +1151,7 @@ def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
               for k in input_keys(task["kind"]) if k in INPUTS
               for p in ((task.get("inputs") or {}).get(k) or {}).get("paths") or []]
     decisions = [{"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]}
-                 for r in gap_rows(task) if r["kind"] == "decision"] if task["kind"] not in ("swdd", TRACE_ONLY) else []
+                 for r in gap_rows(task) if r["kind"] == "decision"] if task["kind"] != "swdd" and not is_trace(task["kind"]) else []
     return {"task": task["id"], "mode": "revise", "title": task["title"], "round": fb["round"],
             "documents": written_docs(task),
             "feedback": {"text": fb["text"], "files": fb.get("files") or []},
@@ -1016,8 +1162,7 @@ def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
-    skills = (["srs-generator"] if task["kind"] == TRACE_ONLY
-              else list(dict.fromkeys(DOC_SKILL[d] for d in docs_of(task["kind"]))))
+    skills = list(dict.fromkeys(DOC_SKILL[d] for d in docs_of(task["kind"])))
     fb = (task.get("feedback") or [{}])[-1]
     docs = "\n".join(f"  - {d['label']}：{d['md']}" for d in written_docs(task))
     return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里，按人工验收的第 {fb.get('round', 1)} 轮反馈意见"
@@ -1028,7 +1173,9 @@ def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
             f"- 要修改的文档（原地修改）：\n{docs}\n"
             "- 只改意见涉及的地方，其余内容、章节结构和编号保持不变；意见要求删除的条目按 skill 的规则处理。"
             "意见和输入文档或范围决定矛盾、或信息不够时，不要猜：写进 `not_done` 说明原因。\n"
-            "- 不要修改输入文件和附件，不改上面这些文档以外的文件（文档引用的图片目录除外）；"
+            + ("- 工程里有代码（inputs 里的 `code_root`）：逻辑、参数仍以代码为准；意见明确要求写成和代码不一样时照意见改，"
+               "并在 `changes` 里注明「与代码不一致」。\n" if code_roots(task) else "")
+            + "- 不要修改输入文件和附件，不改上面这些文档以外的文件（文档引用的图片目录除外）；"
             "不渲染图、不生成 Word 和追溯矩阵（工作台随后重新生成）。\n"
             + PROGRESS_NOTE + "\n\n"
             "完成后按要求的 JSON 返回：`summary` 一两句说明这一轮改了什么；`changes` 逐条列出改动"
@@ -1094,28 +1241,50 @@ def _doc_text(path: str) -> str | None:
     return None
 
 
-def check_trace_source(md: Path, inputs: dict[str, Any]) -> list[str]:
-    """The IDs of an 只生成追溯矩阵 task's 追溯整理 that their own document does not have (the agent copies, it must
-    not invent): software requirements in the SRS, system requirements / architecture in theirs. Warnings only."""
+def _trace_script(skill: str):
+    """A skill's build_trace_matrix.py as a module (its parsers)."""
     import importlib.util
-    spec = importlib.util.spec_from_file_location("srs_build_trace_matrix",
-                                                  SKILLS / "srs-generator" / "scripts" / "build_trace_matrix.py")
-    btm = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(btm)
-    text = md.read_text(encoding="utf-8", errors="replace")
-    checks = (("软件需求", [r.id for r in btm.parse_requirements(text)], "srs"),
-              ("系统需求", [i["id"] for i in btm.parse_list(text, "系统需求")], "system_req"),
-              ("系统架构", [i["id"] for i in btm.parse_list(text, "系统架构")], "sys_arch"))
+    spec = importlib.util.spec_from_file_location(f"{skill.split('-')[0]}_build_trace_matrix",
+                                                  SKILLS / skill / "scripts" / "build_trace_matrix.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_trace_source(md: Path, inputs: dict[str, Any], kind: str = TRACE_ONLY) -> list[str]:
+    """The IDs of an 只生成追溯矩阵 task's 追溯整理 that their own document does not have (the agent copies, it must
+    not invent). SRS: software requirements in the SRS, system requirements / architecture in theirs; SAD:
+    requirements in the SRS, components in the SAD; SWDD: units in the SWDDs, components in the SAD. Warnings only."""
+    if kind == SWDD_TRACE:
+        btm = _trace_script("swdd-generator")
+        files = sorted(md.rglob("*.md")) if md.is_dir() else []
+        units = [u for f in files for u, _ in btm.parse_units(f.read_text(encoding="utf-8", errors="replace"))]
+        comps = [c["id"] for f in files for c in btm.parse_components(f.read_text(encoding="utf-8", errors="replace"))]
+        comps += [c for f in files for c, _, _ in btm.parse_mapping(f.read_text(encoding="utf-8", errors="replace"))]
+        checks = (("详设单元", list(dict.fromkeys(units)), "swdd_docs"),
+                  ("架构组件", [c for c in dict.fromkeys(comps) if "TBD" not in c], "sad_doc"))
+    elif kind == SAD_TRACE:
+        btm = _trace_script("sad-generator")
+        text = md.read_text(encoding="utf-8", errors="replace")
+        checks = (("软件需求", [r["id"] for r in btm.parse_trace_table(text)], "srs"),
+                  ("架构组件", [c["id"] for c in btm.parse_components(text)], "sad_doc"))
+    else:
+        btm = _trace_script("srs-generator")
+        text = md.read_text(encoding="utf-8", errors="replace")
+        checks = (("软件需求", [r.id for r in btm.parse_requirements(text)], "srs"),
+                  ("系统需求", [i["id"] for i in btm.parse_list(text, "系统需求")], "system_req"),
+                  ("系统架构", [i["id"] for i in btm.parse_list(text, "系统架构")], "sys_arch"))
     out = []
     for what, ids, key in checks:
         paths = (inputs.get(key) or {}).get("paths") or []
         if not ids or not paths:
             continue
-        doc = _doc_text(paths[0])
-        if doc is None:
-            out.append(f"{INPUTS[key]['label']}是 {Path(paths[0]).suffix} 文件，工作台没有核对其中的{what}编号，请人工核对")
+        texts = [_doc_text(p) for p in paths]
+        if any(t is None for t in texts):
+            odd = next(p for p, t in zip(paths, texts) if t is None)
+            out.append(f"{INPUTS[key]['label']}有 {Path(odd).suffix} 文件，工作台没有核对其中的{what}编号，请人工核对")
             continue
-        flat = re.sub(r"\s+", "", doc)
+        flat = re.sub(r"\s+", "", "".join(texts))
         missing = [i for i in ids if re.sub(r"\s+", "", i) not in flat]
         if missing:
             out.append(f"追溯整理里有 {len(missing)} 个{what}编号在{INPUTS[key]['label']}里找不到原文（Word 自动编号的除外，"
@@ -1210,7 +1379,7 @@ class DesignFlow:
             if doc == "swdd":
                 srcs = [folder / name for name, _ in module_list(task)]
                 files = [trace_path(task, "swdd")]
-            elif task["kind"] == TRACE_ONLY:
+            elif is_trace(task["kind"]):
                 srcs, files = [], [trace_path(task, doc)]
             else:
                 names = out_names(task, doc)
@@ -1296,7 +1465,8 @@ class DesignFlow:
             return
         task.setdefault("results", {})[doc] = {
             "md": md.as_posix(), "summary": data.get("summary", ""), "tbd": data.get("tbd_count", 0),
-            "new_gaps": data.get("new_gaps") or [], "agent_gates": data.get("gates", ""), "notes": data.get("notes", "")}
+            "new_gaps": data.get("new_gaps") or [], "conflicts": data.get("conflicts") or [],
+            "agent_gates": data.get("gates", ""), "notes": data.get("notes", "")}
         docs = docs_of(task["kind"])
         nxt = GEN[docs[docs.index(doc) + 1]] if doc != docs[-1] else "export"
         self.store.transition(task, nxt, "orchestrator", f"{DOC_NAME[doc]}已生成：{md.name}")
@@ -1362,22 +1532,27 @@ class DesignFlow:
     def _step_trace(self, task: dict[str, Any]) -> None:
         """只生成追溯矩阵: the agent writes down the links the documents have (runs/<编号>/trace_source.md); every ID in
         it is then looked up in its document, so an ID the documents do not have is reported, not trusted."""
-        did, step = task["id"], "gen_trace"
+        did, step, kind = task["id"], "gen_trace", task["kind"]
+        doc = TRACE_KINDS[kind]
         d = self.runs / did
         d.mkdir(parents=True, exist_ok=True)
         try:
-            Path(out_dir(task, "srs")).mkdir(parents=True, exist_ok=True)
+            Path(out_dir(task, doc)).mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            self._fail(task, step, f"不能创建输出目录 {out_dir(task, 'srs')}：{e}")
+            self._fail(task, step, f"不能创建输出目录 {out_dir(task, doc)}：{e}")
             return
-        md = d / "trace_source.md"
-        md.unlink(missing_ok=True)                    # never a result of an earlier run
+        md = trace_source_path(task, d)
+        if md.is_dir():                               # never a result of an earlier run
+            shutil.rmtree(md)
+        md.unlink(missing_ok=True)
+        if kind == SWDD_TRACE:
+            md.mkdir(parents=True)
         job_path = d / "trace_job.json"
         job_path.write_text(json.dumps(build_trace_job(task, d), ensure_ascii=False, indent=2), encoding="utf-8")
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
         started = now_iso()
-        res = self._call(task, step, "srs", job_path, d / f"{step}.{n}", prompt=trace_prompt(task, job_path, md),
-                         schema=TRACE_SCHEMA, workdir=d)
+        res = self._call(task, step, doc, job_path, d / f"{step}.{n}", prompt=trace_prompt(task, job_path, md),
+                         schema=TRACE_SCHEMAS[kind], workdir=d)
         task = self.store.load(did)
         task["runs"].append({"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
@@ -1387,18 +1562,21 @@ class DesignFlow:
         if not res.ok:
             self._fail(task, step, f"整理追溯关系失败：{res.error_kind or ''} {res.error or ''}".strip())
             return
-        if not md.is_file():
+        if not (md.is_file() or (md.is_dir() and any(md.rglob("*.md")))):
             self._fail(task, step, f"agent 报告完成，但没有找到追溯整理文件 {md.as_posix()}")
             return
         data = res.data or {}
-        task.setdefault("results", {})["srs"] = {
+        task.setdefault("results", {})[doc] = {
             "trace_source": md.as_posix(), "summary": data.get("summary", ""), "notes": data.get("notes", ""),
-            "counts": {k: data.get(k, 0) for k in ("software_requirements", "system_requirements",
-                                                  "system_architecture", "linked")},
-            "source_warnings": check_trace_source(md, task.get("inputs") or {})}
-        self.store.transition(task, "export", "orchestrator",
-                              f"追溯关系已整理：软件需求 {data.get('software_requirements', 0)} 条，"
-                              f"其中写了覆盖关系的 {data.get('linked', 0)} 条")
+            "counts": {k: data.get(k, 0) for k in TRACE_COUNTS[kind]},
+            "source_warnings": check_trace_source(md, task.get("inputs") or {}, kind)}
+        done = {TRACE_ONLY: f"软件需求 {data.get('software_requirements', 0)} 条，"
+                            f"其中写了覆盖关系的 {data.get('linked', 0)} 条",
+                SAD_TRACE: f"软件需求 {data.get('software_requirements', 0)} 条，分配到组件的 {data.get('linked', 0)} 条；"
+                           f"组件 {data.get('components', 0)} 个",
+                SWDD_TRACE: f"{data.get('modules', 0)} 个模块，单元 {data.get('units', 0)} 个，"
+                            f"写明所属组件的 {data.get('linked', 0)} 个"}[kind]
+        self.store.transition(task, "export", "orchestrator", f"追溯关系已整理：{done}")
 
     def _step_revise(self, task: dict[str, Any]) -> None:
         """验收不通过: the agent changes the documents it wrote as the latest feedback says; then export checks and
@@ -1418,7 +1596,7 @@ class DesignFlow:
         job_path.write_text(json.dumps(build_revise_job(task), ensure_ascii=False, indent=2), encoding="utf-8")
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
         started = now_iso()
-        workdir = d if task["kind"] == TRACE_ONLY else Path(out_dir(task, docs_of(task["kind"])[0]))
+        workdir = d if is_trace(task["kind"]) else Path(out_dir(task, docs_of(task["kind"])[0]))
         images = [f for f in fb.get("files") or [] if Path(f).suffix.lower() in IMAGE_EXTS and Path(f).is_file()]
         res = self._call(task, step, docs[0]["doc"] if docs[0]["doc"] in DOC_SKILL else "srs", job_path,
                          d / f"{step}.{n}", prompt=revise_prompt(task, job_path), schema=REVISE_SCHEMA,
@@ -1435,9 +1613,10 @@ class DesignFlow:
         data = res.data or {}
         task["feedback"][-1]["reply"] = {k: data.get(k) or ([] if k in ("changes", "not_done") else "")
                                          for k in ("summary", "changes", "not_done", "notes")}
-        if task["kind"] == TRACE_ONLY:                # the IDs are looked up in their documents again
-            src = task["results"]["srs"]
-            src["source_warnings"] = check_trace_source(Path(src["trace_source"]), task.get("inputs") or {})
+        if is_trace(task["kind"]):                    # the IDs are looked up in their documents again
+            src = task["results"][TRACE_KINDS[task["kind"]]]
+            src["source_warnings"] = check_trace_source(Path(src["trace_source"]), task.get("inputs") or {},
+                                                        task["kind"])
         self.store.transition(task, "export", "orchestrator",
                               f"已按第 {fb['round']} 轮意见修改：{data.get('summary', '')}".rstrip("："))
 
@@ -1475,7 +1654,7 @@ class DesignFlow:
         if task.get("word"):
             path_first, puml_problem = self.scripts.plantuml()
         for doc in docs_of(task["kind"]):
-            if task["kind"] == TRACE_ONLY:            # no document of its own: the matrix only
+            if is_trace(task["kind"]):                # no document of its own: the matrix only
                 continue
             if doc == "swdd":
                 problems += self._export_swdd(task, path_first, puml_problem)
@@ -1530,7 +1709,7 @@ class DesignFlow:
                 problems.append(f"{DOC_NAME[doc]}生成 Word 失败：{out[-400:]}")
                 continue
             res["docx"], res["render_warnings"] = docx.as_posix(), warn[:20]
-        if (task.get("trace") or task["kind"] == TRACE_ONLY) and not problems:
+        if (task.get("trace") or is_trace(task["kind"])) and not problems:
             problems += self._export_trace(task)
         self.store.save(task)
         if problems:
@@ -1538,7 +1717,7 @@ class DesignFlow:
             return
         task.pop("accept_error", None)
         where = ("；".join(f"{DOC_NAME[d]}到 {out_dir(task, d)}" for d in docs_of(task["kind"]))
-                 if task["kind"] != TRACE_ONLY else f"追溯矩阵到 {out_dir(task, 'srs')}")
+                 if not is_trace(task["kind"]) else f"追溯矩阵到 {out_dir(task, docs_of(task['kind'])[0])}")
         rounds = len(task.get("feedback") or [])
         self.store.transition(task, "review", "orchestrator",
                               (f"第 {rounds} 轮修改已输出" if rounds else "已输出") + f"{where}；等待人工验收")
@@ -1549,6 +1728,13 @@ class DesignFlow:
         task = self.store.load(did)
         if task["status"] != "review":
             raise ActionError(f"{did} 不在待验收状态")
+        items = conflict_items(task)
+        open_ = [c for c in items if not c["choice"]]
+        if open_:
+            raise ActionError(f"还有 {len(open_)} 处输入冲突没有确认：请在「需要确认的冲突」里逐条确认，再验收通过")
+        change = [c for c in items if c["choice"] == "change" and not c["applied"]]
+        if change:
+            raise ActionError(f"有 {len(change)} 处冲突选了「需要修改」：请点「提交确认」让 agent 修改，改完再验收")
         problems = self._publish(task)
         if problems:
             task["accept_error"] = "；".join(problems)
@@ -1558,6 +1744,9 @@ class DesignFlow:
         pub = (task.get("results") or {}).get("published") or {}
         rounds = len(task.get("feedback") or [])
         done = "验收通过" + (f"（修改 {rounds} 轮）" if rounds else "") + (f"：{note}" if note else "")
+        if items:
+            kept = sum(1 for c in items if c["choice"] == "ok")
+            done += f"；输入冲突 {len(items)} 处已确认（保持 {kept} 处，修改 {len(items) - kept} 处）"
         if pub.get("commit"):
             done += f"；已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + (pub.get("push_note") or "")
         elif pub.get("files"):
@@ -1567,6 +1756,39 @@ class DesignFlow:
             done += "；已登记到项目信息：" + "、".join(pub["registered"])
         self.store.transition(task, "done", "human", done)
         return done
+
+    def confirm_conflicts(self, did: str, choices: dict[str, dict[str, str]]) -> str:
+        """需要确认的冲突 (user request 2026-12-25): each conflict between the inputs is kept as written ("ok") or
+        changed ("change", with what it should say). The changes become one round of feedback for the agent; the
+        task waits for acceptance again afterwards."""
+        task = self.store.load(did)
+        if task["status"] != "review":
+            raise ActionError(f"{did} 不在待验收状态")
+        items = {c["key"]: c for c in conflict_items(task)}
+        review = task.setdefault("conflict_review", {})
+        for key, ch in (choices or {}).items():
+            if key not in items or items[key]["applied"]:
+                continue
+            choice, text = (ch or {}).get("choice") or "", ((ch or {}).get("text") or "").strip()
+            if choice == "change" and not text:
+                raise ActionError(f"「{items[key]['item']}」选了需要修改：请写明要改成什么")
+            if choice in ("ok", "change"):
+                review[key] = {"choice": choice, "text": text if choice == "change" else ""}
+        self.store.save(task)
+        change = [c for c in conflict_items(task) if c["choice"] == "change" and not c["applied"]]
+        open_ = sum(1 for c in conflict_items(task) if not c["choice"])
+        if not change:
+            return "已保存确认" + (f"，还有 {open_} 处没有确认" if open_ else "，冲突全部确认，可以验收通过")
+        if open_:
+            raise ActionError(f"已保存；还有 {open_} 处冲突没有确认：全部确认后再提交，agent 才会按确认结果修改")
+        text = "以下输入冲突，验收人确认要修改（其余冲突保持文档现在的写法）：\n" + "\n".join(
+            f"- {c['label']} · {c['item']}：改为 {c['text']}"
+            + (f"（代码：{c['code']}）" if c["code"] else "") for c in change)
+        n = len(task.get("feedback") or []) + 1
+        for c in change:
+            review[c["key"]]["applied"] = n
+        self.store.save(task)
+        return self.feedback(did, text)
 
     def feedback(self, did: str, text: str, files: list[tuple[str, bytes]] | None = None) -> str:
         """验收不通过 with feedback (user request 2026-12-25): the text and its files (runs/<编号>/feedback/<轮>/) go to
@@ -1617,7 +1839,7 @@ class DesignFlow:
                     out.append(Path(res[k]))
             if (res.get("trace") or {}).get("xlsx"):
                 out.append(Path(res["trace"]["xlsx"]))
-            if task["kind"] == TRACE_ONLY:                # the SRS's pictures are not this task's
+            if is_trace(task["kind"]):                    # the SRS's / SAD's pictures are not this task's
                 continue
             img = Path(out_dir(task, doc)) / out_names(task, doc)["images_dir"]
             out += [f for f in img.rglob("*") if f.is_file()] if img.is_dir() else []
@@ -1642,7 +1864,7 @@ class DesignFlow:
         task.setdefault("results", {})["published"] = pub
         if not files or not branch:
             return []
-        message = f"[req-pipeline] {task['id']} 更新" + ("软件需求追溯矩阵" if task["kind"] == TRACE_ONLY
+        message = f"[req-pipeline] {task['id']} 更新" + (KIND_TITLE[task["kind"]] if is_trace(task["kind"])
                                                           else "、".join(DOC_NAME[d] for d in docs_of(task["kind"])))
         try:
             before = gitops.rev(repo, branch)
@@ -1660,7 +1882,7 @@ class DesignFlow:
         docs = dict(p.get("docs") or {})
         # 只生成追溯矩阵 changes no SRS: nothing to register, and the project's fingerprint (docs.commit) stays, so
         # development items in progress do not start over
-        writes_docs = task["kind"] != TRACE_ONLY
+        writes_docs = not is_trace(task["kind"])
         for doc in ("srs", "sad"):
             if writes_docs and doc in docs_of(task["kind"]) and not docs.get(doc):
                 rel = projects.relative_in(root, (task["results"].get(doc) or {}).get("md") or "")
@@ -1718,16 +1940,21 @@ class DesignFlow:
                 problems.append(f"没有选{INPUTS[key]['label']}，不能生成追溯矩阵")
                 continue
             xlsx = trace_path(task, doc)
+            trace_only = is_trace(task["kind"])
             if doc == "swdd":
                 res = results.setdefault("swdd", {})
-                args = ["--swdd-root", out_dir(task, "swdd")]
+                src = res.get("trace_source") if trace_only else ""
+                args = ["--swdd-root", src or out_dir(task, "swdd")]
                 sad = next(iter((inputs.get("sad_doc") or {}).get("paths") or []), "")
+                if trace_only:                            # the SAD's components as the agent copied them
+                    comps = Path(src or "") / "sad_components.md"
+                    sad = comps.as_posix() if comps.is_file() else ""
                 if sad.lower().endswith(".md"):
                     args += ["--sad", sad]
             else:
                 res = results.get(doc) or {}
-                src = res.get("trace_source") if task["kind"] == TRACE_ONLY else res.get("md", "")
-                args = [src or ""] if doc == "srs" else ["--sad", res.get("md", "")]
+                src = res.get("trace_source") if trace_only else res.get("md", "")
+                args = [src or ""] if doc == "srs" else ["--sad", src or ""]
                 if doc == "sad":
                     srs = (results.get("srs") or {}).get("md") or next(iter((inputs.get("srs") or {}).get("paths") or []), "")
                     if srs.lower().endswith(".md"):
@@ -1802,6 +2029,7 @@ class DesignFlow:
             raise ActionError("；".join(problems))
         task["results"] = {}                          # a new run (a done SWDD module would otherwise be skipped)
         task["feedback"] = []                         # earlier feedback was about the documents of the earlier run
+        task["conflict_review"] = {}                  # and so were the confirmed conflicts
         task.pop("accept_error", None)
         if remember:
             save_decisions(self.h, scope_key(task), {k: v for k, v in decisions.items() if k in DECISIONS})

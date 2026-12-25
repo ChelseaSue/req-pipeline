@@ -84,6 +84,8 @@ def design_items(h: Home, repo: Path) -> list[str]:
                 "trace": {"xlsx": md.with_suffix(".xlsx").as_posix(), "lines": ["系统需求 3 条，已追溯 2，覆盖率 66.7%"],
                           "gaps": ["系统需求 SR-01-003 未追溯到软件需求"], "gap_count": 1, "warnings": ["引用了清单里没有的 SR-9"]},
                 "md": md.as_posix(), "docx": "", "tbd": 1, "summary": "生成了",
+                "conflicts": [{"item": "SWR-001 超时", "code": "app.c:Timeout() 用 500 ms",
+                               "document": "系统需求 SR-01-001 写 300 ms", "adopted": "按代码写 500 ms"}],
                                                  "new_gaps": [{"item": "通信矩阵", "impact": "3.5"}]}}}),
             ("sad", "done", {"results": {"sad": {"md": md.as_posix(), "tbd": 0, "gates": [
                 {"name": "双向追溯", "ok": False, "output": "未覆盖 2 条"}, {"name": "分层自洽", "ok": True, "output": ""}]}}}),
@@ -118,6 +120,19 @@ def design_items(h: Home, repo: Path) -> list[str]:
         if status != "draft":
             s.transition(t, status, "orchestrator", f"to {status}")
         ids.append(t["id"])
+    # 软件详细设计 → 只生成追溯矩阵 (2026-12-25): one 追溯整理 per module
+    tdir = repo / "runs-demo" / "trace_source"
+    (tdir / "ModA").mkdir(parents=True, exist_ok=True)
+    (tdir / "ModA" / "ModA_Software_Detailed_Design_trace.md").write_text("| Unit ID | Unit name |\n", encoding="utf-8")
+    t = s.create(kind="swdd_trace", title="swdd_trace-done", project="demo", root=str(repo), word=False, trace=True,
+                 inputs={"swdd_docs": {"paths": [md.as_posix()], "candidates": [], "source": "脚本匹配"}},
+                 output_dirs={"swdd": (repo / "design").as_posix()})
+    t["results"] = {"swdd": {"trace_source": tdir.as_posix(), "summary": "整理了 1 个模块", "notes": "",
+                             "source_warnings": [], "trace": {"xlsx": md.with_suffix(".xlsx").as_posix(),
+                                                              "lines": ["架构组件 1 个，已有详设 1"], "gaps": [],
+                                                              "gap_count": 0, "warnings": []}}}
+    s.transition(t, "done", "orchestrator", "to done")
+    ids.append(t["id"])
     # 只生成追溯矩阵 (2026-12-24): running (the step clock, actions in words) and done
     src = repo / "runs-demo" / "trace_source.md"
     src.parent.mkdir(parents=True, exist_ok=True)
@@ -137,7 +152,9 @@ def design_items(h: Home, repo: Path) -> list[str]:
     shot.write_bytes(b"\x89PNG")
     t = s.create(kind="srs", title="srs-review", project="demo", root=str(repo), word=False, inputs={},
                  output_dir=(repo / "design").as_posix())
-    t.update(results={"srs": {"md": md.as_posix(), "tbd": 1, "summary": "生成了"}},
+    t.update(results={"srs": {"md": md.as_posix(), "tbd": 1, "summary": "生成了", "conflicts": [
+                 {"item": "SWR-003 重试次数", "code": "com.c:Retry() 3 次", "document": "系统架构 SA-2 写 5 次",
+                  "adopted": "按代码写 3 次"}]}},
              feedback=[{"round": 1, "text": "3.2 节超时改为 500 ms", "files": [shot.as_posix()], "time": "2026-12-25T10:00:00+08:00",
                         "reply": {"summary": "改了 3.2 节", "changes": ["SRS 3.2 SWR-012：超时 500 ms"],
                                   "not_done": ["4.1 节的 CAN 表：输入里没有通信矩阵"], "notes": ""}}],
@@ -326,6 +343,7 @@ PAGES = ["/", "/?tab=history", "/?tab=current&status=blocked", "/new", "/new?kin
          "/design", "/design?status=draft&days=", "/design/new", "/design/new/srs", "/design/new/sad",
          "/design/new/joint", "/design/new/joint?from=DS-001", "/design/new/srs?from=DS-001&edit=1",
          "/design/new/swdd", "/design/new/swdd?from=DS-010&edit=1", "/design?kind=swdd", "/design/new/srs_trace",
+         "/design/new/sad_trace", "/design/new/swdd_trace",
          "/verify", "/verify/new", "/verify/new/ut", "/verify/new/it", "/verify/new/qt", "/verify/new/xx",
          "/verify/new/ut?from=UT-001&edit=1", "/verify/new/it?from=IT-001&edit=1", "/verify/new/it?from=IT-003",
          "/?board=verify", "/?board=verify&kind=ut", "/integrate", "/integrate/new", "/integrate/new?from=IN-001&edit=1",
@@ -430,7 +448,9 @@ def test_a_design_task_waits_for_acceptance_and_takes_feedback(server):
     body = get(base + f"/design/{did}")[1]
     for text in ("待验收", "验收通过", "有问题：填写反馈意见", "提交意见并修改", "粘贴截图", "人工验收",
                  "验收记录（1 轮意见）", "3.2 节超时改为 500 ms", "截图.png", "SWR-012：超时 500 ms",
-                 "没有照做：4.1 节的 CAN 表", "没有提交", "取消任务"):
+                 "没有照做：4.1 节的 CAN 表", "没有提交", "取消任务",
+                 # 需要确认的冲突 (2026-12-25): each one kept or changed before acceptance
+                 "需要确认的冲突（1 处）", "SWR-003 重试次数", "系统架构 SA-2 写 5 次", "确认（保持现在的写法）", "提交确认"):
         assert text in body, text
     listing = get(base + "/?board=design")[1]
     assert "待验收" in listing and "已修改 1 轮" in listing
@@ -590,3 +610,28 @@ def test_project_documents_are_named_plainly_and_the_boards_read_them_from_proje
     integ = get(base + "/integrate/new")[1]
     assert "所属工程" in integ and "工程仓库" in integ and "去项目信息登记" in integ
     assert "所属工程" in get(base + "/new")[1]
+
+
+def test_architecture_and_detailed_design_can_make_only_their_trace_matrix(server):
+    """User request 2026-12-25: 软件架构设计 / 软件详细设计 can make only their 追溯矩阵 too; the greyed Markdown box says
+    why it cannot be unticked (lesson 120); the places where the code and the other documents differ are listed."""
+    base, ids, _ = server
+    for doc in ("sad", "swdd"):
+        body = get(base + f"/design/new/{doc}")[1]
+        assert "生成内容" in body and "只生成追溯矩阵" in body and "Markdown 是文档本身" in body
+    body = get(base + "/design/new/sad_trace")[1]
+    for text in ("软件需求规范 SRS", "软件架构设计 SAD", "软件架构追溯矩阵模板", "追溯矩阵（.xlsx）", "SRS 和 SAD"):
+        assert text in body, text
+    assert "Word（.docx）" not in body and "范围决定" not in body and "用于核对设计偏差" not in body
+    body = get(base + "/design/new/swdd_trace")[1]
+    for text in ("软件详细设计 SWDD", "软件详细设计追溯矩阵模板", "文档前缀", "所属组件"):
+        assert text in body, text
+    assert "模块（源码目录）" not in body
+    sw = next(i for i in ids if i.startswith("DS-") and "swdd_trace-done" in get(base + f"/design/{i}")[1])
+    body = get(base + f"/design/{sw}")[1]
+    for text in ("软件详细设计追溯矩阵", "ModA_Software_Detailed_Design_trace.md", "/swdd-generator（追溯整理）"):
+        assert text in body, text
+    srs = next(i for i in ids if i.startswith("DS-") and "srs-done" in get(base + f"/design/{i}")[1])
+    body = get(base + f"/design/{srs}")[1]
+    assert "需要确认的冲突（1 处）" in body and "app.c:Timeout() 用 500 ms" in body and "1 处待确认" in body
+    assert "已有源码目录" in get(base + "/design/new/srs")[1]

@@ -149,6 +149,29 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
         return AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={
             "md_path": md.as_posix(), "summary": "（假）整理追溯关系", "software_requirements": 1,
             "system_requirements": 1, "system_architecture": 0, "linked": 1, "notes": ""})
+    if job["doc"] == "sad_trace":                  # one requirement allocated to one component
+        md = Path(job["output"]["md"])
+        md.write_text("\n".join([
+            "# 追溯整理（假）", "", "## 组件", "", "| 组件ID | 组件名 | 实现需求 | 出处 |", "|---|---|---|---|",
+            "| FAKE_SWC_APP | 假组件 | FAKE_SRS_APP_001 | 7.2.3 |", "", "## 需求分配", "",
+            "| 需求 ID | 标题 | 实现组件ID | 出处 |", "|---|---|---|---|", "| FAKE_SRS_APP_001 | 假需求 | FAKE_SWC_APP | 10 |"]) + "\n",
+            encoding="utf-8")
+        return AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={
+            "md_path": md.as_posix(), "summary": "（假）整理需求分配", "software_requirements": 1, "components": 1,
+            "linked": 1, "notes": ""})
+    if job["doc"] == "swdd_trace":                 # one module, one unit of one component
+        out = Path(job["output"]["dir"])
+        (out / "ModA").mkdir(parents=True, exist_ok=True)
+        (out / "ModA" / "ModA_Software_Detailed_Design_trace.md").write_text("\n".join([
+            "# ModA（假）", "", "| Unit ID | Unit name |", "|---|---|", "| FAKE_SWDD_ModA_001 | ModA_Init |", "",
+            "| SAD Component ID | SAD Component Name | Unit ID | Unit Name |", "|---|---|---|---|",
+            "| FAKE_SWC_APP | 假组件 | FAKE_SWDD_ModA_001 | ModA_Init |"]) + "\n", encoding="utf-8")
+        (out / "sad_components.md").write_text("\n".join([
+            "| 组件ID | 组件名 | 实现需求 |", "|---|---|---|", "| FAKE_SWC_APP | 假组件 | FAKE_SRS_APP_001 |"]) + "\n",
+            encoding="utf-8")
+        return AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={
+            "md_path": out.as_posix(), "summary": "（假）整理单元的所属组件", "modules": 1, "units": 1,
+            "components": 1, "linked": 1, "notes": ""})
     out = Path(job["output"]["dir"]) / job["output"]["md"]
     out.parent.mkdir(parents=True, exist_ok=True)
     tbd = [d for d in job["decisions"] if d["choice"] == "tbd"]
@@ -156,9 +179,9 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
             "", "## 待补充", *[f"- {d['label']}：【TBD-待补充：{d['label']}】" for d in tbd], "", *_fake_trace(job)]
     out.write_text("\n".join(body) + "\n", encoding="utf-8")
     data = {"md_path": out.as_posix(), "summary": f"（假）生成 {job['doc'].upper()}", "tbd_count": len(tbd),
-            "new_gaps": [], "gates": "（假）通过" if job["doc"] == "sad" else "", "notes": ""}
+            "new_gaps": [], "conflicts": [], "gates": "（假）通过" if job["doc"] == "sad" else "", "notes": ""}
     if job["doc"] == "swdd":                       # one module per run: SWDD_SCHEMA
-        data = {k: v for k, v in data.items() if k != "gates"}
+        data = {k: v for k, v in data.items() if k not in ("gates", "conflicts")}
         data.update(summary=f"（假）生成模块 {job['module']['name']} 的 SWDD", units=1, deviations=[])
     return AgentResult(ok=True, data=data, attempts=1, duration_s=1.0, logs=[])
 
