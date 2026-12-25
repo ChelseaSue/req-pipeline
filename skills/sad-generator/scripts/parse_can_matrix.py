@@ -7,7 +7,7 @@ actual CAN signals it uses. The SRS already transcribed these into prose tables,
 matrix directly is more reliable and—crucially—recovers the per-node send/receive direction (the
 `*_Node` columns hold 'S'/'R'), which tells you which way each arrow points in a sequence diagram.
 
-Layout assumed (standard NIO-style matrix, one header row, columns by Chinese header keyword, robust
+Layout assumed (standard OEM-style matrix, one header row, columns by Chinese header keyword, robust
 to column reordering): a message row carries 报文名称/标识符/周期/长度 and the node S·R columns; the
 signal rows beneath it (blank message cells) carry 信号名称/描述/起始字节/起始位/长度/精度/偏移/范围/单位.
 Each node column header (anything not in the known column set, e.g. OXY_Node / AC_Node) is treated as a
