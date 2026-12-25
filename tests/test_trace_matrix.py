@@ -302,9 +302,13 @@ def test_srs_matrix_names_this_project_and_tells_linked_from_acceptable(tmp_path
     assert "关联需求含待确认项：P-SWRD-X-PWR-00001" in rows(out["与系统需求正向Fwd"])[0][-1]
     assert "不计入统计" in rows(out["与系统需求反向Bwd"])[1][-1]
     # generated again for the same version: the line is updated, not repeated
-    run("srs-generator", srs, "--template", tmp_path / "o.xlsx", "--out", tmp_path / "o2.xlsx", "--project", "HOD P")
+    # (a project name with a space, only the subtitle changed: no warning, the title is not cut — 2026-12-25)
+    code, res2 = run("srs-generator", srs, "--template", tmp_path / "o.xlsx", "--out", tmp_path / "o2.xlsx",
+                     "--project", "HOD P", "--subtitle", "SRS V0.2b")
+    assert code == 0 and not any("模板封面" in w for w in res2["warnings"])
     h2 = openpyxl.load_workbook(tmp_path / "o2.xlsx")["修订履历Revision History"]
     assert h2["C5"].value == "V0.2" and h2["B6"].value in (None, "")
+    assert (h2["B1"].value, h2["B2"].value) == ("HOD P 软件需求追溯矩阵", "SRS V0.2b")
 
 
 def test_srs_word_file_takes_the_revision_history_from_the_markdown(tmp_path):

@@ -413,14 +413,14 @@ def test_only_the_trace_matrix_can_be_made_for_an_srs(server):
 
 
 def test_a_project_with_functional_safety_gives_its_safety_design_requirements(server):
-    """User request 2026-12-25: 软件需求 tasks take an optional 功能安全设计要求; chosen, it settles HARA / ASIL."""
+    """User request 2026-12-25: 软件需求 tasks take an optional 功能安全设计要求, and HARA / ASIL is decided in its row
+    (标 TBD / 本期不涉及 without a file), no longer a second time under 范围决定; architecture alone keeps HARA."""
     base, ids, _ = server
     body = get(base + "/design/new/srs")[1]
-    assert "功能安全设计要求" in body and "按范围决定「功能安全 HARA / ASIL」处理" in body
-    assert "功能安全设计要求" not in get(base + "/design/new/sad")[1]
-    draft = next(i for i in ids if i.startswith("DS-"))
-    body = get(base + f"/design/new/srs?from={draft}&edit=1")[1]
-    assert "已提供（见输入里的「功能安全设计要求」）" in body
+    assert "功能安全设计要求" in body and "本期不涉及即 ASIL 填 NA" in body and "功能安全 HARA / ASIL" not in body
+    body = get(base + "/design/new/sad")[1]
+    assert "功能安全设计要求" not in body and "功能安全 HARA / ASIL" in body
+    assert "芯片规格说明书" in get(base + "/design/new/srs")[1] and "芯片规格说明书" not in body
 
 
 def test_a_design_task_waits_for_acceptance_and_takes_feedback(server):

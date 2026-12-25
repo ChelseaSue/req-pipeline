@@ -26,7 +26,8 @@ def git(repo: Path, *args: str) -> str:
 def setup(tmp_path: Path, docs: dict, page: bool = True):
     repo = tmp_path / "fw"
     for rel, text in {"src/ModA/moda.c": "int a;\n", "docs/SRS.md": "# SRS 上一版\nSWR-001\n",
-                      "docs/SAD.md": "# SAD 上一版\n", "系统需求/SYS-001 系统功能需求.docx": "x"}.items():
+                      "docs/SAD.md": "# SAD 上一版\n", "系统需求/SYS-001 系统功能需求.docx": "x",
+                      "芯片/MCU 参考手册.pdf": "x"}.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text, encoding="utf-8")
     git(repo.parent, "init", "-q", "-b", "main", str(repo))

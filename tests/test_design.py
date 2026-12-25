@@ -7,8 +7,9 @@ import pytest
 from orchestrator import control
 from orchestrator.agents import AgentResult
 from orchestrator.config import Home
-from orchestrator.design import (INPUTS, DesignFlow, DesignStore, ActionError, gap_rows, load_decisions, merge_scan,
-                                 plantuml_shim, problems_before_start, scan)
+from orchestrator import design as dz
+from orchestrator.design import (INPUTS, DesignFlow, DesignStore, ActionError, gap_rows, input_keys, load_decisions,
+                                 merge_scan, plantuml_shim, problems_before_start, required_inputs, scan)
 from orchestrator.fake import FakeExecutor, fake_design_runner
 from orchestrator.machine import Workflow
 from orchestrator.scheduler import Scheduler
@@ -17,7 +18,7 @@ from orchestrator.store import Store
 
 def project_dir(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
-    for rel in ("系统需求/SYS-001 系统功能需求.docx", "软件需求/软件需求规范模板.docx",
+    for rel in ("系统需求/SYS-001 系统功能需求.docx", "芯片/MCU 参考手册.pdf", "软件需求/软件需求规范模板.docx",
                 "软件架构/软件架构设计规格说明书.doc", "软件需求/软件需求分析指南.doc", "通信矩阵/CAN_Matrix.xlsx", "HSI/端口定义.xlsx",
                 "src/main.c"):
         p = root / rel
@@ -109,6 +110,19 @@ def test_scan_finds_inputs_with_the_skills_scripts_and_keeps_hand_picked_files(e
     two = merge_scan({}, {**ins, "system_req": ["a.docx", "b.docx"]})
     assert two["system_req"]["paths"] == [] and two["system_req"]["candidates"] == ["a.docx", "b.docx"]   # no guessing
     assert "目录不存在" in scan("srs", tmp_path / "nope")["error"]
+
+
+def test_the_chip_specification_is_required_for_software_requirements_only(env):
+    """User request 2026-12-25: 芯片规格说明书 is a required input of the software requirements tasks."""
+    h, root, store, flow, _ = env
+    assert scan("srs", root)["inputs"]["chip_spec"] == [(root / "芯片/MCU 参考手册.pdf").as_posix()]
+    for kind in ("srs", "joint"):
+        assert "chip_spec" in required_inputs(kind, False)
+    for kind in ("sad", "swdd", dz.TRACE_ONLY):
+        assert "chip_spec" not in input_keys(kind)
+    task = make_task(store, root, kind="srs")
+    task["inputs"]["chip_spec"] = {"paths": [], "candidates": [], "source": ""}
+    assert "缺少必需输入：芯片规格说明书" in problems_before_start(task)
 
 
 def test_gaps_block_start_until_required_inputs_and_decisions_are_there(env):

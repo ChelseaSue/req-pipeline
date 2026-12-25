@@ -443,8 +443,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         # decision 2026-12-19)
                         choosable = (not paths and len(cands) <= 1 and key not in required
                                      and not dz.missing_text(kind, key) and kind != "swdd")
-                        choice = (st["decisions"].get(key) or {}).get("choice")
-                        choice = choice if choice in ("tbd", "na") else "tbd"
+                        choice = dz.input_choice(st["decisions"], key)   # 功能安全设计要求: HARA decided here
                         with ui.element("tr"):
                             with ui.element("td"):
                                 ui.label(spec["label"] + (" *" if key in required else "")).classes("font-bold wb-nowrap")
@@ -603,12 +602,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                 ui.label(r["label"]).classes("font-bold wb-nowrap")
                             with ui.element("td").style("min-width:300px"):
                                 opts = {"tbd": "标 TBD", "na": "本期不涉及", "decision": "填写决策"}
-                                if r["choice"] == "provided":     # settled by a chosen input (功能安全设计要求)
-                                    w.readonly_box(f"已提供（见输入里的「{r['covered_by']}」）")
-                                else:
-                                    ui.select({"": "请选择", **opts} if not r["choice"] else opts, value=r["choice"],
-                                              on_change=lambda e, k=r["key"]: set_choice(k, e.value)).props(
-                                        "outlined dense").classes("w-full")
+                                ui.select({"": "请选择", **opts} if not r["choice"] else opts, value=r["choice"],
+                                          on_change=lambda e, k=r["key"]: set_choice(k, e.value)).props(
+                                    "outlined dense").classes("w-full")
                                 if r["choice"] == "decision":
                                     ui.input(placeholder="、".join(r.get("examples") or ()) or "写下决定",
                                              value=r["text"], on_change=lambda e, k=r["key"]: set_text(k, e.value or "")

@@ -282,11 +282,11 @@ def add_revision(wb, version: str = "V0.1", change: str = "", status: str = "草
 
 def fill_cover(wb, project: str, subtitle: str = "") -> list[str]:
     """Write the project name (and a subtitle line such as `SRS V0.3 / Sys V0.2`) on the cover and above the
-    revision history, keeping the template's title lines (…追溯矩阵 / …Traceability Matrix). Returns the old
-    lines that named something else — a sign that the "template" was another project's matrix."""
+    revision history, keeping the template's title (…追溯矩阵 / …Traceability Matrix). Returns the project names
+    found there that differ from `project` — a sign that the "template" was another project's matrix (a changed
+    subtitle of the same project is not reported)."""
     found: list[str] = []
-    title_rx = re.compile(r"追溯矩阵|traceability\s+matrix", re.I)
-    wanted = [project] + ([subtitle] if subtitle else [])
+    title_rx = re.compile(r"[^\s]*追溯矩阵|traceability\s+matrix", re.I)
     cover = find_sheet(wb, "封面") or find_sheet(wb, "cover")
     done = False
     for row in (cover.iter_rows() if cover is not None else []):
@@ -294,28 +294,27 @@ def fill_cover(wb, project: str, subtitle: str = "") -> list[str]:
             v = c.value
             if done or not isinstance(v, str) or not title_rx.search(v):
                 continue
-            lines = [x for x in v.split("\n")]
+            lines = v.split("\n")
+            first = next(k for k, x in enumerate(lines) if title_rx.search(x))
             keep = [x for x in lines if title_rx.search(x)]
-            old = [x.strip() for x in lines if x.strip() and x not in keep]
-            found += [x for x in old if x not in wanted]
+            old_project = " ".join(x.strip() for x in lines[:first] if x.strip())
+            if old_project and old_project != project:
+                found.append(old_project)
             c.value = "\n".join([project] + keep + ([subtitle] if subtitle else []))
             done = True
     ws, head = _history_sheet(wb)
     for r in range(1, head or 1):
         for c in range(1, ws.max_column + 1):
             v = ws.cell(r, c).value
-            if not (isinstance(v, str) and title_rx.search(v)):
+            m = title_rx.search(v) if isinstance(v, str) else None
+            if not m:
                 continue
-            parts = v.strip().split(maxsplit=1)
-            title = parts[1] if len(parts) == 2 and not title_rx.search(parts[0]) else v.strip()
-            if len(parts) == 2 and parts[0] != project and not title_rx.search(parts[0]):
-                found.append(v.strip())
+            prefix, title = v[:m.start()].strip(), v[m.start():].strip()
+            if prefix and prefix != project:
+                found.append(prefix)
             ws.cell(r, c).value = f"{project} {title}"
-            nxt = ws.cell(r + 1, c) if r + 1 < head else None
-            if subtitle and nxt is not None:
-                if nxt.value not in (None, "") and str(nxt.value).strip() != subtitle:
-                    found.append(str(nxt.value).strip())
-                nxt.value = subtitle
+            if subtitle and r + 1 < head:
+                ws.cell(r + 1, c).value = subtitle
             return found
     return found
 

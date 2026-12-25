@@ -1,11 +1,13 @@
 """软件需求任务的「功能安全设计要求」(user request 2026-12-25): an optional input for projects with functional safety
-requirements; chosen, it settles the 功能安全 HARA / ASIL decision, which reaches the skill as provided."""
+requirements. The 功能安全 HARA / ASIL decision is merged into its row (user decision 2026-12-25): a file makes it
+provided, none lets the row itself choose 标 TBD / 本期不涉及; either way it reaches the skill as the `hara` decision.
+Architecture-only tasks have no such row and decide HARA under 范围决定 as before."""
 import os
 import time
 
 from orchestrator import skills_sync
-from orchestrator.design import (DesignStore, build_job, gap_rows, input_keys, merge_scan, problems_before_start,
-                                 scan)
+from orchestrator.design import (DesignStore, build_job, decision_keys, gap_rows, input_keys, merge_scan,
+                                 problems_before_start, scan)
 from orchestrator.config import Home
 from tests.test_design import project_dir
 
@@ -28,23 +30,34 @@ def test_the_safety_design_requirements_are_found_and_settle_hara(tmp_path):
     doc = (root / "功能安全" / "功能安全概念.docx").as_posix()
     assert t["inputs"]["safety_req"]["paths"] == [doc]                 # by the skill's discover_inputs.py
     rows = {r["key"]: r for r in gap_rows(t)}
-    assert rows["hara"]["choice"] == "provided" and rows["hara"]["covered_by"] == "功能安全设计要求"
-    assert not any("HARA" in p for p in problems_before_start(t))
+    assert rows["safety_req"]["choice"] == "provided" and "hara" not in rows     # one row, no second place
+    assert not any("HARA" in p or "功能安全" in p for p in problems_before_start(t))
     job = build_job(t, "srs")
     assert {"key": "safety_req", "label": "功能安全设计要求", "path": doc, "source": "脚本匹配"} in job["inputs"]
     hara = next(d for d in job["decisions"] if d["key"] == "hara")
     assert hara["choice"] == "provided" and "以它为准" in hara["text"]
 
 
-def test_without_them_hara_is_decided_as_before_and_the_skill_is_told_so(tmp_path):
+def test_without_them_the_row_decides_hara_and_the_skill_is_told_so(tmp_path):
     _, t = _task(tmp_path, "srs", safety=False)
-    t["decisions"] = {"hara": {"choice": "na", "text": ""}}
+    assert "hara" not in decision_keys("srs") and "hara" not in decision_keys("joint")
     rows = {r["key"]: r for r in gap_rows(t)}
-    assert rows["safety_req"]["state"] == "missing" and rows["hara"]["choice"] == "na"
+    assert rows["safety_req"]["state"] == "missing" and rows["safety_req"]["choice"] == "tbd"    # the default
+    t["decisions"] = {"safety_req": {"choice": "na"}}
     job = build_job(t, "srs")
     assert not any(i["key"] == "safety_req" for i in job["inputs"])
-    missing = next(d for d in job["decisions"] if d["key"] == "safety_req")
-    assert missing["text"] == "没有这份输入：ASIL 和安全需求按范围决定「功能安全 HARA / ASIL」处理"
+    assert [d for d in job["decisions"] if d["key"] in ("hara", "safety_req")] == [
+        {"key": "hara", "label": "功能安全 HARA / ASIL", "choice": "na", "text": ""}]
+    # a task or remembered choice from before the merge: its HARA choice fills the row
+    t["decisions"] = {"hara": {"choice": "na", "text": ""}}
+    assert {r["key"]: r for r in gap_rows(t)}["safety_req"]["choice"] == "na"
+
+
+def test_the_joint_architecture_step_gets_the_same_decision_and_architecture_alone_keeps_hara(tmp_path):
+    _, t = _task(tmp_path, "joint", safety=False)
+    t["decisions"] = {"safety_req": {"choice": "na"}}
+    assert next(d for d in build_job(t, "sad")["decisions"] if d["key"] == "hara")["choice"] == "na"
+    assert "hara" in decision_keys("sad")
 
 
 def test_only_software_requirement_tasks_take_them(tmp_path):

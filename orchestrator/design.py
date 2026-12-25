@@ -77,6 +77,11 @@ INPUTS: dict[str, dict[str, Any]] = {
     # software requirements only: the architecture is derived from the SRS (user decision 2026-12-19)
     "system_req": {"label": "系统需求", "docs": ("srs",), "required": ("srs",), "cats": {"srs": "system_req"},
                    "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx")},
+    # the main controller's datasheet / reference manual / safety manual (user request 2026-12-25: required for
+    # software requirements): 3.1 软件产品概览 (MCU, clock, Flash, RAM), peripheral limits, the safety manual's AoU
+    "chip_spec": {"label": "芯片规格说明书", "docs": ("srs",), "required": ("srs",), "cats": {"srs": "chip_spec"},
+                  "multi": True, "exts": (".pdf", ".docx", ".doc", ".md", ".xlsx", ".xls"),
+                  "hint": "主控芯片的数据手册、参考手册、安全手册等"},
     # missing_text: an optional row whose absence has one fixed consequence (no TBD / 本期不涉及 to choose)
     # labels name the document, not the company form number (user, 2026-12-20: the numbers mean nothing and change;
     # the company templates are recognised by their names too, doc_names.py)
@@ -105,12 +110,13 @@ INPUTS: dict[str, dict[str, Any]] = {
     "supplements": {"label": "补充资料", "docs": ("srs", "sad", "swdd"), "required": (), "cats": {}, "multi": True,
                     "missing_text": "不使用",
                     "hint": "硬件架构、外设参数、安全资料、参考样例等，手动选择"},
-    # for projects with functional safety requirements (user request 2026-12-25): safety concept / FSR / TSR; when
-    # given, the 功能安全 HARA / ASIL decision is taken from it ("covered_by" below)
+    # for projects with functional safety requirements (user request 2026-12-25): safety concept / FSR / TSR. The
+    # 功能安全 HARA / ASIL decision is merged into this row (user decision 2026-12-25, "merged_into" below): without a
+    # file the row itself offers 标 TBD / 本期不涉及, and the skill gets it as the `hara` decision
     "safety_req": {"label": "功能安全设计要求", "docs": ("srs",), "required": (), "cats": {"srs": "safety_req"},
                    "multi": True, "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx", ".xls"),
-                   "missing_text": "ASIL 和安全需求按范围决定「功能安全 HARA / ASIL」处理",
-                   "hint": "功能安全概念、功能 / 技术安全需求（FSR / TSR）等，有功能安全要求的项目选择"},
+                   "hint": "功能安全概念、功能 / 技术安全需求（FSR / TSR）；没有时：标 TBD 即 ASIL 待补充，"
+                           "本期不涉及即 ASIL 填 NA"},
     "sys_arch": {"label": "系统架构", "docs": ("srs",), "required": (), "cats": {"srs": "sys_arch"},
                  "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx"), "missing_text": "「覆盖系统架构」填 NA",
                  "hint": "用于需求的「覆盖系统架构」和追溯矩阵的系统架构两页，没有可以不选"},
@@ -140,9 +146,11 @@ FORM_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-gene
 # ------------------------------------------------------------------ gaps that are decisions, not files
 # (from the skills' references/input-checklist.md); default: what happens when nobody changes it
 DECISIONS: dict[str, dict[str, Any]] = {
-    # covered_by: an input that settles the decision when chosen (shown as 已提供, handed to the skill as provided)
-    "hara": {"label": "功能安全 HARA / ASIL", "docs": ("srs", "sad"), "default": "tbd", "covered_by": "safety_req",
-             "covered_text": "已提供功能安全设计要求，ASIL 和安全需求以它为准",
+    # merged_into: in a task that has this input row, the decision is made there (a file: provided; none: the row's
+    # 标 TBD / 本期不涉及) and is not listed under 范围决定 (user decision 2026-12-25: the two said the same thing);
+    # a task without the row (软件架构设计) decides it here as before
+    "hara": {"label": "功能安全 HARA / ASIL", "docs": ("srs", "sad"), "default": "tbd", "merged_into": "safety_req",
+             "provided_text": "已提供功能安全设计要求，ASIL 和安全需求以它为准",
              "hint": "各功能 ASIL 等级与安全机制"},
     "tara": {"label": "网络安全 TARA", "docs": ("srs",), "default": "tbd", "hint": "网络安全需求"},
     "sw_arch": {"label": "软件架构 / SWC 分解", "docs": ("srs",), "default": "tbd",
@@ -259,8 +267,25 @@ def decision_keys(kind: str, inputs: dict[str, Any] | None = None) -> list[str]:
             continue
         if v.get("needs") and not ((inputs or {}).get(v["needs"]) or {}).get("paths"):
             continue
+        if v.get("merged_into") in input_keys(kind):   # decided in that input row
+            continue
         out.append(k)
     return out
+
+
+def merged_decision(key: str) -> str:
+    """The decision made in input row `key` ('' for none): 功能安全设计要求 → hara."""
+    return next((k for k, v in DECISIONS.items() if v.get("merged_into") == key), "")
+
+
+def input_choice(decisions: dict[str, Any], key: str) -> str:
+    """标 TBD / 本期不涉及 of an input row without a file; a merged row falls back to the decision's earlier choice
+    (tasks and remembered choices from before the merge)."""
+    for k in (key, merged_decision(key)):
+        c = (decisions.get(k) or {}).get("choice") if k else None
+        if c in ("tbd", "na"):
+            return c
+    return "tbd"
 
 
 def required_inputs(kind: str, word: bool, trace: bool = False) -> list[str]:
@@ -570,8 +595,7 @@ def gap_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
             state = "several"
         else:
             state = "required" if key in required else "missing"
-        dec = decisions.get(key) or {}
-        choice = "provided" if paths else (dec.get("choice") if dec.get("choice") in ("tbd", "na") else "tbd")
+        choice = "provided" if paths else input_choice(decisions, key)
         if not paths and (missing_text(kind, key) or (kind == "swdd" and key not in required)):
             choice = "na"                               # optional, with a fixed consequence (SAD: no deviation check)
         rows.append({"key": key, "label": spec["label"], "stage": stage, "state": state, "paths": paths,
@@ -582,13 +606,8 @@ def gap_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
         spec, dec = DECISIONS[key], decisions.get(key) or {}
         choice = dec.get("choice") or spec["default"]
         text = dec.get("text", spec.get("default_text", "")) if choice == "decision" else dec.get("text", "")
-        cover = spec.get("covered_by")
-        covered = bool(cover and cover in input_keys(kind) and (inputs.get(cover) or {}).get("paths"))
-        if covered:                                  # the document is chosen: nothing left to decide
-            choice, text = "provided", spec["covered_text"]
         rows.append({"key": key, "label": spec["label"], "stage": _stage(kind, spec["docs"]),
-                     "state": "provided" if covered else ("decide" if not choice else "decision"),
-                     "choice": choice, "text": text, "covered_by": INPUTS[cover]["label"] if covered else "",
+                     "state": "decide" if not choice else "decision", "choice": choice, "text": text,
                      "hint": spec.get("hint", ""), "examples": spec.get("examples", ()), "kind": "decision"})
     return rows
 
@@ -831,6 +850,13 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
     for r in gap_rows(task):
         if r["kind"] == "decision" and doc in DECISIONS[r["key"]]["docs"]:
             job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]})
+        elif r["kind"] == "input" and merged_decision(r["key"]) and task["kind"] != TRACE_ONLY:
+            # the decision made in the row reaches the skill under its own key (the skills read `hara`), also for
+            # the SAD of a joint task, whose step has no such input row
+            k = merged_decision(r["key"])
+            if doc in DECISIONS[k]["docs"]:
+                job_decisions.append({"key": k, "label": DECISIONS[k]["label"], "choice": r["choice"],
+                                      "text": DECISIONS[k]["provided_text"] if r.get("paths") else ""})
         elif r["kind"] == "input" and r["key"] in INPUTS and doc in INPUTS[r["key"]]["docs"] and not r.get("paths") \
                 and not INPUTS[r["key"]].get("trace_only") and not INPUTS[r["key"]].get("word_only"):
             fixed = missing_text(task["kind"], r["key"])

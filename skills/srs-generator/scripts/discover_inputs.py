@@ -26,6 +26,9 @@ CATEGORIES = [
     # first: "功能安全需求" / "技术安全需求" would otherwise go by their folder (系统需求/…)
     ("safety_req",  (["功能安全"], ["功能安全", "安全概念", "安全需求", "functional safety", "safety concept",
                                   "safety requirement"])),
+    # the main controller's documents; before system_req / hsi ("pin" in a datasheet name)
+    ("chip_spec",   (["芯片"], ["芯片", "datasheet", "data sheet", "data_sheet", "reference manual", "reference_manual",
+                              "参考手册", "数据手册", "safety manual", "safety_manual", "安全手册"])),
     ("system_req",  (["系统需求"], ["系统需求", "system requirement", "system_req"])),
     ("sys_arch",    (["系统架构"], ["系统架构", "system architecture"])),      # before hw_arch ("架构")
     ("product_req", (["产品需求"], ["产品需求", "product requirement"])),
@@ -40,6 +43,7 @@ CATEGORIES = [
 # what the SRS workflow expects, and whether absence blocks/just-TBDs
 EXPECTED = {
     "system_req":  ("系统需求文档", "必需：SRS 的主输入"),
+    "chip_spec":   ("芯片规格说明书", "必需：主控芯片的数据手册 / 参考手册 / 安全手册，补 3.1 软件产品概览（MCU、主频、Flash、RAM）、外设能力与限制、5.7.1 的 MCU 安全机制（AoU）"),
     "srs_template":("软件需求规格说明书模板", "可选：出 Word 时套用它的封面和样式（适配 V3.1 版），不给按内置版式"),
     "sys_arch":    ("系统架构文档", "可选：填各需求的「覆盖系统架构」和追溯矩阵的系统架构两页"),
     "safety_req":  ("功能安全设计要求", "可选：有功能安全要求的项目提供（安全概念、FSR / TSR）；给了就按它填 ASIL 和 5.7.1 安全需求"),
