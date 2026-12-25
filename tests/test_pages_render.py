@@ -417,7 +417,9 @@ def test_only_the_trace_matrix_can_be_made_for_an_srs(server):
     how long it has taken and whether its agent is there."""
     base, ids, _ = server
     body = get(base + "/design/new/srs")[1]
-    assert "生成内容" in body and "只生成追溯矩阵" in body
+    assert "生成内容" in body and "只勾追溯矩阵时" in body and "至少选一项" in body
+    # both ticked (user request 2026-12-25): the document and then its matrix, the template row shown
+    assert "软件需求追溯矩阵模板" not in body and "软件需求追溯矩阵模板" in get(base + "/design/new/srs?trace=1")[1]
     body = get(base + "/design/new/srs_trace")[1]
     for text in ("系统需求", "系统架构", "软件需求规范 SRS", "软件需求追溯矩阵模板", "追溯矩阵（.xlsx）", "不推断"):
         assert text in body, text
@@ -504,8 +506,9 @@ def test_the_verification_board_has_three_tabs_and_submits_in_one_step(server):
     for url, parts in (("/design/new/srs", ("输入文档", "用作文档标题和文件名", "写进 Word 的页眉和修订记录")),
                        ("/design/new/swdd", ("模块与资料", "文档前缀", "前缀_模块_Software_Detailed_Design_Document_EN.md"))):
         page = get(base + url)[1]
-        for text in ("wb-section", "任务", "输出", "交付格式", *parts):
+        for text in ("wb-section", "任务", "输出", "文档以 Word 交付", *parts):
             assert text in page, (url, text)
+        assert "交付格式" not in page, url               # Word + Markdown always (user rule 2026-12-25)
         assert "项目根目录（" not in page and "文档版本（" not in page, url
     body = get(base + "/verify/new/qt")[1]
     assert "功能建设中" in body and "SWIT-00017" in body                  # the cases moved to SWE.6 by IT-003
@@ -618,7 +621,8 @@ def test_architecture_and_detailed_design_can_make_only_their_trace_matrix(serve
     base, ids, _ = server
     for doc in ("sad", "swdd"):
         body = get(base + f"/design/new/{doc}")[1]
-        assert "生成内容" in body and "只生成追溯矩阵" in body and "Markdown 是文档本身" in body
+        assert "生成内容" in body and "只勾追溯矩阵时" in body and "同时生成 Markdown 源文件" in body
+        assert body.count("追溯矩阵（.xlsx）") == 1 and "交付格式" not in body       # only in 生成内容
     body = get(base + "/design/new/sad_trace")[1]
     for text in ("软件需求规范 SRS", "软件架构设计 SAD", "软件架构追溯矩阵模板", "追溯矩阵（.xlsx）", "SRS 和 SAD"):
         assert text in body, text

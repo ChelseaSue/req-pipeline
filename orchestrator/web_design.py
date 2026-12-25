@@ -188,7 +188,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
 
     # ================================================================== one tab: configure, decide, submit
     @ui.page("/design/new/{kind}")
-    def design_config(kind: str, edit: int = 0) -> None:
+    def design_config(kind: str, edit: int = 0, trace: int = 0) -> None:
         base = None
         fid = ui.context.client.request.query_params.get("from", "")      # "from" is a Python keyword
         if fid:
@@ -210,7 +210,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
         st: dict[str, Any] = {
             "root": base["root"] if base else "", "title": base["title"] if base else "",
             "output": {d: dz.out_dir(base, d) for d in dz.docs_of(kind)} if base else {d: "" for d in dz.docs_of(kind)},
-            "word": base["word"] if base else False, "trace": bool(base.get("trace")) if base else False,
+            # documents are delivered in Word, with their Markdown source; matrices in Excel (user rule 2026-12-25):
+            # no 交付格式 choice any more
+            "word": not dz.is_trace(kind), "trace": bool(base.get("trace")) if base else bool(trace),
             "inputs": dict(base.get("inputs") or {}) if base else {}, "error": "", "autosar": "", "busy": False,
             "prefix": base.get("prefix", "") if base else "", "remember": True, "scope_box": None,
             "ids": projects.id_scheme(base) if base else {},
@@ -385,9 +387,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
         def rel(p: str) -> str:
             """A path under the root, relative to it (the full path is the tooltip)."""
             try:
-                return Path(p).relative_to(Path(st["root"])).as_posix() if st["root"] else p
+                r = Path(p).relative_to(Path(st["root"])).as_posix() if st["root"] else p
             except ValueError:
                 return p
+            return "项目根目录" if r == "." else r           # the code root when the code has no build marker
 
         @ui.refreshable
         def actions() -> None:
@@ -537,7 +540,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 elif st["targets"].get(d):
                     text = f"{rel(st['targets'][d])}：更新项目信息登记的这份文档，改前备份；同名 Word 覆盖"
                 else:
-                    text = (f"{rel(out) or out}/{dz.out_names({'title': st['title'] or dz.KIND_TITLE[kind]}, d)['md']}："
+                    text = (f"{rel(out) or out}/{dz.out_names({'title': st['title'] or dz.KIND_TITLE[kind]}, d)['md']}"
+                            "（和同名 .docx）："
                             + ("项目信息里还没有登记；工程写在 projects.yaml 里，生成后不自动登记，请手动更新"
                                if pname in backend.handwritten() else "项目信息里还没有登记，生成后自动登记"))
                 with w.labeled(dz.DOC_NAME[d]):
@@ -667,15 +671,37 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                                      on_change=lambda e: st.update(prefix=e.value or "")).props(
                                     "outlined dense").classes("w-full")
                     if base_doc in ("srs", "sad", "swdd"):
-                        what = {"srs": "已经有软件需求文档时，可以只生成它与系统需求、系统架构的追溯矩阵",
-                                "sad": "已经有软件架构文档时，可以只生成它与软件需求的追溯矩阵",
-                                "swdd": "已经有软件详细设计文档时，可以只生成它们与软件架构的追溯矩阵"}[base_doc]
-                        with w.labeled("生成内容", hint=what):
-                            mode = ui.radio({base_doc: dz.DOC_NAME[base_doc], f"{base_doc}_trace": "只生成追溯矩阵"},
-                                            value=kind,
-                                            on_change=lambda e: ui.navigate.to(f"/design/new/{e.value}")).props("inline")
+                        # 生成内容 (user request 2026-12-25): the document, the 追溯矩阵 or both, at least one. Only
+                        # the matrix is its own kind (<doc>_trace, from the existing document); both is the document
+                        # with trace=True
+                        what = {"srs": "只勾追溯矩阵时，用已有的软件需求文档生成它与系统需求、系统架构的追溯矩阵",
+                                "sad": "只勾追溯矩阵时，用已有的软件架构文档生成它与软件需求的追溯矩阵",
+                                "swdd": "只勾追溯矩阵时，用已有的详细设计文档生成它们与软件架构的追溯矩阵"}[base_doc]
+                        with w.labeled("生成内容", hint="至少选一项；两项都勾时先生成文档，再按它生成追溯矩阵。" + what):
+                            with ui.row().classes("items-center gap-6"):
+                                doc_box = ui.checkbox(dz.DOC_NAME[base_doc], value=not trace_only)
+                                trace_box = ui.checkbox("追溯矩阵（.xlsx）", value=trace_only or st["trace"])
+
+                            def pick_content(_=None) -> None:
+                                d, tr = bool(doc_box.value), bool(trace_box.value)
+                                if not d and not tr:          # at least one: undo the untick
+                                    ui.notify("生成内容至少选一项", type="warning")
+                                    (trace_box if trace_only else doc_box).set_value(True)
+                                    return
+                                if d and not trace_only:      # the same kind: the matrix on or off
+                                    st["trace"] = tr
+                                    inputs_table.refresh()
+                                    return
+                                to = base_doc if d else f"{base_doc}_trace"
+                                if to == kind:                # the box ticked back above: nothing changes
+                                    return
+                                ui.navigate.to(f"/design/new/{to}" + ("?trace=1" if d and tr else ""))
+                            doc_box.on_value_change(pick_content)
+                            trace_box.on_value_change(pick_content)
                             if editing or base:              # a task's configuration keeps its kind
-                                mode.disable()
+                                doc_box.disable()
+                                if trace_only:
+                                    trace_box.disable()
                     with w.labeled("ID 规则", "w-full hidden" if trace_only else "w-full"):   # no new IDs
                         ids_text = (f"{st['ids']['product']} / {st['ids']['project']}，新文档的编号如 "
                                     f"{st['ids']['product']}-{dz.ID_AREA[kind]}-{st['ids']['project']}-"
@@ -691,34 +717,14 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         st["scope_box"] = ui.expansion("范围决定").classes("w-full wb-scope")
                         with st["scope_box"]:
                             scope()
-                with w.section("输出", "按追溯矩阵模板生成 .xlsx" if trace_only else
-                               "Word 选了公司模板时套用模板的封面、修订页和样式，不选按内置版式生成；追溯矩阵需要对应的追溯矩阵模板"):
+                with w.section("输出", "追溯矩阵以 Excel 交付，按追溯矩阵模板生成" if trace_only else
+                               "文档以 Word 交付，同时生成 Markdown 源文件（Word 由它生成，改文档改它）；选了公司模板时套用"
+                               "模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵以 Excel 交付，需要对应的追溯矩阵模板"):
                     outputs()
-                    if trace_only:
-                        with w.labeled("交付格式"):
-                            w.readonly_box("追溯矩阵（.xlsx）")
-                    else:
-                        with w.labeled("交付格式"):
-                            with ui.row().classes("items-center gap-6"):
-                                # the document itself, Word and the matrix are made from it: never unticked (lesson 120)
-                                with ui.element("div"):          # a disabled box gets no hover: the tooltip sits here
-                                    ui.checkbox("Markdown", value=True).props("disable")
-                                    ui.tooltip("Markdown 是文档本身，Word 和追溯矩阵都由它生成，不能去掉；只要追溯矩阵时，"
-                                               "在上面的「生成内容」里选「只生成追溯矩阵」")
-                                word_box = ui.checkbox("Word（.docx）", value=st["word"],
-                                                       on_change=lambda e: (st.update(word=bool(e.value)),
-                                                                            inputs_table.refresh()))
-                                ui.checkbox("追溯矩阵（.xlsx）",
-                                            value=st["trace"],
-                                            on_change=lambda e: (st.update(trace=bool(e.value)), inputs_table.refresh()))
+                    if not trace_only:
                         tools = [x for x in dz.tools_status(backend.home, backend.cfg(), kind) if not x[1]]
-
-                        @ui.refreshable
-                        def tool_note() -> None:
-                            if word_box.value and tools:
-                                w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
-                        tool_note()
-                        word_box.on_value_change(lambda _: tool_note.refresh())
+                        if tools:
+                            w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
                     for t_, ok_, n_ in dz.gen_tools_status(kind):
                         if not ok_:
                             w.banner(f"缺少 {t_}", n_, "amber")
