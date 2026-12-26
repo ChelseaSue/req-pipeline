@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Shared by the traceability-matrix scripts of srs-generator, sad-generator and swdd-generator (the file is the
-same in all three skills; each skill must work on its own, so it is copied, not imported across skills).
+"""Shared by the traceability-matrix scripts of SRS, SAD, SWDD and Code (the file is the
+same in all four skills; each skill must work on its own, so it is copied, not imported across skills).
 
 1. Markdown helpers: pipe tables, the two-column requirement tables of an SRS, ID ranges such as `X_001~007`.
 2. Filling a company traceability-matrix template (AU-QR-R&D-056 / 044 / 042 share one layout):
@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import re
+from html.parser import HTMLParser
 from dataclasses import dataclass, field
 
 FIRST_ROW = 4
@@ -48,9 +49,14 @@ def split_row(line: str) -> list[str]:
     return cells
 
 
-def iter_tables(text: str):
-    """(header cells, data rows) of every pipe table."""
-    lines = text.splitlines()
+def _pipe_tables(text: str):
+    """(position, header cells, data rows) of every pipe table."""
+    lines = text.splitlines(keepends=True)
+    starts, pos = [], 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line)
+    lines = [line.rstrip("\r\n") for line in lines]
     i = 0
     while i < len(lines):
         if lines[i].lstrip().startswith("|") and i + 1 < len(lines) \
@@ -59,10 +65,68 @@ def iter_tables(text: str):
             while j < len(lines) and lines[j].lstrip().startswith("|"):
                 rows.append(split_row(lines[j]))
                 j += 1
-            yield header, rows
+            yield starts[i], header, rows
             i = j
         else:
             i += 1
+
+
+class _HtmlTable(HTMLParser):
+    """Rows of one HTML table (the outermost; a table nested in a cell only adds its text to that cell). A cell
+    spanning several columns is followed by empty cells, so a two-column field table keeps two columns."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows: list[list[str]] = []
+        self.depth, self.cell, self.span = 0, None, 1
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self.depth += 1
+        elif self.depth == 1 and tag == "tr":
+            self.rows.append([])
+        elif self.depth == 1 and tag in ("td", "th") and self.rows:
+            self.cell, span = [], dict(attrs).get("colspan") or "1"
+            self.span = int(span) if span.isdigit() else 1
+        elif tag == "br" and self.cell is not None:
+            self.cell.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag == "table":
+            self.depth -= 1
+        elif self.depth == 1 and tag in ("td", "th") and self.cell is not None:
+            self.rows[-1] += [" ".join("".join(self.cell).split())] + [""] * (self.span - 1)
+            self.cell = None
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell.append(data)
+
+
+def _html_tables(text: str):
+    """(position, header cells, data rows) of every HTML table: Word documents converted to Markdown keep tables
+    with merged cells as HTML (项目信息 / docconv, pandoc), and a company SRS has its requirement tables so."""
+    for m in re.finditer(r"<table\b.*?</table\s*>", text, flags=re.I | re.S):
+        chunk, opened = m.group(0), m.group(0).lower().count("<table")
+        end = m.end()
+        while opened > chunk.lower().count("</table"):         # nested tables: extend to the matching end
+            nxt = re.search(r"</table\s*>", text[end:], flags=re.I)
+            if not nxt:
+                break
+            chunk += text[end:end + nxt.end()]
+            end += nxt.end()
+        parser = _HtmlTable()
+        parser.feed(chunk)
+        rows = [r for r in parser.rows if any(c for c in r)]
+        if rows:
+            yield m.start(), rows[0], rows[1:]
+
+
+def iter_tables(text: str):
+    """(header cells, data rows) of every table, pipe or HTML, in document order."""
+    found = list(_pipe_tables(text)) + list(_html_tables(text))
+    for _, header, rows in sorted(found, key=lambda t: t[0]):
+        yield header, rows
 
 
 def plain(cell: str) -> str:
@@ -120,18 +184,21 @@ class Req:
 REQ_ID_KEY = r"^(需求\s*ID|Req(uirement)?\s*ID)"
 
 
-def parse_requirements(text: str) -> list[Req]:
+def parse_requirements(text: str, *, keep_duplicates=False) -> list[Req]:
     """Requirements of an SRS in either form: two-column tables (字段 | 值, one per requirement, as the SRS
     template has them) or one table with a 需求ID column and one row per requirement."""
     out: list[Req] = []
     seen = set()
     for header, rows in iter_tables(text):
         k = col(header, REQ_ID_KEY)
+        # Historical two-cell definition with the ID in the header itself.
+        if len(header) == 2 and k == 0 and is_id(plain(header[1])):
+            k = None
         if len(header) == 2 and k is None:                     # 字段 | 值
             pairs = rows if re.match(r"^(字段|field)", plain(header[0]), re.I) else [header] + rows
             kv = {plain(r[0]): (r[1] if len(r) > 1 else "") for r in pairs if r}
             rid = next((plain(v) for key, v in kv.items() if re.match(REQ_ID_KEY, key, re.I)), "")
-            if is_id(rid) and rid not in seen:
+            if is_id(rid) and (keep_duplicates or rid not in seen):
                 seen.add(rid)
                 title = next((plain(v) for key, v in kv.items() if re.match(r"^(标题|title)", key, re.I)), "")
                 out.append(Req(rid, title, kv))
@@ -141,10 +208,19 @@ def parse_requirements(text: str) -> list[Req]:
                 if k >= len(r):
                     continue
                 rid = plain(r[k])
-                if is_id(rid) and rid not in seen:
+                if is_id(rid) and (keep_duplicates or rid not in seen):
                     seen.add(rid)
                     kv = {plain(h): (r[j] if j < len(r) else "") for j, h in enumerate(header)}
                     out.append(Req(rid, plain(r[t]) if t is not None and t < len(r) else "", kv))
+    if not out:
+        # Trace-only imports may contain just field rows without a Markdown separator.
+        for line in text.splitlines():
+            row = split_row(line)
+            if len(row) == 2 and re.fullmatch(REQ_ID_KEY, plain(row[0]), re.I):
+                rid = plain(row[1])
+                if is_id(rid) and (keep_duplicates or rid not in seen):
+                    seen.add(rid)
+                    out.append(Req(rid, "", {"需求ID": rid}))
     return out
 
 
@@ -156,7 +232,7 @@ def field_of(req: Req, pattern: str) -> str:
 def parse_components(text: str) -> list[dict]:
     """[{id, name, impl}] from the table with a 组件ID column and a 实现需求 column."""
     for header, rows in iter_tables(text):
-        ci, ii = col(header, r"组件\s*ID|component\s*id"), col(header, r"实现需求|implements|覆盖需求")
+        ci, ii = col(header, r"组件\s*ID|component\s*id|模块\s*ID|module\s*id"), col(header, r"实现需求|implements|覆盖需求|^requirements?$")
         if ci is None or ii is None:
             continue
         ni = col(header, r"组件名|名称|name")

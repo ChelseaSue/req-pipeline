@@ -145,10 +145,15 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
 
     # ---- skills
     from orchestrator import skills_sync
-    agents = {"claude"} | ({"codex"} if "codex" in clis else set())
-    bad = [f"{agent}/{skill}（{dict(differs='与程序目录不一致', missing='未安装')[state]}）"
-           for agent, skill, state in skills_sync.check() if agent in agents and state != "same"]
-    add("skills", "领域 skill（srs/sad/swdd/swuv/swit）", FAIL if bad else OK, "；".join(bad) or "已安装且一致",
+    agents = {"claude", "program"} | ({"codex"} if "codex" in clis else set())
+    repo = skills_sync.skills_repo()
+    # a development checkout links everything to the skills repository (2026-12-26); a release has copies
+    names = {"differs": "与源不一致", "missing": "未安装", "elsewhere": "联接到别处", "same": "是副本，不是联接"}
+    ok_states = ("linked",) if repo else ("same",)
+    bad = [f"{agent}/{skill}（{names[state]}）" for agent, skill, state in skills_sync.check(repo)
+           if agent in agents and skill in skills_sync.BUNDLED and state not in ok_states]
+    add("skills", "领域 skill（srs/sad/swdd/swuv/swit）", FAIL if bad else OK,
+        "；".join(bad) or (f"都联接到 skills 仓库 {repo}" if repo else "已安装且一致"),
         "运行 req setup（或 req skills sync）" if bad else "")
     entry = skill_entry_path()
     state, detail = _entry_state(entry)

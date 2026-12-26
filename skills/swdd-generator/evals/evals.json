@@ -1,0 +1,23 @@
+{
+  "skill_name": "swdd-generator",
+  "evals": [
+    {
+      "id": 1,
+      "name": "fresh",
+      "prompt": "根据提供的 C 模块及 SAD 编写 SWDD，列出尚未核实的回调。",
+      "expected_output": "每个单元都有唯一编号、匹配的章节、完整流程图和可核实的调用关系；能通过解析回读。"
+    },
+    {
+      "id": 2,
+      "name": "delete",
+      "prompt": "已有 A、B，删除 A，新增 C，按增量和验收两种流程分别更新。",
+      "expected_output": "两份结果保留 B 的 ID，A 的编号停用，C 使用新号；除必要引用外不改无关设计。"
+    },
+    {
+      "id": 3,
+      "name": "trace",
+      "prompt": "仅根据给出的 SWDD 和 SAD 整理 042。",
+      "expected_output": "输入内容不变，缺失映射留作待确认，无推测关系。"
+    }
+  ]
+}

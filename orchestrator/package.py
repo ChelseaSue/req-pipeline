@@ -89,8 +89,12 @@ def _entries(repo: Path, markers: list[str] | None) -> tuple[dict[str, bytes], l
         for info in src.infolist():
             if not info.is_dir():
                 entries[info.filename] = src.read(info)
-    entries[PREFIX + "VERSION"] = (f"req-pipeline {__version__}\ncommit {commit}\nbuilt {time.strftime('%Y-%m-%d %H:%M')}\n"
-                                   ).encode("utf-8")
+    skills, skill_notes, skills_commit = _skill_entries(repo)
+    entries.update(skills)
+    notes += skill_notes
+    entries[PREFIX + "VERSION"] = (f"req-pipeline {__version__}\ncommit {commit}\n"
+                                   + (f"skills {skills_commit}\n" if skills_commit else "")
+                                   + f"built {time.strftime('%Y-%m-%d %H:%M')}\n").encode("utf-8")
     missing = [n for n in WORKFLOW_DOCS if f"{PREFIX}docs/workflow/{n}" not in entries]
     if missing:
         notes.append("⚠ 提交里没有这些工作流文档（应在 docs/workflow/）：" + "、".join(missing))
@@ -98,6 +102,40 @@ def _entries(repo: Path, markers: list[str] | None) -> tuple[dict[str, bytes], l
     if leaks:
         raise PackageError("包里含有个人信息，已停止打包：\n" + "\n".join(leaks[:20]))
     return entries, notes, commit
+
+
+def _skill_entries(repo: Path) -> tuple[dict[str, bytes], list[str], str]:
+    """The skills the package carries (skills_sync.BUNDLED). In a development checkout the program's skills/<name> are
+    links to the skills repository (the one source, 2026-12-26) and git does not track them: their committed
+    content is taken from that repository's HEAD. A skill tracked in this repository itself comes with git archive."""
+    from orchestrator import skills_sync
+    out: dict[str, bytes] = {}
+    notes: list[str] = []
+    commits = set()
+    for name in skills_sync.BUNDLED:
+        link = Path(repo) / "skills" / name
+        if not skills_sync.is_link(link):
+            continue
+        real = Path(os.path.realpath(link))
+        top = Path(_git(real, "rev-parse", "--show-toplevel"))
+        rel = real.relative_to(top).as_posix()
+        commits.add(_git(top, "rev-parse", "--short", "HEAD"))
+        dirty = [line[3:] for line in _git(top, "-c", "core.quotepath=false", "status", "--porcelain", "--", rel,
+                                            strip=False).splitlines() if line.strip()]
+        if dirty:
+            notes.append(f"⚠ skills 仓库里 {name} 有没提交的改动，不会进包：" + "、".join(dirty[:5])
+                         + ("…" if len(dirty) > 5 else ""))
+        archive = subprocess.run(["git", "-C", str(top), "archive", "--format=zip", "HEAD", "--", rel],
+                                 capture_output=True)
+        if archive.returncode != 0:
+            raise PackageError(f"从 skills 仓库取 {name} 失败：{archive.stderr.decode('utf-8', 'replace')}")
+        with zipfile.ZipFile(io.BytesIO(archive.stdout)) as src:
+            for info in src.infolist():
+                if not info.is_dir():
+                    out[f"{PREFIX}skills/{name}/{info.filename[len(rel) + 1:]}"] = src.read(info)
+        if not any(k.startswith(f"{PREFIX}skills/{name}/") for k in out):
+            raise PackageError(f"skills 仓库里 {rel} 没有提交过的文件")
+    return out, notes, "、".join(sorted(commits))
 
 
 def build(out_dir: Path, repo: Path = CODE_ROOT,

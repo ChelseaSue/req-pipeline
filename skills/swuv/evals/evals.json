@@ -1,0 +1,23 @@
+{
+  "skill_name": "swuv",
+  "evals": [
+    {
+      "id": 1,
+      "name": "import",
+      "prompt": "对现有 cases.json 和旧版 SWDD 增量生成两次，保留已复核文本。",
+      "expected_output": "重复运行不改稳定 ID，历史用例接受一次指纹复核，随后不重复失效。"
+    },
+    {
+      "id": 2,
+      "name": "threshold",
+      "prompt": "把同一分支判断从 20 ms 调整到 50 ms，再生成测试。",
+      "expected_output": "原 ID 保留，旧预期不可直接交付，补充边界两侧与等号行为，记录实际执行证据。"
+    },
+    {
+      "id": 3,
+      "name": "empty",
+      "prompt": "为只有标题的 SWDD 生成用例和报告。",
+      "expected_output": "报告空解析，原用例不变，不输出通过或虚假覆盖率。"
+    }
+  ]
+}

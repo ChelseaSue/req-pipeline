@@ -75,7 +75,7 @@
 ### 2.4.2 Component Overview Table
 
 - **必须存在**：每个 SWDD 必须有 2.4.2 节，表格包含列：Component Name, Unit ID, Unit name, External/Internal, SW unit description, ASIL level。
-- **内容要求**：表中须列出**全部** 2.7（External）与 2.8（Internal）中描述的函数/单元，Unit ID 连续且与 2.4.1 中节点一致。
+- **内容要求**：表中须列出**全部** 2.7（External）与 2.8（Internal）中描述的函数/单元，Unit ID 与 2.4.1 节点一致，首次顺编，更新时冻结，停用号永不复用。
 - **禁止**：不得出现“仅部分列出，其余省略”的情况。
 
 ---

@@ -49,6 +49,23 @@ def parse_trace_table(text: str) -> list[dict]:
     return []
 
 
+def allocation(comps, trace, req_ids):
+    """Only explicit component allocations contribute to coverage in 044 and the gate."""
+    comp_ids = [c["id"] for c in comps]
+    links: dict[str, set[str]] = {c: set() for c in comp_ids}       # component -> requirements
+    for c in comps:
+        links[c["id"]] |= set(find_ids(c["impl"], req_ids))
+    unknown = set()
+    for t in trace:
+        if t["id"] not in req_ids:
+            continue
+        for c in find_ids(t["comps"], comp_ids):
+            links[c].add(t["id"])
+        tokens = re.findall(r"(?<![A-Za-z0-9_.-])[A-Z][A-Za-z0-9_.]*(?:-[A-Za-z0-9_.]+)+", plain(t["comps"]))
+        unknown.update(tok for tok in tokens if tok not in comp_ids)
+    return links, sorted(unknown)
+
+
 def build(sad: Path, srs: Path | None, template: Path, out: Path) -> dict:
     import openpyxl
     text = sad.read_text(encoding="utf-8")
@@ -61,6 +78,9 @@ def build(sad: Path, srs: Path | None, template: Path, out: Path) -> dict:
     reqs: list[tuple[str, str]] = []
     if srs and srs.suffix.lower() == ".md" and srs.is_file():
         reqs = [(r.id, r.title) for r in parse_requirements(srs.read_text(encoding="utf-8"))]
+        if not reqs:
+            result["error"] = "提供的 SRS 未解析出需求，不能用 SAD 代替分母"
+            return result
     titles = {t["id"]: t["title"] for t in trace}
     if reqs:
         reqs = [(i, t or titles.get(i, "")) for i, t in reqs]
@@ -76,21 +96,9 @@ def build(sad: Path, srs: Path | None, template: Path, out: Path) -> dict:
 
     req_ids = [i for i, _ in reqs]
     comp_ids = [c["id"] for c in comps]
-    links: dict[str, set[str]] = {c: set() for c in comp_ids}       # component -> requirements
-    for c in comps:
-        links[c["id"]] |= set(find_ids(c["impl"], req_ids))
-    unknown = set()
-    for t in trace:
-        if t["id"] not in req_ids:
-            continue
-        for c in find_ids(t["comps"], comp_ids):
-            links[c].add(t["id"])
-        for tok in re.findall(r"(?<![A-Za-z0-9_\-])([A-Z][A-Za-z0-9]*-[A-Za-z0-9_]+)", plain(t["comps"])):
-            if tok not in comp_ids:
-                unknown.add(tok)
+    links, unknown = allocation(comps, trace, req_ids)
     if unknown:
-        result["warnings"].append(f"追溯表里的组件不在组件定义表中：{'、'.join(sorted(unknown))}")
-
+        result["warnings"].append(f"追溯表里的组件不在组件定义表中：{'、'.join(unknown)}")
     enabling, tbd = {}, []
     for c in comps:
         if links[c["id"]]:

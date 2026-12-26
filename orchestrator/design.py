@@ -2003,6 +2003,30 @@ class DesignFlow:
                 res["trace"]["warnings"] = res["source_warnings"] + res["trace"]["warnings"]
         return problems
 
+    def _unit_id_gate(self, task: dict[str, Any], md: Path) -> dict[str, Any] | None:
+        """编号冻结 (2026-12-26): a module's SWDD that existed before this task is checked against the backup made
+        when the task started, with swdd-generator's check_units.py -- surviving units keep their Unit ID, removed
+        ones are retired for good (recorded in the document), new ones continue after the highest number ever
+        used. Shown with the module for the person who accepts it, not failing the task: a renamed function keeps
+        its ID by the rule, which the script only knows when told (--rename). None for a module that is new."""
+        base = Path(task.get("backup") or "") / "swdd" / md.parent.name / md.name if task.get("backup") else None
+        if not base or not base.is_file():
+            return None
+        try:
+            units = _trace_script("swdd-generator").parse_units(base.read_text(encoding="utf-8", errors="replace"))
+        except Exception:                            # noqa: BLE001 - a broken backup is reported, not fatal
+            units = []
+        names = [n for _, n in units]
+        if not units or len(set(names)) != len(names) or len({u for u, _ in units}) != len(units):
+            return {"name": "编号冻结", "ok": None,
+                    "output": "上一版的单元总览表为空或有重复，没有核对 Unit ID；请人工核对"}
+        code, out = self.scripts.run("swdd-generator", "check_units.py", [str(base), str(md), "--record"])
+        if code == 0:
+            return {"name": "编号冻结", "ok": True, "output": out[-300:]}
+        return {"name": "编号冻结", "ok": False,
+                "output": "Unit ID 和上一版对不上（已发布的编号要保持不变，删除的不复用，新增的接在最大号之后；"
+                          "函数改名时沿用原编号）：" + out[-500:]}
+
     def _export_swdd(self, task: dict[str, Any], path_first: str | None, puml_problem: str) -> list[str]:
         """Per module: count the TBDs; for Word render the diagrams (extract_diagrams.py) and convert
         (md_to_docx.py), both from swdd-generator. Returns the problems."""
@@ -2015,6 +2039,8 @@ class DesignFlow:
                 problems.append(f"模块 {name} 的 SWDD 不见了：{md.as_posix() if res else '没有生成'}")
                 continue
             res["tbd"] = len(TBD_RE.findall(md.read_text(encoding="utf-8", errors="replace")))
+            gate = self._unit_id_gate(task, md)
+            res["gates"] = [gate] if gate else []
             if not task.get("word"):
                 continue
             swdd_root = md.parent.parent

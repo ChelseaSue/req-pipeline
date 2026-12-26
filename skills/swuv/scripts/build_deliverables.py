@@ -443,8 +443,10 @@ def main() -> int:
     args = ap.parse_args()
 
     cases = json.loads(args.cases.read_text(encoding='utf-8'))['cases']
+    from case_registry import require_review
     model = json.loads(args.model.read_text(encoding='utf-8'))
     spec = json.loads(args.spec.read_text(encoding='utf-8'))
+    require_review(cases, model, spec)
     static = json.loads(args.static.read_text(encoding='utf-8')) if args.static and args.static.is_file() else None
     coverage = json.loads(args.coverage.read_text(encoding='utf-8')) if args.coverage and args.coverage.is_file() else None
 

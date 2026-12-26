@@ -314,13 +314,31 @@ def summarize(model: dict) -> int:
         print(f"{f['chapter']:<9}{f['unit_id']:<18}{f['name']:<26}{f['scope']:<10}"
               f"{f['branch_no_declared']:>5}{f['branch_no_expected']:>5}"
               f"{f['branch_edges']:>6}{flag}")
-    if not any(u['name'] not in {f['name'] for f in model['functions']} for u in model['units']):
-        print("\n2.4.2 table and 2.7/2.8 chapters are consistent.")
-    else:
-        missing = {u['name'] for u in model['units']} - {f['name'] for f in model['functions']}
-        print(f"\nunits without a chapter: {sorted(missing)}")
-        bad += len(missing)
     return bad
+
+
+def validate(model):
+    from collections import Counter
+    units, functions = model["units"], model["functions"]
+    if not units or not functions:
+        yield "empty unit table or function chapters"
+    for rows, key in ((units, "unit_id"), (units, "name"), (functions, "name")):
+        for val, count in Counter(row[key] for row in rows).items():
+            if not val or count > 1:
+                yield f"missing or duplicate {key}: {val}"
+    diff = {u["name"] for u in units} ^ {f["name"] for f in functions}
+    if diff:
+        yield f"unit/chapter mismatch: {sorted(diff)}"
+    for fn in functions:
+        edges = fn["chart_edges"]
+        numbers = [b["number"] for b in fn["branches"]]
+        degree = Counter(e["src"] for e in edges)
+        if not edges or any(degree[e["src"]] > 1 and e["number"] is None for e in edges):
+            yield f"{fn['name']}: missing chart or unnumbered branch"
+        if numbers != list(range(1, len(numbers) + 1)):
+            yield f"{fn['name']}: non-contiguous or duplicate branches"
+        if fn["branch_no_declared"] != fn["branch_no_expected"]:
+            yield f"{fn['name']}: branch count mismatch"
 
 
 def main() -> int:
@@ -336,11 +354,15 @@ def main() -> int:
         return 2
 
     model = parse(args.swdd)
+    if args.summary or not args.out:
+        summarize(model)
+    errors = list(validate(model))
+    if errors:
+        print(*errors, sep="\n", file=sys.stderr)
+        return 1
     if args.out:
         args.out.write_text(json.dumps(model, indent=2, ensure_ascii=False), encoding='utf-8')
         print(f"wrote {args.out}")
-    if args.summary or not args.out:
-        return 1 if summarize(model) else 0
     return 0
 
 

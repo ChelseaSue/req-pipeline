@@ -14,7 +14,7 @@
 | `orchestrator/` | 编排程序：状态机（`machine`）、agent 调用（`agents`）、各步骤（`steps`）、git 与编译门禁（`gitops`、`executor`）、软件研发工作台网页（`web`）、项目识别（`projects`）、安装与打包（`setup`、`doctor`、`package`） |
 | `prompts/`、`schemas/` | 每个 agent 步骤的提示词模板和要求返回的 JSON Schema |
 | `config/` | 配置模板 `projects.example.yaml`；需求 / 问题字段 `req_fields.yaml`、`bug_fields.yaml` |
-| `skills/` | 领域 skill 的唯一来源（srs / sad / swdd / swuv），`req setup` / `req skills sync` 安装到 agent |
+| `skills/` | 工作台用的领域 skill（srs / sad / swdd / swuv / swit）。安装包里是副本，`req setup` / `req skills sync` 复制给 agent；开发环境里是联接，指向 skills 仓库 |
 | `docs/` | 安装与使用说明 |
 | `tests/` | pytest |
 | `req.py`、`install.cmd`、`install.ps1` | 命令入口（自动使用本目录的 `.venv`）；一键安装 |
@@ -32,4 +32,4 @@ py -3.13 -m venv .venv
 .venv\Scripts\python req.py package --dir ..\release\req-pipeline   :: 不打 zip，同步到发布用的 git 仓库，在那里检查后自己提交
 ```
 
-改动 `skills/` 后运行 `req skills sync` 同步到 agent。版本号在 `orchestrator/__init__.py`。
+开发环境里 skill 的唯一来源是单独的 skills 仓库（2026-12-26 起）：`req skills link --repo <skills 仓库>` 把本目录的 `skills/<名称>` 和 `~/.claude/skills`、`~/.codex/skills` 里的 skill 都换成联接（Windows 目录联接，不需要管理员权限），原来的副本先备份；之后在任意一处改都是同一份文件，不用再同步。本仓库不跟踪 `skills/`（写在 `.git/info/exclude`），打包时从 skills 仓库已提交的内容里取，所以改了 skill 要先在 skills 仓库提交再打包。`req skills check` 列出每个 skill 的来源。版本号在 `orchestrator/__init__.py`。

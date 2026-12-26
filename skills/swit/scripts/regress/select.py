@@ -73,11 +73,15 @@ def changed_files(prj, a):
     if a.svn:
         r = subprocess.run(['svn', 'diff', '--summarize', '-r', a.svn], cwd=root, capture_output=True, text=True,
                            encoding='utf-8', errors='replace')
-        return [ln.split()[-1] for ln in r.stdout.splitlines() if ln.strip()]
+        if r.returncode:
+            raise SystemExit(f"svn diff failed ({r.returncode}): {r.stderr.strip()}")
+        return [ln[8:].strip() for ln in r.stdout.splitlines() if ln.strip()]
     if a.git:
-        r = subprocess.run(['git', 'diff', '--name-only', a.git], cwd=root, capture_output=True, text=True,
+        r = subprocess.run(['git', 'diff', '--name-only', '-z', a.git, '--'], cwd=root, capture_output=True, text=True,
                            encoding='utf-8', errors='replace')
-        return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+        if r.returncode:
+            raise SystemExit(f"git diff failed ({r.returncode}): {r.stderr.strip()}")
+        return [name for name in r.stdout.split("\0") if name]
     return []
 
 

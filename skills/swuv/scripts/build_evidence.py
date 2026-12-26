@@ -496,13 +496,13 @@ def render(ctx: dict) -> str:
                           verdict(t['status'])])
         prev_case = t['case_id']
     p.append(table(['序号/No.', '软件单元/Unit', '用例ID/Case ID', '用例名称/Case',
-                    '测试函数/Test function', '覆盖分支号/Branch IDs', '耗时/Time(s)',
+                    '测试函数/Test function', '声明分支号/Declared branch IDs', '耗时/Time(s)',
                     '结果/Result'], exec_rows, numeric={1, 7}))
     # "2/3" is two branch numbers, not two-thirds.  The slash is kept because it
     # is the separator the SWDD test target and the case table already use, so
     # the three documents read alike; the ambiguity is removed by the header and
     # this note rather than by diverging from them.
-    p.append('<p class="meta">“覆盖分支号”列是该测试走过的详设分支编号，以 / 分隔，'
+    p.append('<p class="meta">“声明分支号”取自测试注释，未经逐用例路径测量，列出详设分支编号，以 / 分隔，'
              '<b>不是分数</b>。位数不同是路径长度不同所致：在前面的判断处提前返回的路径，'
              '经过的判断本来就少。</p>')
 
@@ -622,7 +622,9 @@ def main() -> int:
 
     spec = json.loads(args.spec.read_text(encoding='utf-8'))
     cases = json.loads(args.cases.read_text(encoding='utf-8'))['cases']
+    from case_registry import require_review
     model = json.loads(args.model.read_text(encoding='utf-8'))
+    require_review(cases, model, spec)
     static = (json.loads(args.static.read_text(encoding='utf-8'))
               if args.static and args.static.is_file() else {})
     coverage = (json.loads(args.coverage.read_text(encoding='utf-8'))

@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from case_registry import assign, next_ids, save
 from build_evidence import map_tests_to_cases
 from _feasibility import split_paths
 from gen_cases import expected_text, function_paths, select_paths, steps_text
@@ -59,23 +60,7 @@ def rebuilt(case: dict, path: list[dict], nodes: dict, consts: dict) -> dict:
     return out
 
 
-def next_ids(cases: list[dict], unit: str, spec: dict) -> tuple[str, str]:
-    """Next free case name within the unit and next free global case id.
-
-    Existing ids are never renumbered: they are quoted in the deliverables and
-    in the test marker comments.
-    """
-    nums = [int(c['case_name'].rsplit('.', 1)[1]) for c in cases
-            if c['unit_name'] == unit and '.' in c['case_name']]
-    name = f"{unit}.{(max(nums) + 1) if nums else 1:03d}"
-    prefix = spec.get('id_prefix', {}).get('case', 'SUT-')
-    digits = int(spec.get('id_prefix', {}).get('digits', 5))
-    used = [int(c['case_id'][len(prefix):]) for c in cases
-            if c['case_id'].startswith(prefix) and c['case_id'][len(prefix):].isdigit()]
-    return name, f"{prefix}{(max(used) + 1) if used else 1:0{digits}d}"
-
-
-def reconcile(cases: list[dict], model: dict, spec: dict, root: Path) -> dict:
+def reconcile(cases: list[dict], model: dict, spec: dict, root: Path, retired=()) -> dict:
     consts = model.get('constants', {})
     fns = {f['name']: f for f in model['functions']}
     known = {c['case_name']: c['unit_name'] for c in cases}
@@ -180,7 +165,7 @@ def reconcile(cases: list[dict], model: dict, spec: dict, root: Path) -> dict:
         if path is None:
             unresolved.append((test, f'（{unit} 无对应用例）', sorted(walked)))
             continue
-        name, case_id = next_ids(out, unit, spec)
+        name, case_id = next_ids(out + list(retired), unit, spec)
         template = next((c for c in out if c['unit_name'] == unit), None)
         base = dict(template) if template else {
             'module': spec.get('component', ''), 'priority': 'M',
@@ -217,7 +202,7 @@ def reconcile(cases: list[dict], model: dict, spec: dict, root: Path) -> dict:
         paths, nodes = paths_of(unit)
         good, _ = split_paths(paths, nodes, consts)
         for path in select_paths(good, missing):
-            name, case_id = next_ids(out, unit, spec)
+            name, case_id = next_ids(out + list(retired), unit, spec)
             template = next((c for c in out if c['unit_name'] == unit), None)
             base = dict(template) if template else {
                 'module': spec.get('component', ''), 'priority': 'M',
@@ -244,7 +229,7 @@ def reconcile(cases: list[dict], model: dict, spec: dict, root: Path) -> dict:
 
 def report(res: dict) -> None:
     if res['repaired']:
-        print(f"\n用例走向已按实测修正 ({len(res['repaired'])} 条)：")
+        print(f"\n用例走向已按测试标记修正 ({len(res['repaired'])} 条)：")
         for test, name, old, new in res['repaired']:
             print(f"  {name:26} {old} -> {new}")
             print(f"  {'':26} 依据 {test}")
@@ -269,14 +254,14 @@ def report(res: dict) -> None:
         print("  第一个测试已把该用例修成它的路径；后面这些测试按“未写用例号”处理（匹配已有用例或补建），请把注释改成它们真正对应的用例号。")
         for test, name, first, walked in res['conflicts']:
             print(f"  {test}")
-            print(f"    注释写的 {name}，该用例已按 {first} 修正，本测试实走 {walked}")
+            print(f"    注释写的 {name}，该用例已按 {first} 修正，本测试标记 {walked}")
     if res['mislabeled']:
         print()
         print(f"标记注释里的用例号写错了 ({len(res['mislabeled'])} 条)：")
-        print("  测试实走的分支正好是同单元的另一条用例，用例表没问题，改注释即可。")
+        print("  测试标记的分支正好是同单元的另一条用例，用例表没问题，改注释即可。")
         for test, wrong, right, br in res['mislabeled']:
             print(f"  {test}")
-            print(f"    注释写的 {wrong}，实走分支 {br}，应为 {right}")
+            print(f"    注释写的 {wrong}，标记分支 {br}，应为 {right}")
     if res['supplementary']:
         print()
         print(f"补充测试，不进用例表 ({len(res['supplementary'])} 条)：")
@@ -317,18 +302,19 @@ def main() -> int:
     model = json.loads(args.model.read_text(encoding='utf-8'))
     spec = json.loads(args.spec.read_text(encoding='utf-8'))
 
-    res = reconcile(payload['cases'], model, spec, args.root)
+    res = reconcile(payload['cases'], model, spec, args.root, payload.get('retired', []))
     report(res)
 
     changed = len(res['repaired']) + len(res['added']) + len(res['restored'])
     print(f"\n共 {len(res['cases'])} 条用例，其中 {changed} 条需要变更。")
     if not args.apply:
-        print("未写入。确认无误后加 --apply 落盘，然后重跑 build_deliverables.py "
+        print("未写入。确认无误后加 --apply 落盘，复核文本、重跑测试后再运行 build_deliverables.py "
               "与 build_evidence.py。")
         return 0
-    payload['cases'] = res['cases']
-    args.cases.write_text(json.dumps(payload, indent=2, ensure_ascii=False),
-                          encoding='utf-8')
+    if changed:
+        updated = dict(payload, cases=[dict(c) for c in res['cases']])
+        assign(updated, payload, model, spec, reconcile=True)
+        save(args.cases, updated)
     print(f"已写入 {args.cases}")
     return 0
 

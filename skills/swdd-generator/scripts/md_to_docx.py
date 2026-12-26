@@ -201,7 +201,7 @@ def find_matching_png(module_dir, block_type, block_content, block_context_befor
 def parse_markdown_to_blocks(md_text, module_dir):
     """Parse markdown into a list of blocks: text, image, table, etc."""
     blocks = []
-    lines = md_text.split('\n')
+    lines = [line for line in md_text.split('\n') if not line.startswith("<!-- swdd-retired: ")]
     i = 0
     text_buffer = []
 

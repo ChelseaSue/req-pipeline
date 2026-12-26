@@ -44,6 +44,8 @@ import sys
 from pathlib import PurePath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from build_trace_matrix import allocation, parse_trace_table
+from trace_common import parse_components, parse_requirements
 import item_ids  # noqa: E402  the configuration management guide's ID scheme
 
 REQ_DEFAULT = item_ids.pattern("SWRD") + r"|[A-Z0-9]+_SRS_[A-Z0-9]+_[0-9]+"
@@ -103,8 +105,6 @@ def check_numbering(text):
 SYSREQ = r"SR-[0-9]{2}-[0-9]{3}"
 SRC_EXT = (".c", ".h", ".cpp", ".hpp", ".cc", ".py", ".rs", ".java")
 
-H_COMPONENT_ID = re.compile(r"组件\s*ID|component\s*id|模块\s*ID|module\s*id", re.I)
-H_IMPLEMENTS = re.compile(r"实现需求|覆盖需求|implements|requirement", re.I)
 TBD = re.compile(r"TBD|待补充|待定|预留", re.I)
 NONE_TOKENS = {"—", "-", "–", "无", "none", "n/a", "na", ""}
 
@@ -121,73 +121,6 @@ def ids(text, pattern):
             seen.add(m)
             out.append(m)
     return out
-
-
-# ---------------------------------------------------------------- markdown table parsing
-def split_row(line):
-    line = line.strip().strip("|")
-    cells, buf, i = [], "", 0
-    while i < len(line):
-        if line[i] == "\\" and i + 1 < len(line) and line[i + 1] == "|":
-            buf += "|"
-            i += 2
-            continue
-        if line[i] == "|":
-            cells.append(buf.strip())
-            buf = ""
-            i += 1
-            continue
-        buf += line[i]
-        i += 1
-    cells.append(buf.strip())
-    return cells
-
-
-def iter_tables(text):
-    lines = text.split("\n")
-    i = 0
-    while i < len(lines):
-        if lines[i].lstrip().startswith("|") and i + 1 < len(lines) \
-                and re.match(r"^\s*\|[\s\-:|]+\|\s*$", lines[i + 1]):
-            header, rows, j = split_row(lines[i]), [], i + 2
-            while j < len(lines) and lines[j].lstrip().startswith("|"):
-                rows.append(split_row(lines[j]))
-                j += 1
-            yield header, rows
-            i = j
-        else:
-            i += 1
-
-
-def col_index(header, pattern):
-    for k, cell in enumerate(header):
-        if pattern.search(cell):
-            return k
-    return None
-
-
-def parse_component_table(text, req_pattern):
-    """[{id, name, implements:[ids], raw_impl}] from the component-definition table."""
-    for header, rows in iter_tables(text):
-        ci = col_index(header, H_COMPONENT_ID)
-        ii = col_index(header, H_IMPLEMENTS)
-        if ci is None or ii is None:
-            continue
-        out = []
-        for r in rows:
-            if max(ci, ii) >= len(r):
-                continue
-            cid = re.sub(r"[`*_]", "", r[ci]).strip()
-            if not cid or cid.lower() in NONE_TOKENS:
-                continue
-            raw = r[ii]
-            out.append({"id": cid,
-                        "name": r[ci + 1] if ci + 1 < len(r) else "",
-                        "implements": ids(raw, req_pattern),
-                        "raw_impl": raw})
-        if out:
-            return out
-    return []
 
 
 # ---------------------------------------------------------------- code drift
@@ -245,8 +178,30 @@ def main():
         pass
 
     srs_text, sad_text = read(args.srs), read(args.sad)
-    srs_reqs = ids(srs_text, args.pattern)
-    sad_refs = set(ids(sad_text, args.pattern))
+    from collections import Counter
+    parsed = parse_requirements(srs_text, keep_duplicates=True)
+    defined = [r.id for r in parsed]
+    if not defined and args.pattern != REQ_DEFAULT:
+        defined = ids(srs_text, args.pattern)
+    duplicates = [rid for rid, count in Counter(defined).items() if count > 1]
+    srs_reqs = list(dict.fromkeys(defined))
+    comps = parse_components(sad_text)
+    trace = parse_trace_table(sad_text)
+    links, unknown = allocation(comps, trace, srs_reqs)
+    sad_refs = set().union(*links.values())
+    extra = {t["id"] for t in trace} - set(srs_reqs)
+    for c in comps:
+        extra.update(set(ids(c["impl"], args.pattern)) - set(srs_reqs))
+        c.update(implements=links[c["id"]], raw_impl=c["impl"])
+    errors = []
+    if not srs_reqs:
+        errors.append("SRS 未解析到需求定义，覆盖率不可评估")
+    if not comps:
+        errors.append("未找到组件定义表，无法核实分配")
+    if duplicates:
+        errors.append(f"需求 ID 重复：{duplicates}")
+    if extra or unknown:
+        errors.append(f"未知需求 {sorted(extra)}，未知组件 {unknown}")
     uncovered = [r for r in srs_reqs if r not in sad_refs]
 
     srs_sys = ids(srs_text, SYSREQ)
@@ -255,23 +210,18 @@ def main():
 
     total = len(srs_reqs)
     covered = total - len(uncovered)
-    rate = (covered / total * 100) if total else 100.0
+    rate = (covered / total * 100) if total else 0.0
 
     result = {
         "srs_requirements": total,
         "covered": covered,
         "uncovered": uncovered,
-        "coverage_rate": round(rate, 1),
+        "coverage_rate": round(rate, 1) if total else None,
+        "errors": errors,
         "system_req_in_srs": len(srs_sys),
         "system_req_missing_from_sad": sys_missing,
     }
-    failed = bool(uncovered)
-
-    comps = []
-    if args.reverse or args.code_root:
-        comps = parse_component_table(sad_text, args.pattern)
-        if not comps:
-            result["component_table"] = "未找到组件定义表（需表头含「组件ID」与「实现需求」两列）"
+    failed = bool(uncovered or errors)
 
     if args.reverse and comps:
         # Three ways a component can lack requirement IDs, and they are NOT the same defect:
@@ -321,13 +271,16 @@ def main():
         sys.exit(1 if failed else 0)
 
     print(f"SRS 软件需求总数：{total}")
-    print(f"SAD 已引用覆盖：{covered}  → 覆盖率 {rate:.1f}%")
+    for error in errors:
+        print("ERROR:", error)
+    if total:
+        print(f"SAD 已分配：{covered}  → 覆盖率 {rate:.1f}%")
     if uncovered:
-        print(f"\n❌ 未被 SAD 覆盖的 SRS 需求（{len(uncovered)} 条，必须补到某组件/时序/章节）：")
+        print(f"\n❌ 未被 SAD 覆盖的 SRS 需求（{len(uncovered)} 条，请核实组件表或追溯表）：")
         for r in uncovered:
             print(f"   - {r}")
-    else:
-        print("\n✅ 全部 SRS 软件需求都已在 SAD 中被引用（正向追溯 100%）。")
+    elif not errors:
+        print("\n✅ 全部 SRS 软件需求都已分配到 SAD 组件（正向追溯 100%）。")
 
     if args.reverse and comps:
         print(f"\n组件总数：{result['components']}")

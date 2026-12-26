@@ -4,7 +4,7 @@ description: >
   汽车电子软件集成测试（SWE.5 / Software Integration and Integration Test）：输入**软件架构设计文档（SAD，
   .docx/.md）+ 组件源码**，按公司模板输出 SWE.5 全套工作产品——测试策略（AU-QR-R&D-050，
   含集成对象）、测试指南（AU-QW-R&D-56）、测试用例（052）、追溯矩阵（022）、测试记录（236）、回归测试记录（237）、
-  测试报告（238）。自动判定场景：项目首次测试或 SAD 有变更时输出全套（增量更新，用例 ID 按公司配置管理指南 `<产品缩写>-SWIT-<项目>-<组件>-XXXXX` 稳定不复用）；
+  测试报告（238）。自动判定场景：项目首次测试或 SAD 有变更时输出全套（增量更新，用例 ID 按公司配置管理指南，按产品、项目、组件分别编号，稳定不复用）；
   SAD 未变时只输出记录+报告；用户要求回归时以上一轮测试记录为输入，只输出 237+238、不输出 236。
   执行方案：宿主机 Ceedling+Unity+CMock 真实链接组件、只在边界打桩，gcc -fcallgraph-info×gcov 算函数/调用覆盖率；
   目标机构建产物（链接 map）静态核算 ROM/RAM；需开发板的执行时间/CPU 负载/中断延迟转 SWE.6（判 NA，不判 Pass）。
@@ -63,10 +63,10 @@ P="<项目>/swit/swit_project.json"
 python "$S/swit.py" status  --project "$P"            # 判定模式与应出交付物
 python "$S/swit.py" ingest  --project "$P"            # SAD -> ws/sad/arch_model.json（+ 与基线 diff）
 python "$S/swit.py" design  --project "$P"            # 锚点 -> 用例注册表 ws/cases/cases.json
-#   Claude：写 ws/cases/case_text.json -> python "$S/cases/apply_text.py" --project "$P"
-python "$S/swit.py" docs    --project "$P"            # 起草 050/056 内容 JSON（Claude 复核措辞、补项目理由）
+#   模型：写 ws/cases/case_text.json -> python "$S/cases/apply_text.py" --project "$P"
+python "$S/swit.py" docs    --project "$P"            # 起草 050/056 内容 JSON（模型复核措辞、补项目理由）
 python "$S/swit.py" host    --project "$P" yml        # 以及 standins / boundary / probe / skeleton
-#   Claude：probe 无错 -> 写测试（每个测试函数上方 /* SWIT: SWIT-xxxxx */）
+#   模型：probe 无错后写测试（每个测试函数上方 /* SWIT: SWIT-xxxxx */）
 python "$S/swit.py" run     --project "$P" --round 1 --ceedling
 python "$S/swit.py" build   --project "$P" --mode full --round 1
 python "$S/swit.py" check   --project "$P" --mode full --round 1
@@ -77,12 +77,12 @@ python "$S/swit.py" check   --project "$P" --mode full --round 1
 `--summary` 看五类锚点计数与告警。规则按**双语章节标题**匹配（不按章节号），默认规则 `assets/sad_profiles/aspice_sad.json`，项目差异放 `sad.extra_anchors` / `sad.profile_overrides`（示例配置里的 BSW、SW Design Limitations、Watchdog、Memory 即为示例）。
 - 架构 ID 原样取自 SAD；没有 ID 的条目报 `NO-ID`，**绝不编造**。
 - RTE/胶水头里的 `#define 别名 真名` 自动解析，否则跨组件调用会被误判为外部调用。
-- **图优先读源码**：PlantUML/Mermaid 源码直接解析；只有图片时（`IMAGE-ONLY`）由 Claude 读 `ws/sad/images/*.png` 与 `diagram_hints`（Visio 形状文字）转写到 `ws/sad/arch_supplement.json`（格式见 assets），`verified:false` 直到人工确认；并建议上游 SAD 附带图源码。
+- **图优先读源码**：PlantUML/Mermaid 源码直接解析；只有图片时（`IMAGE-ONLY`）由模型读 `ws/sad/images/*.png` 与 `diagram_hints`（Visio 形状文字）转写到 `ws/sad/arch_supplement.json`（格式见 assets），`verified:false` 直到人工确认；并建议上游 SAD 附带图源码。
 详见 `references/sad-ingest.md`。
 
 ### 2. design（用例派生）+ 用例文本
 每接口 ≥1 接口测试；每条时序/模式 1 条、每条状态转移 1 条功能测试；资源/性能按处置规则：宿主机节拍用例 / 目标机静态核算 / 集成检查 / 转 SWE.6。
-脚本给的是骨架；**具体输入数值、观察点、期望值是 Claude 的工作**：从 SAD 约束表与源码常量取真实数字，等价类与边界写进步骤，`design_method` 只写方法名。`apply_text.py --list-pending` 列出 draft/stale。草稿用例不进交付物（`build` 拒绝，`--allow-drafts` 只出 `_DRAFT` 版式预览）。
+脚本给的是骨架；**具体输入数值、观察点、期望值是模型的工作**：从 SAD 约束表与源码常量取真实数字，等价类与边界写进步骤，`design_method` 只写方法名。`apply_text.py --list-pending` 列出 draft/stale。草稿用例不进交付物（`build` 拒绝，`--allow-drafts` 只出 `_DRAFT` 版式预览）。
 
 ### 3. host（宿主机集成环境）
 `yml` 生成 project.yml（真实组件进 `:source`）；`standins` 为范围外组件生成**同名替身头**（只含 SAD 原型，support/ 在包含路径最前，遮蔽真实头，由 CMock 打桩）；`probe` 逐文件 `gcc -fsyntax-only` 找缺头/缺类型——循环到无错；`boundary` 列出范围外调用及 SAD 签名；`skeleton` 生成带标记的占位测试。
@@ -137,10 +137,14 @@ python "$S/swit.py" check   --project "$P" --mode full --round 1
 python "$S/swit.py" release init  --job-dir W --kind 小版本 --version V… --prev-ref B --prev-commit C --templates <模板库> \
        [--prev-dir <上版交付目录>] --repo <仓库> --file <hex> [--set app=A… --set did.F195=0207]
 python "$S/swit.py" release facts --job W/release_job.json     # 事实 + 内容草稿 release_content.json
-#   Claude：只把草稿里的【待填：…】写完（事实在 release_facts.json），其余值不改
+#   模型：只把草稿里的【待填：…】写完（事实在 release_facts.json），其余值不改
 python "$S/swit.py" release build --job W/release_job.json     # 填进底稿，存回原格式，文件名换成新版本号
 python "$S/swit.py" release check --job W/release_job.json     # 门禁：待填、旧版本号残留、签字图片、履历序号…
 ```
+
+## 回归依据
+
+SAD 相同仍按 execute 执行当前测试；明确要求回归时使用 regress 选择范围并保留 reasons。Git 或 SVN 查询失败应修复版本范围后重查，不能按无变更处理，也不使用旧轮次选择结果。交叉检查无法映射到组件的改动、公共头、构建宏、接口及桩配置。必要时用 `regress/select.py --include` 补充关联用例，说明证据与纳入理由。记录实际构建版本与本轮结果，区分文档检查、测试通过和未执行项。
 
 ## 硬性规则
 

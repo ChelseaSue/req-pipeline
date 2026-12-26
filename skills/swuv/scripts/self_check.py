@@ -51,6 +51,8 @@ class Result:
 def check(cases: list[dict], model: dict, spec: dict,
           root: Path | None = None) -> Result:
     r = Result()
+    pending = [c['case_id'] for c in cases if c.get('text_status') in ('stale', 'draft')]
+    r.add('review', '预期已复核', not pending, str(pending[:5]) if pending else '')
     units = model['units']
     functions = {f['name']: f for f in model['functions']}
     by_unit: dict[str, list[dict]] = {}
@@ -146,7 +148,7 @@ def check(cases: list[dict], model: dict, spec: dict,
     unit_ids = {u['name']: u['unit_id'] for u in units}
     mismatch = [c['case_name'] for c in cases
                 if not c['case_name'].startswith(c['unit_name'] + '.')
-                or c.get('unit_id') != unit_ids.get(c['unit_name'], c.get('unit_id'))]
+                or c['unit_name'] not in unit_ids or c.get('unit_id') != unit_ids.get(c['unit_name'])]
     r.add('18', '追溯内容与详设一致', not mismatch,
           '' if not mismatch else f'{len(mismatch)} 条不一致 {mismatch[:2]}')
 
@@ -175,10 +177,10 @@ def check(cases: list[dict], model: dict, spec: dict,
             got = {int(x) for x in m['branches'].replace('/', ' ').replace(',', ' ').split()}
             # a superset is a test that loops over several items - not drift
             if got and not got >= want.get(name, set()):
-                drift.append(f"{test}->{name} 实走{sorted(got)} 用例称{sorted(want.get(name, set()))}")
+                drift.append(f"{test}->{name} 标记{sorted(got)} 用例称{sorted(want.get(name, set()))}")
         claimed = {m['case_name'] for m in marks.values() if m['case_name']}
         orphan = [c['case_name'] for c in cases if c['case_name'] not in claimed]
-        r.add('20', '测试实走分支与用例声明一致', not drift and not orphan,
+        r.add('20', '测试标记分支与用例声明一致', not drift and not orphan,
               '' if not (drift or orphan)
               else f'{len(drift)} 条漂移, {len(orphan)} 条用例无测试；跑 reconcile_cases.py')
 

@@ -34,7 +34,8 @@ NO_SOURCE = re.compile(r"^NA\s*[（(]", re.I)          # 「NA（<为什么没�
 
 
 def parse_list(text: str, kind: str) -> list[dict]:
-    """[{id, name, na, reason}] from the appendix table whose first column is 「<kind> ID」 (kind: 系统需求 / 系统架构).
+    """[{id, name, na, reason, listed}] from the appendix table whose first column is 「<kind> ID」 (kind: 系统需求 / 系统架构);
+    listed is the raw 「软件需求」 cell (None when the table has no such column).
     Older SRS drafts put the name into the ID cell ("SR-01-001 制氧"): taken apart."""
     best: list[dict] = []
     for header, rows in iter_tables(text):
@@ -44,6 +45,7 @@ def parse_list(text: str, kind: str) -> list[dict]:
         nm = col(header, r"名称|name|标题|title")
         desc = col(header, r"内容|描述|description")
         st = col(header, r"状态|status")
+        sw = col(header, r"软件需求|software")
         out, seen = [], set()
         for r in rows:
             if k >= len(r):
@@ -55,7 +57,9 @@ def parse_list(text: str, kind: str) -> list[dict]:
             name = (plain(r[nm]) if nm is not None and nm < len(r) and nm != k else "") or rest \
                 or (plain(r[desc]) if desc is not None and desc < len(r) else "")
             status = plain(r[st]) if st is not None and st < len(r) else ""
-            out.append({"id": rid, "name": name or rest, "na": bool(NA.search(status)), "reason": status})
+            listed = plain(r[sw]) if sw is not None and sw < len(r) and sw != k else None
+            out.append({"id": rid, "name": name or rest, "na": bool(NA.search(status)), "reason": status,
+                        "listed": listed})
         if len(out) > len(best):
             best = out
     return best
@@ -115,6 +119,7 @@ def build(srs: Path, template: Path, out: Path, project: str = "", version: str 
                 if m not in names:
                     result["warnings"].append(f"{r.id} 的「{field_name}」引用了附录清单里没有的{what} {m}")
         counted = [i for i in items if not i["na"]]
+        req_ids = {r.id for r in reqs}
         fwd_rows, traced_left = [], 0
         for i in items:
             rights = [(r.id, r.title) for r in reqs if i["id"] in links[r.id]]
@@ -127,6 +132,14 @@ def build(srs: Path, template: Path, out: Path, project: str = "", version: str 
                 if open_ and i["reason"].startswith("✅"):
                     shown = "、".join(open_[:5]) + (f" 等 {len(open_)} 条" if len(open_) > 5 else "")
                     result["warnings"].append(f"{i['id']} 在附录中标为 ✅，但关联需求含待确认项：{shown}")
+            if not i["na"] and i.get("listed") is not None:   # the appendix column must mirror the cover fields
+                listed = {x for x in re.split(r"[,，、;；\s]+", i["listed"]) if x in req_ids}
+                linked = {rid for rid, _ in rights}
+                if listed != linked:
+                    diff = "；".join(s for s in (
+                        "附录多列 " + "、".join(sorted(listed - linked)) if listed - linked else "",
+                        "附录漏列 " + "、".join(sorted(linked - listed)) if linked - listed else "") if s)
+                    result["warnings"].append(f"{i['id']} 附录「软件需求」列与各需求的「{field_name}」字段不一致：{diff}")
             fwd_rows.append(Row(i["id"], i["name"], rights, remark))
         # a requirement whose cover field says why it has no source (「NA（公司开发过程要求）」) is listed with that
         # reason and left out of the count, like the 🔩 items of the list

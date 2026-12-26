@@ -372,7 +372,19 @@ def main() -> int:
               'rejected_paths': rejected,
               'unreachable_branches': unreachable}
     if args.out:
-        args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
+        from case_registry import assign, save
+        if not all_cases or {c["unit_name"] for c in all_cases} != {fn["name"] for fn in model["functions"]}:
+            raise SystemExit("Empty cases or missing flowchart, preserving baseline")
+        old = json.loads(args.out.read_text(encoding="utf8")) if args.out.exists() else {"cases": []}
+        assign(result, old, model, spec)
+        for fn in model["functions"]:
+            name = fn["name"]
+            got = {n for case in all_cases if case["unit_name"] == name for n in case["covers_branches"]}
+            uncovered[name] = sorted({b["number"] for b in fn["branches"]} - got)
+            if not uncovered[name]:
+                del uncovered[name]
+                unreachable.pop(name, None)
+        save(args.out, result)
         print(f"wrote {args.out}  ({len(all_cases)} cases)")
 
     if args.summary or not args.out:

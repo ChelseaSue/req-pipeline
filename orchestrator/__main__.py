@@ -106,17 +106,19 @@ def cmd_init(a) -> None:
 
 def cmd_skills(a) -> None:
     from orchestrator import skills_sync
+    repo = Path(a.repo) if a.repo else skills_sync.skills_repo()
     if a.action == "check":
-        for agent, skill, state in skills_sync.check():
-            print(f"{agent:<6} {skill:<16} {dict(same='一致', differs='不一致', missing='未安装')[state]}")
-            edited = skills_sync.edited_here(skills_sync.SOURCE / skill, skills_sync.targets()[agent] / skill) \
-                if state == "differs" else []
-            if edited:
-                print(f"{'':<23} 已安装的副本比源新：{'、'.join(edited[:5])}{' 等' if len(edited) > 5 else ''}"
-                      "（直接改过已安装的 skill？按文件合并回 req-pipeline/skills，不要整份覆盖）")
-    else:
-        for line in skills_sync.sync(home()):
-            print(line)
+        print(f"源：{repo}（skills 仓库）" if repo else f"源：{skills_sync.SOURCE}（程序自带的副本）")
+        names = {"linked": "联接到源", "same": "副本，和源一致", "differs": "副本，和源不一致", "missing": "未安装",
+                 "elsewhere": "联接到别处"}
+        for place, skill, state in skills_sync.check(repo):
+            print(f"{place:<7} {skill:<26} {names[state]}")
+        return
+    if a.action == "link" and not repo:
+        raise SystemExit("第一次联接要用 --repo 指定 skills 仓库，例如 --repo D:/projects/skills")
+    lines = skills_sync.link(home(), repo) if a.action == "link" else skills_sync.sync(home())
+    for line in lines:
+        print(line)
 
 
 def cmd_setup(a) -> None:
@@ -343,8 +345,9 @@ def _main() -> None:
     s.add_argument("--dir", default=None, help="不打 zip，直接同步到这个目录（发布用的 git 仓库，同步后自己提交）")
     s.set_defaults(fn=cmd_package)
 
-    s = sub.add_parser("skills", help="检查 / 同步 agent 的 skill 目录（以 req-pipeline/skills 为准）")
-    s.add_argument("action", choices=["check", "sync"])
+    s = sub.add_parser("skills", help="检查 / 联接 / 同步 skill：源是 skills 仓库，程序和 agent 的 skill 目录都联接到它")
+    s.add_argument("action", choices=["check", "link", "sync"])
+    s.add_argument("--repo", help="skills 仓库（例如 D:/projects/skills），第一次 link 时需要")
     s.set_defaults(fn=cmd_skills)
 
     s = sub.add_parser("new", help="录入需求或问题（--kind bug）")

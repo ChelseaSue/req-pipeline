@@ -1093,7 +1093,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     with ui.row().classes("items-center gap-2"):
                         w.chip(g["name"] + ("：通过" if g["ok"] else "：未运行" if g["ok"] is None else "：未通过"),
                                "green" if g["ok"] else "grey" if g["ok"] is None else "red")
-                    if g["ok"] is False and g.get("output"):
+                    if g["ok"] is not True and g.get("output"):   # failed, or not run and why
                         ui.label(g["output"][-600:]).classes("wb-mono")
                 if res.get("conflicts"):                 # confirmed in 需要确认的冲突 above (2026-12-25)
                     ui.label(f"输入冲突 {len(res['conflicts'])} 处，见上方「需要确认的冲突」").classes("wb-small wb-warn")
