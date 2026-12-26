@@ -973,9 +973,14 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
             f"- 任务文件：{job_path.as_posix()}。先读它：只用里面列出的输入，按 decisions 处理缺口，不要提问，"
             "不要另找或替换输入文件。\n"
             f"- 输出：{out_md.as_posix()}；从源文档抽出的图放在 {(Path(out_dir(task, doc)) / names['images_dir']).as_posix()}。\n"
+            # a document already there -- registered or not, Markdown or converted from its Word file -- is
+            # updated, not written anew (user request 2026-12-26)
             + (f"- 输出文件已经存在，是这份{DOC_NAME[doc]}的上一版（工作台改前已备份）：在它的基础上更新，"
-               "已有条目沿用原来的编号，不要无故重新编号或删除仍然成立的内容。\n"
-               if (task.get("targets") or {}).get(doc) and out_md.is_file() else "")
+               "已有条目沿用原来的编号，不要无故重新编号或删除仍然成立的内容。\n" if out_md.is_file() else "")
+            + (f"- 这份 Markdown 是工作台刚从已有的 Word 文档 {(task.get('seeded') or {}).get(doc)} 转换来的，格式可能不规整"
+               "（表格、标题层级、图片位置）：按 skill 的章节结构和需求表格式整理，原有内容和编号保留；"
+               f"转换出的图片在同目录的 {out_names(task, doc)['stem']}_media/，需要的继续引用。\n"
+               if (task.get("seeded") or {}).get(doc) and out_md.is_file() else "")
             + (CODE_FIRST if code_roots(task) else "") + CONFLICT_RULE
             + "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n"
             + PROGRESS_NOTE + "\n\n"
@@ -1444,6 +1449,12 @@ class DesignFlow:
         except OSError as e:
             self._fail(task, step, f"不能创建输出目录 {out_dir(task, doc)}：{e}")
             return
+        try:                                           # only a Word file there: its Markdown first (2026-12-26)
+            self._seed_from_word(task, doc)
+        except Exception as e:                         # docconv.ConversionError, an unreadable file
+            self._fail(task, step, f"输出位置已有 Word 文档，但转换成 Markdown 失败：{e}")
+            return
+        md_before = (Path(out_dir(task, doc)) / out_names(task, doc)["md"]).is_file()
         job_path = d / f"{doc}_job.json"
         job_path.write_text(json.dumps(build_job(task, doc), ensure_ascii=False, indent=2), encoding="utf-8")
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
@@ -1467,9 +1478,30 @@ class DesignFlow:
             "md": md.as_posix(), "summary": data.get("summary", ""), "tbd": data.get("tbd_count", 0),
             "new_gaps": data.get("new_gaps") or [], "conflicts": data.get("conflicts") or [],
             "agent_gates": data.get("gates", ""), "notes": data.get("notes", "")}
+        if md_before:
+            task["results"][doc]["updated_from"] = (task.get("seeded") or {}).get(doc) or md.name
         docs = docs_of(task["kind"])
         nxt = GEN[docs[docs.index(doc) + 1]] if doc != docs[-1] else "export"
-        self.store.transition(task, nxt, "orchestrator", f"{DOC_NAME[doc]}已生成：{md.name}")
+        how = (f"（在已有 Word 文档 {task['seeded'][doc]} 的基础上更新）" if (task.get("seeded") or {}).get(doc)
+               else "（在已有文档的基础上更新）" if md_before else "")
+        self.store.transition(task, nxt, "orchestrator", f"{DOC_NAME[doc]}已生成：{md.name}{how}")
+
+    def _seed_from_word(self, task: dict[str, Any], doc: str) -> str:
+        """The output place has the document as Word only (<名称>.docx, no <名称>.md): convert it, as 项目信息 does, so
+        the run updates it instead of writing a new one (user decision 2026-12-26). The Word file is in the backup
+        and is built again from the Markdown at export. Returns the Word file's name, "" when nothing was done."""
+        names = out_names(task, doc)
+        folder = Path(out_dir(task, doc))
+        md, word = folder / names["md"], folder / names["docx"]
+        if md.is_file() or not word.is_file():
+            return ""
+        from orchestrator import docconv
+        for rel, data in docconv.docx_to_md(word.read_bytes(), names["md"], word.name).items():
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).write_bytes(data)
+        task.setdefault("seeded", {})[doc] = word.name
+        self.store.save(task)
+        return word.name
 
     def _step_swdd(self, task: dict[str, Any]) -> None:
         """One module per tick (each is one agent run, so a cancel or a failure stops between modules, and a retry
@@ -1841,8 +1873,9 @@ class DesignFlow:
                 out.append(Path(res["trace"]["xlsx"]))
             if is_trace(task["kind"]):                    # the SRS's / SAD's pictures are not this task's
                 continue
-            img = Path(out_dir(task, doc)) / out_names(task, doc)["images_dir"]
-            out += [f for f in img.rglob("*") if f.is_file()] if img.is_dir() else []
+            names = out_names(task, doc)
+            for img in (Path(out_dir(task, doc)) / names["images_dir"], Path(out_dir(task, doc)) / f"{names['stem']}_media"):
+                out += [f for f in img.rglob("*") if f.is_file()] if img.is_dir() else []   # _media: from a Word file
         return [p for p in out if p.is_file()]
 
     def _publish(self, task: dict[str, Any]) -> list[str]:
@@ -2030,6 +2063,7 @@ class DesignFlow:
         task["results"] = {}                          # a new run (a done SWDD module would otherwise be skipped)
         task["feedback"] = []                         # earlier feedback was about the documents of the earlier run
         task["conflict_review"] = {}                  # and so were the confirmed conflicts
+        task["seeded"] = {}                           # a Word file converted by the earlier run
         task.pop("accept_error", None)
         if remember:
             save_decisions(self.h, scope_key(task), {k: v for k, v in decisions.items() if k in DECISIONS})

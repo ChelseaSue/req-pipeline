@@ -523,6 +523,17 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     with ui.row().classes("gap-1 no-wrap wb-actions"):
                         w.btn("在项目信息里修改" if paths else "去项目信息登记", lambda: ui.navigate.to("/project"), "link")
 
+        def on_branch(path: str) -> bool:
+            """A file of the project as the development branch has it (the repository folder may be elsewhere)."""
+            branch = cur.get("target_branch") or ""
+            if branch and cur.get("repo"):
+                from orchestrator import gitops
+                try:
+                    return gitops.exists_in(cur["repo"], branch, rel(path))
+                except Exception:
+                    pass
+            return Path(path).is_file()
+
         @ui.refreshable
         def outputs() -> None:
             """Where the documents go: 项目信息's (read-only, user decisions 2026-12-23)."""
@@ -540,8 +551,13 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 elif st["targets"].get(d):
                     text = f"{rel(st['targets'][d])}：更新项目信息登记的这份文档，改前备份；同名 Word 覆盖"
                 else:
-                    text = (f"{rel(out) or out}/{dz.out_names({'title': st['title'] or dz.KIND_TITLE[kind]}, d)['md']}"
-                            "（和同名 .docx）："
+                    names = dz.out_names({'title': st['title'] or dz.KIND_TITLE[kind]}, d)
+                    # a document already there is updated, a Word file converted first (user decision 2026-12-26);
+                    # judged on the development branch, which the task checks out
+                    there = ("已有这份文档：在它的基础上更新，改前备份；" if on_branch(f"{out}/{names['md']}") else
+                             "已有同名 Word 文档：先转成 Markdown，再在它的基础上更新，Word 重新生成（改前备份）；"
+                             if on_branch(f"{out}/{names['docx']}") else "")
+                    text = (f"{rel(out) or out}/{names['md']}（和同名 .docx）：" + there
                             + ("项目信息里还没有登记；工程写在 projects.yaml 里，生成后不自动登记，请手动更新"
                                if pname in backend.handwritten() else "项目信息里还没有登记，生成后自动登记"))
                 with w.labeled(dz.DOC_NAME[d]):
