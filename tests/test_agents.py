@@ -79,7 +79,8 @@ def test_flaky_recovers_on_retry(tmp_path, env):
 
 
 def _alive(pid):
-    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True,
+                         errors="replace").stdout
     return str(pid) in out
 
 
@@ -140,14 +141,18 @@ def test_unusable_model_is_not_retried(cli, tmp_path, env):
     assert out.kind == "agent_error" and "npm install -g @openai/codex@latest" in out.message
 
 
-def test_doctor_warns_when_the_codex_cli_is_older_than_the_client(tmp_path):
-    import json
-    from orchestrator.doctor import codex_behind
-    cache = tmp_path / "models_cache.json"
-    cache.write_text(json.dumps({"client_version": "0.177.4"}), encoding="utf-8")
-    assert codex_behind("codex-cli 0.172.0", cache) == "0.177.4"
-    assert codex_behind("codex-cli 0.177.4", cache) == "" and codex_behind("codex-cli 0.178.0", cache) == ""
-    assert codex_behind("codex-cli 0.172.0", tmp_path / "none.json") == ""
+def test_doctor_warns_when_a_cli_is_older_than_the_one_in_its_vs_code_extension(tmp_path, monkeypatch):
+    """BUG-002: the installed codex 0.172.0 could not use a model that the extension's newer one listed."""
+    from orchestrator import cli_update, doctor
+    from orchestrator.config import Home
+    monkeypatch.setattr(doctor, "_version", lambda cmd, which_: "1.0")
+    monkeypatch.setattr(cli_update, "check", lambda cli, cfg=None: cli_update.Status(
+        cli, "newer" if cli == "codex" else "current", "0.172.0", "0.177.4"))
+    h = Home(tmp_path)
+    h.config.write_text("agents: {agent2: {cli: codex}}", encoding="utf-8")
+    items = {i.name: i for i in doctor.check(h)}
+    assert items["codex 新版本"].state == doctor.WARN and "0.177.4" in items["codex 新版本"].detail
+    assert "模型设置" in items["codex 新版本"].fix and "claude 新版本" not in items
 
 
 def test_codex_gets_the_image_attachments_with_the_prompt(tmp_path):
@@ -177,6 +182,19 @@ def test_codex_model_and_effort_come_from_the_config(tmp_path):
     assert (claude.model, claude.effort) == (None, None)                  # Claude keeps its own default
 
 
+def test_claude_model_and_effort_come_from_the_config(tmp_path):
+    """User setting 2026-12-27: agent1 runs a chosen Claude model at High; left out, neither option is passed."""
+    from orchestrator.agents import AgentSpec, StepPolicy, _claude_args, spec_from_config
+    schema = tmp_path / "s.json"
+    schema.write_text("{}", encoding="utf-8")
+    s = spec_from_config({"agents": {"agent1": {"cli": "claude", "model": "claude-opus-5-6", "effort": "high"}}},
+                         "agent1", "develop")
+    args = _claude_args(s, StepPolicy(), schema, None)
+    assert args[args.index("--model") + 1] == "claude-opus-5-6" and args[args.index("--effort") + 1] == "high"
+    plain = _claude_args(AgentSpec(cli="claude"), StepPolicy(), schema, None)
+    assert "--model" not in plain and "--effort" not in plain
+
+
 def test_codex_runs_unit_verification_at_medium_and_the_rest_at_the_configured_effort():
     """User setting 2026-12-18: design and review at High, SWDD + unit verification at Medium, even when the
     config says `effort: high`; `step_effort` in projects.yaml changes it per step."""
@@ -191,7 +209,8 @@ def test_codex_runs_unit_verification_at_medium_and_the_rest_at_the_configured_e
     assert [spec_from_config(own, "agent2", s).effort for s in ("design_b", "review_b", "unit_verify")] == \
         ["xhigh", "high", "low"]
     claude = {"agents": {"agent2": {"cli": "claude", "step_effort": {"unit_verify": "low"}}}}
-    assert spec_from_config(claude, "agent2", "unit_verify").effort is None   # Claude takes no effort option
+    assert spec_from_config(claude, "agent2", "unit_verify").effort == "low"  # Claude too, but only what is written
+    assert spec_from_config(claude, "agent2", "design_b").effort is None
 
 
 def test_codex_gets_the_extra_writable_folders(tmp_path):

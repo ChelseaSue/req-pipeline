@@ -303,6 +303,9 @@ def integrate_items(h: Home, repo: Path) -> list[str]:
     return ids
 
 
+FAKE_CLI = Path(__file__).with_name("fake_model_cli.py")
+
+
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
     home = tmp_path_factory.mktemp("pages") / "home"
@@ -310,7 +313,11 @@ def server(tmp_path_factory):
     h.root.mkdir(parents=True)
     repo = tmp_path_factory.mktemp("repo")
     h.config.write_text(yaml.safe_dump({"projects": {"demo": {"repo": str(repo), "target_branch": "main"}},
-                                        "agents": {"agent1": {"cli": "claude"}, "agent2": {"cli": "codex"}}}),
+                                        # programs that only list their models (模型设置); nothing else starts them here
+                                        "agents": {"agent1": {"cli": "claude", "model": "claude-opus-5-5", "command": [
+                                                       sys.executable, str(FAKE_CLI), "claude", "2.1.358"]},
+                                                   "agent2": {"cli": "codex", "command": [
+                                                       sys.executable, str(FAKE_CLI), "codex", "0.180.0"]}}}),
                         encoding="utf-8")
     ids = items(h) + design_items(h, repo) + verify_items(h, repo) + integrate_items(h, repo)
     port = free_port()
@@ -347,7 +354,7 @@ PAGES = ["/", "/?tab=history", "/?tab=current&status=blocked", "/new", "/new?kin
          "/verify", "/verify/new", "/verify/new/ut", "/verify/new/it", "/verify/new/qt", "/verify/new/xx",
          "/verify/new/ut?from=UT-001&edit=1", "/verify/new/it?from=IT-001&edit=1", "/verify/new/it?from=IT-003",
          "/?board=verify", "/?board=verify&kind=ut", "/integrate", "/integrate/new", "/integrate/new?from=IN-001&edit=1",
-         "/?board=integrate"]
+         "/?board=integrate", "/models"]
 
 
 def test_every_page_builds(server):
@@ -639,3 +646,29 @@ def test_architecture_and_detailed_design_can_make_only_their_trace_matrix(serve
     body = get(base + f"/design/{srs}")[1]
     assert "需要确认的冲突（1 处）" in body and "app.c:Timeout() 用 500 ms" in body and "1 处待确认" in body
     assert "已有源码目录" in get(base + "/design/new/srs")[1]
+
+
+def test_model_settings_page(server):
+    """User request 2026-12-27: 模型设置 under 项目信息 lists what the CLIs offer, per stage of every kind of task."""
+    base, ids, log = server
+    code, body = get(base + "/models")
+    assert code == 200
+    for text in ("模型设置", "检测新版本", "方案设计", "生成架构（SAD）", "软件单元测试", "整理交付文件", "agent1 · Claude Code",
+                 "agent2 · Codex", "当前版本 2.1.358", "Sonnet 5.5", "GPT-6.2 Sol", "默认：中 medium",
+                 "Opus 5.5 有新版本：Opus 5.6", "agent1 的默认设置", "保存设置", "始终选择最新"):
+        assert text in body, text
+    assert "最新 Opus" not in body         # the aliases repeat the models below them (user, 2026-12-27) ...
+    assert "未设置：" not in body           # an agent's default never chosen shows the value in use, not an option of its own
+    assert "/models" in get(base + "/project")[1]                              # reached from the side bar of every page
+    home = log.parent
+    (home / "models.yaml").write_text(yaml.safe_dump({"agents": {"agent1": {"cli": "claude", "model": "opus"}},
+        "stages": {"dev.develop": {"cli": "claude", "model": "claude-opus-9-9", "effort": "max"}}}), encoding="utf-8")
+    try:
+        body = get(base + "/models")[1]
+        assert "Opus 9.9（当前 CLI 未列出）" in body and "有新版本" not in body            # an alias follows by itself
+        assert "默认：最新 Opus（现在 5.6）" in body and "最新 Sonnet" not in body         # ... one already set still shows
+        (home / "models.yaml").write_text(yaml.safe_dump({"latest": True, "agents": {}, "stages": {}}), encoding="utf-8")
+        body = get(base + "/models")[1]
+        assert "默认：Opus 5.6" in body and "默认：Opus 5.5" not in body and "有新版本：" not in body
+    finally:
+        (home / "models.yaml").unlink()

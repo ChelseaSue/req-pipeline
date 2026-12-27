@@ -34,7 +34,7 @@ a{color:var(--primary)}
 .wb-block.off{color:#A3AFC2;cursor:not-allowed}
 .wb-block.off:hover{background:transparent}
 
-/* top bar: the block's pages as tabs, the update notice */
+/* top bar: the block's pages as tabs */
 .wb-header{background:#fff!important;color:var(--text)!important;height:68px;border-bottom:1px solid var(--line);
   box-shadow:none!important;padding:0 32px}
 .wb-nav{height:68px;min-width:0;flex-shrink:1;overflow-x:auto;scrollbar-width:none}
@@ -50,7 +50,9 @@ a{color:var(--primary)}
 .wb-muted{color:var(--muted)}
 .wb-small{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
 .wb-warn,.wb-small.wb-warn{color:#C2410C;font-weight:600;overflow-wrap:anywhere}            /* after .wb-small, whose grey would win otherwise */
-.wb-update{background:#FEF3C7!important;color:#92400E!important;border:1px solid #F59E0B;border-radius:10px;font-weight:600;margin-right:12px}
+.wb-update{background:#FEF3C7!important;color:#92400E!important;border:1px solid #F59E0B;border-radius:10px;font-weight:600;font-size:14px;
+  width:calc(100% - 24px);margin:0 12px 12px;padding:8px 6px!important}   /* in the side bar */
+.wb-update .q-icon.on-left{margin-right:6px;font-size:20px}
 .wb-card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px;width:100%;
   box-shadow:none!important}
 .wb-card.q-card{box-shadow:none}
@@ -157,6 +159,14 @@ a{color:var(--primary)}
 .wb-table th{background:var(--head);color:var(--muted);font-weight:700;text-align:left;padding:14px 16px;font-size:15px}
 .wb-table td{padding:16px;border-bottom:1px solid var(--line);vertical-align:middle}
 .wb-table tr.clickable{cursor:pointer} .wb-table tr.clickable:hover td{background:#F8FAFE}
+/* 模型设置: the stage column is as wide as its text, the agents share the rest; model and effort go below each other
+   when there is no room for both, so the table never needs a scroll bar */
+.wb-mset{table-layout:fixed} .wb-mset th:first-child{width:168px} .wb-mset th,.wb-mset td{padding-left:8px;padding-right:8px}
+.wb-mset td,.wb-mset .q-field__native{font-size:14px}
+.wb-mset-pick{display:flex;flex-wrap:wrap;gap:6px;width:100%} .wb-mset-pick>*{min-width:0}
+.wb-mset-pick>:first-child{flex:3 1 181px} .wb-mset-pick>:last-child{flex:2 1 160px}
+.wb-mset-pick .q-field__control{padding:0 10px} .wb-mset-pick .q-field__append{padding-left:4px;font-size:18px}
+.wb-mset-pick .q-select__dropdown-icon{font-size:18px}
 .wb-table .id{color:var(--primary);font-weight:700;white-space:nowrap}
 .q-table th{background:var(--head);color:var(--muted);font-weight:700;font-size:15px}
 .q-table td{font-size:15px}

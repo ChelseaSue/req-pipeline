@@ -44,7 +44,7 @@ class AgentSpec:
     """How to start one agent. `command` overrides executable discovery (used by tests)."""
     cli: str                                   # "claude" or "codex"
     model: str | None = None
-    effort: str | None = None                  # codex: model_reasoning_effort (low / medium / high / xhigh)
+    effort: str | None = None                  # low / medium / high / xhigh (claude also max)
     command: list[str] | None = None
     env: dict[str, str] | None = None          # extra environment, e.g. HTTPS_PROXY (codex websockets ignore the system proxy)
 
@@ -68,6 +68,8 @@ class AgentResult:
     attempts: int = 0
     duration_s: float = 0.0
     session_id: str | None = None
+    model: str | None = None                   # the model that ran (Claude reports it: an alias resolved), else the one asked for
+    effort: str | None = None
     usage: dict[str, Any] | None = None
     cost_usd: float | None = None
     logs: list[str] = field(default_factory=list)
@@ -112,6 +114,8 @@ def _claude_args(spec: AgentSpec, policy: StepPolicy, schema_path: Path, rules_p
             "--json-schema", schema_path.read_text(encoding="utf-8")]
     if spec.model:
         args += ["--model", spec.model]
+    if spec.effort:                            # user setting 2026-12-27; left out: the machine's Claude Code setting
+        args += ["--effort", spec.effort]
     if rules_path:
         args += ["--append-system-prompt-file", str(rules_path)]
     if policy.allowed_tools:
@@ -215,7 +219,7 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
     else:
         popen_kw["start_new_session"] = True
 
-    state: dict[str, Any] = {"final": None, "session_id": None, "usage": None, "failed": None}
+    state: dict[str, Any] = {"final": None, "session_id": None, "usage": None, "failed": None, "model": spec.model}
     started = time.monotonic()
     with open(jsonl_path, "w", encoding="utf-8") as jsonl, open(stderr_path, "w", encoding="utf-8") as errf:
         proc = subprocess.Popen(cmd, cwd=str(workdir), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -238,6 +242,7 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
                 if spec.cli == "claude":
                     if t == "system" and evt.get("subtype") == "init":
                         state["session_id"] = evt.get("session_id")
+                        state["model"] = evt.get("model") or state["model"]
                     elif t == "result":
                         state["final"] = evt
                 else:
@@ -273,7 +278,8 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
         th.join(timeout=10)
 
     res = AgentResult(ok=False, attempts=1, duration_s=round(time.monotonic() - started, 1),
-                      session_id=state["session_id"], logs=[str(jsonl_path), str(stderr_path)])
+                      session_id=state["session_id"], model=state["model"], effort=spec.effort,
+                      logs=[str(jsonl_path), str(stderr_path)])
     if timed_out:
         res.error_kind, res.error = TIMEOUT, f"no result within {timeout_s}s; process tree killed"
         return res
@@ -359,16 +365,29 @@ CODEX_DEFAULTS = {"model": "gpt-6.3-astra", "effort": "high", "step_effort": {"u
 
 
 def spec_from_config(cfg: dict[str, Any], agent: str, step: str | None = None) -> AgentSpec:
-    """An agent's settings from projects.yaml for one step. A Codex agent without `model` / `effort` gets
-    CODEX_DEFAULTS, passed explicitly so the result does not depend on each machine's ~/.codex/config.toml.
-    Effort: the step's entry in `step_effort` (projects.yaml, then the default), else `effort`."""
+    """An agent's settings for one stage (models.STAGES: `verify.gen_ut`; a bare step name is a development step).
+
+    Model: the stage on the page 模型设置, the agent's default there, `model` in projects.yaml, the built-in default.
+    Effort: the stage on the page, `step_effort` in projects.yaml, the built-in one for the step (unit verification at
+    medium), the agent's default on the page, `effort` in projects.yaml, the built-in default.
+    With 始终选择最新 on the page, the model found this way stands for the newest of its series (models.follow_latest).
+    A Codex agent without any gets CODEX_DEFAULTS, passed explicitly so the result does not depend on each machine's
+    ~/.codex/config.toml; a Claude agent without any keeps the machine's Claude Code settings."""
+    from orchestrator import models
     a = cfg["agents"][agent]
     env = {k: str(v) for k, v in (a.get("env") or {}).items()}
     defaults = CODEX_DEFAULTS if a["cli"] == "codex" else {}
-    per_step = {**defaults.get("step_effort", {}), **(a.get("step_effort") or {})} if a["cli"] == "codex" else {}
-    effort = (per_step.get(step) if step else None) or a.get("effort") or defaults.get("effort")
-    return AgentSpec(cli=a["cli"], model=a.get("model") or defaults.get("model"),
-                     effort=effort, command=a.get("command"), env=env or None)
+    per_step = {**defaults.get("step_effort", {}), **(a.get("step_effort") or {})}
+    stage = models.stage_of(step)
+    own = models.chosen(cfg, "stages", stage.key, a["cli"]) if stage else {}
+    page = models.chosen(cfg, "agents", agent, a["cli"])
+    effort = (own.get("effort") or (per_step.get(stage.legacy if stage else step) if step else None)
+              or page.get("effort") or a.get("effort") or defaults.get("effort"))
+    model = own.get("model") or page.get("model") or a.get("model") or defaults.get("model")
+    if (cfg.get("models") or {}).get("latest"):
+        model, effort = models.follow_latest(cfg, agent, model, effort)
+    return AgentSpec(cli=a["cli"], model=model,
+                     effort=None if effort == models.NO_EFFORT else effort, command=a.get("command"), env=env or None)
 
 
 if __name__ == "__main__":                 # quick manual check: python -m orchestrator.agents

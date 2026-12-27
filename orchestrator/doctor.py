@@ -46,26 +46,6 @@ def _version(cmd: list[str], which: Callable[[str], str | None]) -> str | None:
     return line[:80]                                  # ceedling prints a banner before its version
 
 
-def _vtuple(text: str) -> tuple[int, ...]:
-    import re
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
-    return tuple(int(x) for x in m.groups()) if m else ()
-
-
-def codex_behind(cli_version: str, cache: Path | None = None) -> str:
-    """The Codex client version that last fetched the model list (~/.codex/models_cache.json) when the command-line
-    codex is older than it, else "". BUG-002: the npm codex 0.172.0 could not use gpt-6.3-astra, which the VS Code
-    extension's 0.177.4 listed and ran."""
-    import json
-    cache = cache or Path.home() / ".codex" / "models_cache.json"
-    try:
-        client = json.loads(cache.read_text(encoding="utf-8")).get("client_version") or ""
-    except (OSError, ValueError):
-        return ""
-    have, seen = _vtuple(cli_version), _vtuple(client)
-    return client if have and seen and have < seen else ""
-
-
 TOOLS = [  # group, name, command, state when missing, how to fix
     ("基础", "git", ["git", "--version"], FAIL, "安装 Git for Windows：https://git-scm.com"),
     ("单元验证工具链", "gcc", ["gcc", "--version"], WARN, "安装 MinGW-w64（gcc 14+），并把 bin 加入 PATH"),
@@ -100,6 +80,7 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
         add(group, name, OK if ver else missing_state, ver or "未找到", "" if ver else fix)
 
     # ---- agents (from the configuration)
+    from orchestrator import cli_update
     cfg = None
     if h.config.exists():
         try:
@@ -114,12 +95,12 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
                "codex": "npm install -g @openai/codex，然后运行一次 codex 完成登录；没有 Codex 时把 agent2 改成 {cli: claude}"
                }.get(cli, f"安装 {cli}")
         add("agent", f"{cli} CLI", OK if ver else FAIL, ver or "未找到", "" if ver else fix)
-        if cli == "codex" and ver:
-            behind = codex_behind(ver)
-            if behind:
-                add("agent", "codex CLI 版本", WARN, f"命令行版 {ver} 比本机 Codex 客户端（VS Code 扩展 / 桌面版）用的 {behind} 旧，"
-                    "新模型（如 gpt-6.3-astra）可能用不了，agent2 步骤会报\"model is not supported\"",
-                    "npm install -g @openai/codex@latest")
+        if ver:
+            # BUG-002: a codex older than the VS Code extension's could not use the model the extension listed
+            st = cli_update.check(cli, cfg)
+            if st.state == "newer":
+                add("agent", f"{cli} 新版本", WARN, f"{st.installed} 比 VS Code 扩展里的 {st.available} 旧，新型号可能用不了",
+                    "在软件研发工作台「模型设置」里点「检测新版本」，再点「升级」")
 
     # ---- optional
     from orchestrator import docconv, launcher

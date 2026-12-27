@@ -972,6 +972,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                 ui.label(f"{hm(x['time'])} {vz.STATUS_LABEL.get(x['to'], x['to'])}").classes("head")
                                 if x.get("note"):
                                     ui.label(x["note"]).classes("note")
+                        w.models_used(t.get("runs") or [], lambda s: vz.STATUS_LABEL.get(s, s))
                     with w.card():
                         ui.label("任务信息").classes("wb-h2")
                         st_ = t.get("settings") or {}

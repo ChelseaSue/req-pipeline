@@ -39,7 +39,8 @@ BLOCK_TABS = {"tasks": (("任务列表", "/"),),
               "design": (("新建设计", "/design/new"),),       # 设计文档 removed: documents are on the task pages
               "verify": (("新建验证", "/verify/new"),),       # 单元测试 / 集成测试 / 合格性测试 are tabs of that page
               "integrate": (("新建集成", "/integrate/new"),),  # 软件集成 (2026-12-21)
-              "project": (("项目信息", "/project"),)}
+              "project": (("项目信息", "/project"),),
+              "models": (("模型设置", "/models"),)}
 BOARD_TEXT = {"design": "设计", "dev": "开发", "verify": "验证", "integrate": "集成"}
 # fields shown outside "其他…属性" on the entry form and in 修改任务信息 (the rest is folded away)
 PRIMARY_FIELDS = {"requirement": ("type", "nfr_category", "function_module"),
@@ -91,9 +92,10 @@ def register_pages(backend: Any) -> None:
         return FileResponse(path) if path else PlainTextResponse("not found", status_code=404)
 
     # ================================================================== building blocks
-    def frame(title: str, active: str) -> None:
-        """Every page: the side bar with the four blocks and 项目信息, the top bar with the block's pages and the
-        update notice. No 当前工程 any more (user request 2026-12-23): each new task chooses its 所属工程."""
+    def frame(title: str, active: str) -> Any:
+        """Every page: the side bar with the four blocks, the update notice and 项目信息, the top bar with the
+        block's pages. No 当前工程 any more (user request 2026-12-23): each new task chooses its 所属工程.
+        Returns the top bar: a page adds there, at the right, the buttons that must stay in view."""
         ui.page_title(f"{title} · 软件研发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
@@ -112,17 +114,22 @@ def register_pages(backend: Any) -> None:
                     for key, text, icon, target in BLOCKS:
                         side_item(text, icon, target, key == block)
                 ui.space()
+                marks = update_notice()
                 with ui.column().classes("w-full gap-1 wb-blocks wb-side-foot"):
                     side_item("项目信息", "tune", "/project", block == "project")
+                    side_item("模型设置", "psychology", "/models", block == "models")
         # after the drawer, which sets its own view: the side bar runs the full height, the top bar starts beside it
         ui.context.client.layout.props('view="lHh Lpr lFf"')
-        with ui.header().classes("wb-header items-center no-wrap"):
-            ui.button(icon="menu", on_click=drawer.toggle).props("flat round").classes("wb-menu-btn")
+        with ui.header().classes("wb-header items-center no-wrap") as top:
+            with ui.button(icon="menu", on_click=drawer.toggle).props("flat round").classes("wb-menu-btn"):
+                dot = ui.badge().props("floating rounded color=orange")       # the notice is out of sight in a folded bar
+                dot.set_visibility(backend.code_changed())
+                marks.append(dot)
             with ui.row().classes("wb-nav items-center no-wrap gap-0"):
                 for text, target in BLOCK_TABS[block]:
                     ui.link(text, target).classes("active" if target == active else "")
             ui.space()
-            update_notice()
+        return top
 
     def side_item(text: str, icon: str, target: str, on: bool) -> None:
         if not target:                          # a block that is not built yet
@@ -171,17 +178,23 @@ def register_pages(backend: Any) -> None:
             dlg.open()
         sel = ui.select({n: n for n in names}, value=name, on_change=changed).props("outlined dense").classes("w-full")
 
-    def update_notice() -> None:
-        """程序已更新 · 重启服务 in the header while the code on disk differs from the code this server runs."""
+    def update_notice() -> list[Any]:
+        """程序已更新 · 重启服务 in the side bar, above 项目信息 (user request 2026-12-27), while the code on disk differs
+        from the code this server runs. Returns the elements to show along with it."""
+        marks: list[Any] = []
         holder = ui.element("div")              # the dialogs live here: the notice itself is redrawn every 10 s
 
         @ui.refreshable
         def notice() -> None:
-            if backend.code_changed():
+            changed = backend.code_changed()
+            for m in marks:
+                m.set_visibility(changed)
+            if changed:
                 ui.button("程序已更新 · 重启服务", icon="system_update", on_click=lambda: ask_restart(holder)
-                          ).props("unelevated no-caps").classes("wb-update")
+                          ).props("unelevated no-caps no-wrap").classes("wb-update")
         notice()
         ui.timer(10.0, notice.refresh)
+        return marks
 
     def ask_restart(holder: Any) -> None:
         with holder:
@@ -288,6 +301,15 @@ def register_pages(backend: Any) -> None:
         row.chip.update()
         line.text = sentence if tone == "red" else ""
         line.set_visibility(tone == "red")
+
+    def models_used(runs: list[dict[str, Any]], label_of: Any) -> None:
+        """使用的模型: what each stage's latest run used (recorded since 2026-12-27)."""
+        from orchestrator.web_models import used_models
+        lines = used_models(runs, label_of, backend.agent_names())
+        if lines:
+            ui.label("使用的模型").classes("wb-label mt-2")
+            for stage, text in lines:
+                ui.label(f"{stage} · {text}").classes("wb-small")
 
     def readonly_box(text: str) -> None:
         ui.label(text or "—").classes("wb-readonly")
@@ -1104,6 +1126,7 @@ def register_pages(backend: Any) -> None:
                              "编译门禁和合并由编排程序执行，以记录的步骤状态与结果为准。" if r["status"] in ("build_check", "merging")
                              else "").classes("wb-muted")
                 rows()
+                models_used(r.get("runs") or [], wd.label)
                 ui.timer(5.0, rows.refresh)
 
         def failure_card(d: dict[str, Any]) -> None:
@@ -2454,7 +2477,7 @@ def register_pages(backend: Any) -> None:
         frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, section=section, tabs=tabs,
         confirm_dialog=confirm_dialog, error_box=error_box, dialog_head=dialog_head, native_pick=native_pick,
         stall_banner=stall_banner, readonly_box=readonly_box, project_picker=project_picker, page_project=page_project,
-        attachment_box=attachment_box)
+        attachment_box=attachment_box, models_used=models_used)
     register_design_pages(backend, blocks)
 
     # ================================================================== 验证板块 (web_verify.py)
@@ -2464,6 +2487,10 @@ def register_pages(backend: Any) -> None:
     # ================================================================== 集成板块 (web_integrate.py)
     from orchestrator.web_integrate import register_integrate_pages
     register_integrate_pages(backend, blocks)
+
+    # ================================================================== 模型设置 (web_models.py)
+    from orchestrator.web_models import register_models_page
+    register_models_page(backend, blocks)
 
 def _hm(iso: str) -> str:
     try:

@@ -4,6 +4,7 @@ CODE_ROOT  the program itself (this repo, or later the installed skill folder). 
            replaced on upgrade: prompts/, schemas/, config/projects.example.yaml.
 HOME       the user's working data, kept across upgrades:
              projects.yaml       target projects, agents, timeouts
+             models.yaml         model and reasoning effort per stage (the page 模型设置; see models.py)
              requirements/       REQ-xxx.json (only the orchestrator writes them)
              runs/               logs per requirement, events.jsonl, the instance lock
              private/proposals/  design proposals (paths never shown to the other agent before review)
@@ -31,6 +32,8 @@ class Home:
 
     @property
     def config(self) -> Path: return self.root / "projects.yaml"
+    @property
+    def models(self) -> Path: return self.root / "models.yaml"                  # 模型设置 (models.py)
     @property
     def requirements(self) -> Path: return self.root / "requirements"
     @property
@@ -100,14 +103,16 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
             shared = sum(1 for r in repos if same_path(r, entry["repo"])) > 1
             entry["worktree_root"] = default_worktree_root(name if shared else Path(entry["repo"]).name).as_posix()
     cfg["projects"] = projects
+    from orchestrator import models
+    cfg["models"] = models.load(p.parent / "models.yaml")
     return cfg
 
 
 def config_signature(path: Path | None = None) -> tuple:
-    """Changes whenever projects.yaml or a project registered from the web page is written, added, renamed or
-    removed: the loop reloads the settings then (it holds them from its start)."""
+    """Changes whenever projects.yaml, models.yaml or a project registered from the web page is written, added, renamed
+    or removed: the loop reloads the settings then (it holds them from its start)."""
     p = Path(path) if path else home().config
-    files = [p, *sorted((p.parent / "projects").glob("*.yaml"))]
+    files = [p, p.parent / "models.yaml", *sorted((p.parent / "projects").glob("*.yaml"))]
     out = []
     for f in files:
         try:

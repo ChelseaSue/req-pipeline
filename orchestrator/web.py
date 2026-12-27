@@ -33,6 +33,38 @@ class Backend:
         self.code_version = code_version        # the code this server runs (version.py); "" outside a server
         self.token = ""                         # accepted by /api/shutdown (launcher.new_token)
         self.shutdown_soon = lambda: None       # set by serve(): stop this server a moment later
+        self.upgrades: dict[str, Any] = {}      # cli -> the latest cli_update.Upgrade of this server
+        self.cli_status: dict[str, Any] = {}    # cli -> cli_update.Status of the last 检测新版本
+
+    # ---------------------------------------------------------- 模型设置: the agents' programs
+    def check_clis(self) -> None:
+        """检测新版本: only when asked for (user decision 2026-12-27), and only this machine is looked at."""
+        from orchestrator import cli_update
+        cfg = self.cfg()
+        for cli in dict.fromkeys(a.get("cli", "claude") for a in (cfg.get("agents") or {}).values() if isinstance(a, dict)):
+            self.cli_status[cli] = cli_update.check(cli, cfg)
+
+    def upgrade_running(self) -> bool:
+        return any(u.running for u in self.upgrades.values())
+
+    def start_upgrade(self, cli: str, back: bool = False) -> str:
+        """Start an upgrade from the VS Code extension (back: 退回上一版) in the background; "" or why not."""
+        from orchestrator import cli_update
+        if self.upgrade_running():
+            return "另一个升级还没有结束"
+        try:
+            inst = cli_update.installed_program(cli, self.cfg())
+        except cli_update.UpdateError as e:
+            return str(e)
+        source = cli_update.extension_program(cli)
+        if inst is None or not (back or source):
+            return f"没有找到本机的 {cli}" if inst is None else f"没有找到 VS Code 扩展里的 {cli}"
+
+        def after() -> None:                    # a kick during the swap found the lock taken and started nothing
+            if (self.home.runs / "kick.flag").exists():
+                self._kick(self.home)
+        self.upgrades[cli] = cli_update.Upgrade(self.home, cli, inst, source, back=back, after=after).start()
+        return ""
 
     # ---------------------------------------------------------- program updates (程序已更新 · 重启服务)
     def code_changed(self) -> bool:

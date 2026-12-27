@@ -1196,6 +1196,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                     ui.label(f"{hm(h['time'])} {dz.STATUS_LABEL.get(h['to'], h['to'])}").classes("head")
                                     if h.get("note"):
                                         ui.label(h["note"]).classes("note")
+                            w.models_used(t.get("runs") or [], lambda s: dz.STATUS_LABEL.get(s, s))
                         with w.card():
                             ui.label("任务信息").classes("wb-h2")
                             dec = t.get("decisions") or {}

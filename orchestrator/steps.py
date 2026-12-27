@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from orchestrator import control, gitops, projects, scope
+from orchestrator.models import run_fields
 from orchestrator.agents import MODEL, STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.machine import AGENT_STEPS, Outcome
@@ -369,13 +370,13 @@ class AgentSteps:
         self._place_attachments(req, workdir)
         policy = replace(policy, images=self._images(req, workdir))
         log_base = self.home.runs / req["id"] / (log_name or f"{step}.r{req['design']['round']}")
-        res = self.runner(agent, spec_from_config(self.cfg, agent, step), prompt, workdir=workdir,
+        res = self.runner(agent, spec_from_config(self.cfg, agent, f"dev.{step}"), prompt, workdir=workdir,
                           timeout_s=self.cfg.get("timeouts", {}).get(step, 2400 if step == "build_setup" else 1200),
                           schema=schema, log_base=log_base, policy=policy, rules=rules,
                           retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
                           stop_requested=lambda: control.pending(self.home.runs, req["id"]) is not None)
         run = {"agent": agent, "attempts": res.attempts, "duration_s": res.duration_s, "logs": res.logs,
-               "session_id": res.session_id, "usage": res.usage, "cost_usd": res.cost_usd}
+               "session_id": res.session_id, "usage": res.usage, "cost_usd": res.cost_usd, **run_fields(res)}
         warnings = self._isolation_check(res.logs)
         if warnings:
             run["isolation_warnings"] = warnings
@@ -402,7 +403,7 @@ class AgentSteps:
         hint = ""
         if res.error_kind == MODEL:            # BUG-002: a configuration problem, say how to fix it
             hint = ("。agent 配置的模型用不了：多半是命令行版 codex / claude 太旧，不认识这个模型（VS Code 扩展自带的版本可能更新），"
-                    "先运行 `codex --version` 查看，升级用 `npm install -g @openai/codex@latest`（Claude Code 用 "
+                    "在软件研发工作台「模型设置」里检测并升级，或换成清单里有的型号；没有 VS Code 扩展时用 `npm install -g @openai/codex@latest`（Claude Code 用 "
                     "`npm install -g @anthropic-ai/claude-code@latest`）；或在 projects.yaml 的 agents 下把 model 换成可用的模型。处理后恢复")
         return Outcome(kind, message=f"{res.error_kind}: {res.error}{hint}", run=run)
 

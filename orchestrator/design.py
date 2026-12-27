@@ -33,6 +33,7 @@ from typing import Any, Callable
 
 from orchestrator import control, gitops, projects
 from orchestrator.config import CODE_ROOT, Home
+from orchestrator.models import run_fields
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 
 SKILLS = CODE_ROOT / "skills"
@@ -1463,7 +1464,7 @@ class DesignFlow:
         task = self.store.load(did)                    # a person may have asked to stop meanwhile
         task["runs"].append({"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
-                             "cost_usd": res.cost_usd, "logs": res.logs})
+                             "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
         if not res.ok:
@@ -1540,7 +1541,7 @@ class DesignFlow:
         task = self.store.load(did)
         task["runs"].append({"step": step, "module": name, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
-                             "cost_usd": res.cost_usd, "logs": res.logs})
+                             "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
         if not res.ok:
@@ -1588,7 +1589,7 @@ class DesignFlow:
         task = self.store.load(did)
         task["runs"].append({"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
-                             "cost_usd": res.cost_usd, "logs": res.logs})
+                             "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
         if not res.ok:
@@ -1636,7 +1637,7 @@ class DesignFlow:
         task = self.store.load(did)
         task["runs"].append({"step": step, "round": fb["round"], "agent": "agent1", "started_at": started,
                              "ended_at": now_iso(), "ok": res.ok, "error": res.error or "",
-                             "duration_s": res.duration_s, "cost_usd": res.cost_usd, "logs": res.logs})
+                             "duration_s": res.duration_s, "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
         if not res.ok:
@@ -1672,7 +1673,7 @@ class DesignFlow:
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"],
                             codex_sandbox="workspace-write", add_dirs=sorted(dirs), images=list(images or []))
         timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S)
-        return runner("agent1", spec_from_config(self.cfg, "agent1", step), prompt or gen_prompt(task, doc, job_path),
+        return runner("agent1", spec_from_config(self.cfg, "agent1", f"design.{step}"), prompt or gen_prompt(task, doc, job_path),
                       workdir=workdir or Path(out_dir(task, doc)), timeout_s=timeout, schema=schema or RESULT_SCHEMA,
                       log_base=log_base,
                       policy=policy, rules=None, retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,

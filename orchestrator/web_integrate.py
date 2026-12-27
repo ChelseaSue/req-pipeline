@@ -698,6 +698,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                                 ui.label(f"{hm(x['time'])} {iz.STATUS_LABEL.get(x['to'], x['to'])}").classes("head")
                                 if x.get("note"):
                                     ui.label(x["note"]).classes("note")
+                        w.models_used(t.get("runs") or [], lambda s: iz.STATUS_LABEL.get(s, s))
                     with w.card():
                         ui.label("任务信息").classes("wb-h2")
                         st_ = t.get("settings") or {}

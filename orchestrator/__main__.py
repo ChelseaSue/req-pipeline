@@ -454,7 +454,7 @@ def _main() -> None:
 TICK_ATTEMPTS, TICK_RETRY_S = 3, 2.0
 
 
-def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, updated=None, refresh=None) -> str:
+def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, updated=None, refresh=None, hold=None) -> str:
     """Advance the pipeline. With once=True: until it needs a human or is idle, then return "". A review that will be
     approved automatically (wf.next_auto_approve_s) is not a stop: the loop keeps polling until it is.
 
@@ -468,16 +468,27 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, update
 
     `refresh()` is called before every step as well: it reloads the project settings when they changed on disk (a
     project registered, edited or renamed on the page while the loop runs) and returns what to print, or "".
+
+    `hold()` is asked before every step too: while it returns a reason (the page is about to replace an agent's program,
+    cli_update.py), the loop gives the lock back between two steps and waits, then goes on.
     """
     while True:
+        why = hold() if hold else ""
+        if why:
+            out(f"{time.strftime('%H:%M:%S')}  {why}：在两步之间等待")
+            while hold():
+                time.sleep(0.5)
         with InstanceLock(lock_path):
             flag.unlink(missing_ok=True)
             errors = 0
-            waiting_said = False
+            waiting_said = held = False
             while True:
                 if updated and updated():
                     out(f"{time.strftime('%H:%M:%S')}  程序代码已更新：在两步之间停下，换用新代码继续")
                     return "updated"
+                if hold and hold():
+                    held = True
+                    break                           # lock released; waits at the top, then takes it again
                 try:
                     said = refresh() if refresh else ""
                     if said:
@@ -504,7 +515,7 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, update
                     out(f"{time.strftime('%H:%M:%S')}  待审核：约 {wait / 60:.0f} 分钟后无人审核将自动通过，期间继续等待")
                     waiting_said = True
                 time.sleep(interval)
-        if not flag.exists():
+        if not held and not flag.exists():
             return ""
 
 
@@ -541,12 +552,14 @@ def loop_configs(sched) -> list:
 
 
 def cmd_run(a) -> None:
+    from orchestrator import cli_update
     from orchestrator.scheduler import Scheduler
     wf = make_workflow(a.fake, a.fake_agents)
     sched = Scheduler(wf, make_design_flow(a.fake or a.fake_agents), make_verify_flow(a.fake or a.fake_agents),
                       make_integrate_flow(a.fake or a.fake_agents))
     why = run_loop(sched, home().lock, home().runs / "kick.flag", a.once, a.interval, out=lambda s: print(s, flush=True),
-                   updated=code_updated(), refresh=config_refresher(*loop_configs(sched)))
+                   updated=code_updated(), refresh=config_refresher(*loop_configs(sched)),
+                   hold=lambda: cli_update.hold_reason(home()))
     if why == "updated":
         if a.once:                              # the background loop (kick): its successor runs the new code
             from orchestrator.launcher import spawn_detached

@@ -30,6 +30,7 @@ from typing import Any, Callable
 from orchestrator import control, gitops, projects
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError, doc_names, find_modules, is_output
+from orchestrator.models import run_fields
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 
 SKILLS = CODE_ROOT / "skills"
@@ -914,7 +915,7 @@ class VerifyFlow:
         task = self.store.load(vid)
         task["runs"].append({"step": step, "module": name, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
-                             "cost_usd": res.cost_usd, "logs": res.logs})
+                             "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
         if not res.ok:
@@ -975,7 +976,7 @@ class VerifyFlow:
         task = self.store.load(vid)
         task["runs"].append({"step": step, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
-                             "cost_usd": res.cost_usd, "logs": res.logs})
+                             "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
         if not res.ok:
@@ -1000,7 +1001,7 @@ class VerifyFlow:
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"], codex_sandbox="workspace-write",
                             add_dirs=sorted(dirs))
         timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S[step])
-        return runner("agent2", spec_from_config(self.cfg, "agent2", "unit_verify"), prompt, workdir=workdir,
+        return runner("agent2", spec_from_config(self.cfg, "agent2", f"verify.{step}"), prompt, workdir=workdir,
                       timeout_s=timeout, schema=schema, log_base=log_base, policy=policy, rules=None,
                       retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
                       stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)

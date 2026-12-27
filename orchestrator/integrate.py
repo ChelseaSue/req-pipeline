@@ -50,6 +50,7 @@ from typing import Any, Callable
 from orchestrator import control, gitops, projects
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError
+from orchestrator.models import run_fields
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 
 KIND_TITLE = {"integrate": "软件集成"}
@@ -1462,13 +1463,13 @@ class IntegrateFlow:
         timeout = (self.cfg.get("timeouts") or {}).get(f"integrate_{step}", DEFAULT_TIMEOUT_S[step])
         started = now_iso()
         res = (self.runner or run_agent)(
-            agent, spec_from_config(self.cfg, agent, "unit_verify" if agent == "agent2" else "develop"), prompt,
+            agent, spec_from_config(self.cfg, agent, f"integrate.{step}"), prompt,
             workdir=workdir, timeout_s=timeout, schema=schema, log_base=log_base, policy=policy, rules=rules,
             retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
             stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)
         task = self.store.load(task["id"])
         task["runs"].append({"step": step, "agent": agent, "started_at": started, "ended_at": now_iso(), "ok": res.ok,
-                             "error": res.error or "", "duration_s": res.duration_s, "cost_usd": res.cost_usd,
+                             "error": res.error or "", "duration_s": res.duration_s, "cost_usd": res.cost_usd, **run_fields(res),
                              "logs": res.logs})
         self.store.save(task)
         if self._stopped(task, step, discard=True):
