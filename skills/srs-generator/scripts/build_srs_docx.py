@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Build the final SRS .docx from the rendered Markdown, on the company template when one is given (套壳: its cover, revision pages, contents and styles; aligned with
-AU-QR-R&D-027 V3.1; another version stops with exit code 3), else in the built-in layout: the
-layout of AU-QR-R&D-027 (page, fonts, heading sizes and spacing) is written down in docx_builder.py, the document gets
+"""Build the final SRS .docx from the rendered Markdown. With a template the document is written into it: its cover,
+revision pages, contents, styles, chapter titles and tables (the template's tables are copied and filled); a draft in
+another structure is adapted to the template first (template_spec.py), and only a template that cannot be adapted to
+stops with exit code 3 and says why. Without a template: the skill's default structure in the built-in layout
+(page, fonts, heading sizes and spacing are written down in docx_builder.py), the document gets
 a generic cover, the document revision history and a table of contents. Diagrams must already be PNGs referenced
 via ![](path) — run render_diagrams.py first.
 
@@ -27,16 +29,22 @@ def main() -> None:
     ap.add_argument("--date", default="")
     ap.add_argument("--author", default="")
     ap.add_argument("--template", default=None,
-                    help="公司模板（软件需求规格说明书 V3.1，.doc 或 .docx）：以它为壳；不给时用内置版式")
+                    help="用户模板（.doc 或 .docx）：章节、标题、表格都按它；不给时用默认结构和内置版式")
     args = ap.parse_args()
     from template_shell import ShellError
+    from template_spec import SpecError, adapter
+    notes: list[str] = []
     try:
         out = build("srs", args.md, args.out, img_base=args.img_base, project=args.project, version=args.version,
-                    date=args.date, author=args.author, template=args.template)
-    except ShellError as e:
+                    date=args.date, author=args.author, template=args.template,
+                    adapter=adapter(args.template, os.path.join(os.path.dirname(os.path.abspath(args.out)), ".template")),
+                    notes=notes)
+    except (ShellError, SpecError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(3)
     print(f"已生成：{out}")
+    for n in notes:
+        print(f"  - {n}")
 
 
 if __name__ == "__main__":

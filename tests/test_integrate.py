@@ -571,6 +571,52 @@ def test_retest_and_added_inputs_go_straight_back_to_the_integration_test(env):
     assert cfg["target"]["map_file"] == mp.as_posix()
 
 
+def test_changing_the_srs_takes_its_trace_list_along(env):
+    """The 追溯清单 beside the SRS (2026-12-28): backed up with it, and the prompt says to update both."""
+    e = env
+    srs = write(e["repo"] / "docs/SRS.md", "# SRS\n")
+    side = write(e["repo"] / "docs/SRS_追溯清单.md", "| 需求ID |\n")
+    e["cfg"]["projects"]["fw"]["docs"] = {"srs": "docs/SRS.md"}
+    runner, seen = _runner(e, [], [{**PASS, "SYS-1": ("fail", "需求写错了")}, PASS])
+    flow = iz.IntegrateFlow(e["store"], e["cfg"], runner=runner, scripts=FakeIntegrateScripts())
+    t = led_task(e)
+    flow.submit(t["id"])
+    t = run_until(flow, t["id"], stops=REVIEW_STOPS)
+    flow.review_it(t["id"], {"P1": {"strategy": "srs", "note": "超时改为 500 ms"}})
+    t = run_until(flow, t["id"], stops=REVIEW_STOPS)
+    assert "按集成测试审核意见修改" in Path(srs).read_text(encoding="utf-8"), t.get("fail_reason")
+    backup = Path(t["results"]["doc_fixes"][0]["backup"])
+    assert sorted(p.name for p in backup.iterdir()) == ["SRS.md", "SRS_追溯清单.md"]
+    assert t["results"]["doc_fixes"][0]["warnings"] == []                 # the change brought nothing new to check
+    assert f"SRS 的追溯清单 `{Path(side).as_posix()}` 随 SRS 同步更新" in seen["prompts"]["doc_fix"][0]
+
+
+def test_changing_the_srs_reports_what_the_change_left_to_check(env, monkeypatch):
+    e = env
+    write(e["repo"] / "docs/SRS.md", "# SRS\n")
+    e["cfg"]["projects"]["fw"]["docs"] = {"srs": "docs/SRS.md"}
+    seen = []
+    monkeypatch.setattr(iz.srs_check, "findings", lambda srs, before: seen.append(before) or (["甲"], ""))
+    monkeypatch.setattr(iz.srs_check, "draw", lambda srs, before: "功能间接口图没有生成：x")
+    inner, asked = _runner(e, [], [{**PASS, "SYS-1": ("fail", "需求写错了")}, PASS])
+
+    def runner(agent, spec, prompt, **kw):
+        if kw["schema"] is not iz.srs_check.FIX_SCHEMA:
+            return inner(agent, spec, prompt, **kw)
+        asked["fix"] = prompt
+        return AgentResult(ok=False, attempts=1, duration_s=0.1, logs=[], error_kind="crash", error="x")
+    flow = iz.IntegrateFlow(e["store"], e["cfg"], runner=runner, scripts=FakeIntegrateScripts())
+    t = led_task(e)
+    flow.submit(t["id"])
+    t = run_until(flow, t["id"], stops=REVIEW_STOPS)
+    flow.review_it(t["id"], {"P1": {"strategy": "srs", "note": "超时改为 500 ms"}})
+    t = run_until(flow, t["id"], stops=REVIEW_STOPS)
+    assert set(seen) == {"# SRS\n"} and "1. 甲" in asked["fix"]
+    assert t["results"]["doc_fixes"][0]["warnings"][0] == "功能间接口图没有生成：x"
+    assert "1 处检查问题" in t["results"]["doc_fixes"][0]["warnings"][1]    # a correction that failed stops nothing
+    assert t["status"] not in ("failed", "doc_fix") and any("1 处检查问题" in str(x) for x in t["history"])
+
+
 def test_changing_the_sad_edits_the_original_file_and_tests_it_as_an_architecture_change(env):
     e = env
     runner, seen = _runner(e, [], [{**PASS, "SYS-1": ("fail", "SAD 的时序写错了")}, PASS])

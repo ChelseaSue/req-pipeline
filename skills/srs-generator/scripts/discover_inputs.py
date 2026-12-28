@@ -45,7 +45,7 @@ EXPECTED = {
     "system_req":  ("系统需求文档", "必需：SRS 的主输入"),
     "chip_spec":   ("芯片规格说明书", "必需：主控芯片的数据手册 / 参考手册 / 安全手册，补 3.1 软件产品概览（MCU、主频、Flash、RAM）、外设能力与限制、5.7.1 的 MCU 安全机制（AoU）"),
     "srs_template":("软件需求规格说明书模板", "可选：出 Word 时套用它的封面和样式（适配 V3.1 版），不给按内置版式"),
-    "sys_arch":    ("系统架构文档", "可选：填各需求的「覆盖系统架构」和追溯矩阵的系统架构两页"),
+    "sys_arch":    ("系统架构文档", "可选：填各需求「覆盖需求」里的系统架构和追溯矩阵的系统架构两页"),
     "safety_req":  ("功能安全设计要求", "可选：有功能安全要求的项目提供（安全概念、FSR / TSR）；给了就按它填 ASIL 和 5.7.1 安全需求"),
     "srs_trace_template": ("软件需求追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
     "product_req": ("产品需求文档", "可选：补 2.1/2.2 产品定义与功能列表"),
@@ -94,7 +94,7 @@ def main():
         if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
             continue
         for f in files:
-            if f.startswith("~$") or os.path.splitext(f)[1].lower() not in DOC_EXTS:
+            if f.startswith("~$") or f.endswith("_追溯清单.md") or os.path.splitext(f)[1].lower() not in DOC_EXTS:
                 continue
             full = os.path.join(dirpath, f)
             cat = classify(full)

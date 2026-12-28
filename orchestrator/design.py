@@ -31,7 +31,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects
+from orchestrator import control, gitops, projects, srs_check
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.models import run_fields
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
@@ -107,11 +107,12 @@ INPUTS: dict[str, dict[str, Any]] = {
     # the company templates are recognised by their names too, doc_names.py)
     "srs": {"label": "软件需求规范 SRS", "docs": ("sad",), "required": ("sad",), "cats": {"sad": "srs"},
             "exts": (".md", ".docx"), "exclude": ("模板", "template")},
-    # code in the project (user decision 2026-12-25): the documents' logic and parameters follow the code, the
+    # code in the project: the SAD's logic and parameters follow the code (user decision 2026-12-25); the SRS follows
+    # its requirement documents and the code only fills in what they leave open (2026-12-28). In both cases the
     # places where other documents say otherwise are listed on the task page (`conflicts`), not in the documents
     "code_root": {"label": "已有源码目录", "docs": ("srs", "sad"), "required": (), "cats": {"sad": "code_root"},
                   "dir": True, "missing_text": "没有代码：按输入文档设计",
-                  "hint": "项目里有代码时自动识别：文档里的逻辑、参数以代码为准，和其他文档不一致的地方列在任务页"},
+                  "hint": "项目里有代码时自动识别。SRS：以系统需求、TSR、安全机制表为准，代码只补充它们没写明的内容；SAD：逻辑、参数以代码为准。不一致的地方列在任务页"},
     "product_req": {"label": "产品需求", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "product_req", "sad": "product_req"},
                     "multi": True},
     "hsi": {"label": "软硬件接口 HSI", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "hsi", "sad": "hsi"}, "multi": True},
@@ -145,8 +146,8 @@ INPUTS: dict[str, dict[str, Any]] = {
                    "hint": "功能安全概念、功能 / 技术安全需求（FSR / TSR）；没有时：标 TBD 即 ASIL 待补充，"
                            "本期不涉及即 ASIL 填 NA"},
     "sys_arch": {"label": "系统架构", "docs": ("srs",), "required": (), "cats": {"srs": "sys_arch"},
-                 "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx"), "missing_text": "「覆盖系统架构」填 NA",
-                 "hint": "用于需求的「覆盖系统架构」和追溯矩阵的系统架构两页，没有可以不选"},
+                 "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx"), "missing_text": "不写系统架构追溯，矩阵的系统架构两页注明不适用",
+                 "hint": "用于软件需求和系统架构之间的追溯（写在需求表「覆盖需求」的第二行、追溯清单和矩阵里），没有可以不选"},
     # 追溯矩阵 templates: shown and required only when the matrix is asked for; never handed to the agent (the
     # workbench fills them from the Markdown afterwards)
     "srs_trace_template": {"label": "软件需求追溯矩阵模板", "docs": ("srs",), "required": (), "trace_only": True,
@@ -160,7 +161,7 @@ INPUTS: dict[str, dict[str, Any]] = {
     # never handed to the agent
     "srs_template": {"label": "软件需求规格说明书模板", "docs": ("srs",), "required": (), "word_only": True,
                      "form": "srs", "cats": {"srs": "srs_template"}, "exts": (".docx", ".doc"),
-                     "missing_text": "按内置版式生成", "hint": "适配 V3.1 版：保留模板的封面、修订页、目录和样式"},
+                     "missing_text": "按内置版式生成", "hint": "章节、标题和表格都按所选模板；适配不了时会说明原因"},
     "sad_template": {"label": "软件架构设计规格说明书模板", "docs": ("sad",), "required": (), "word_only": True,
                      "form": "sad", "cats": {"sad": "sad_template"}, "exts": (".docx", ".doc"),
                      "missing_text": "按内置版式生成", "hint": "适配 V2.1 版：保留模板的封面、修订页、目录和样式"},
@@ -890,6 +891,11 @@ SWDD_SCHEMA = {
 }
 
 
+def hsi_paths(task: dict[str, Any]) -> list[str]:
+    """The HSI files (or folders) chosen for the task: 硬件环境图 is drawn from them."""
+    return [p for p in ((task.get("inputs") or {}).get("hsi") or {}).get("paths") or [] if Path(p).exists()]
+
+
 def out_names(task: dict[str, Any], doc: str) -> dict[str, str]:
     """File names of a document: the registered SRS / SAD's own (updated in place, its Word file next to it is
     overwritten), else <名称>_SRS.md and so on."""
@@ -909,6 +915,20 @@ def trace_path(task: dict[str, Any], doc: str) -> Path:
     return Path(out_dir(task, doc)) / out_names(task, doc)["trace"]
 
 
+def srs_template(task: dict[str, Any]) -> str:
+    """The chosen SRS template: the document is written, changed and checked in its structure (user request
+    2026-12-28)."""
+    return next(iter(((task.get("inputs") or {}).get("srs_template") or {}).get("paths") or []), "")
+
+
+def trace_list_row(srs: str) -> list[dict[str, str]]:
+    """The job input for the 追溯清单 beside an SRS, when there is one: it holds what the document itself no longer
+    says (系统需求 / 系统架构 lists, 覆盖系统架构)."""
+    side = projects.trace_list_of(srs)
+    return [{"key": "srs_trace_list", "label": "SRS 的追溯清单", "path": side, "source": "SRS 同目录"}] \
+        if side and Path(side).is_file() else []
+
+
 def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
     """design_job.json for one document: the confirmed inputs and decisions that concern it."""
     inputs, decisions = task.get("inputs") or {}, task.get("decisions") or {}
@@ -922,6 +942,8 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
     if doc == "sad" and task["kind"] == "joint":
         srs_md = ((task.get("results") or {}).get("srs") or {}).get("md", "")
         job_inputs.insert(0, {"key": "srs", "label": INPUTS["srs"]["label"], "path": srs_md, "source": "步骤传递"})
+    if doc == "sad":
+        job_inputs += [r for i in job_inputs if i["key"] == "srs" for r in trace_list_row(i["path"])]
     job_decisions = []
     for r in gap_rows(task):
         if r["kind"] == "decision" and doc in DECISIONS[r["key"]]["docs"]:
@@ -939,7 +961,10 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
             job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"],
                                   "text": f"没有这份输入：{fixed}" if fixed else "没有这份输入"})
     names = out_names(task, doc)
+    # not an input: the template says how the document is laid out, nothing about the product
+    tpl = srs_template(task) if doc == "srs" else ""
     return {"task": task["id"], "doc": doc, "title": task["title"], "inputs": job_inputs, "decisions": job_decisions,
+            **({"template": tpl} if tpl else {}),
             "output": {"dir": out_dir(task, doc), "md": names["md"], "images_dir": names["images_dir"]},
             # the configuration management guide's ID rule (user decision 2026-12-20); the skill writes the old
             # format when the task has none
@@ -958,10 +983,14 @@ def code_roots(task: dict[str, Any]) -> list[str]:
 CODE_FIRST = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：文档里的逻辑、参数（阈值、时间、"
               "次数、范围）、状态和状态转换、信号处理、时序等**以代码当前的实现为准**。代码和其他输入文档（系统需求、"
               "系统架构、软件需求、通信矩阵等）说法不一致时按代码写。代码里找不到对应实现的，照输入文档写。\n")
+# An SRS states what is required: the code only fills in what no document specifies.
+CODE_SUPPLEMENT = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：**代码只作补充**。需求内容按系统需求（含它引用的规范和"
+                   "通信矩阵）、TSR、安全机制表的顺序取，这些文档写明的照写，代码与它不同也不改需求；文档都没写明的参数和判据"
+                   "才按代码补充。代码没有实现的需求照输入文档写，正文不写代码是否实现。\n")
 CONFLICT_RULE = ("- 输入之间有冲突时（代码和文档、文档和文档说法不一致），正文里只写采用的那一种，不写冲突、不写「与某文档不一致」"
                  "这类话；每一处冲突写进返回的 `conflicts`，验收时由人逐条确认：`item` 哪一项（带需求或组件编号）；"
                  "`code` 代码怎么实现（带文件和函数，不涉及代码时写空字符串）；`document` 其他文档在哪里怎么写；"
-                 "`adopted` 文档采用了哪一种、为什么（有代码时采用代码；文档之间矛盾时采用更具体、和其他输入更一致的一种）。\n")
+                 "`adopted` 文档采用了哪一种、为什么（按上面的代码使用规则；文档之间矛盾时采用更具体、和其他输入更一致的一种）。\n")
 
 
 def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
@@ -974,6 +1003,8 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
             f"- 任务文件：{job_path.as_posix()}。先读它：只用里面列出的输入，按 decisions 处理缺口，不要提问，"
             "不要另找或替换输入文件。\n"
             f"- 输出：{out_md.as_posix()}；从源文档抽出的图放在 {(Path(out_dir(task, doc)) / names['images_dir']).as_posix()}。\n"
+            + (f"- 追溯清单写到 {projects.trace_list_of(out_md)}（工作台用它和 SRS 生成追溯矩阵），已经存在时一起更新。\n"
+               if doc == "srs" else "")
             # a document already there -- registered or not, Markdown or converted from its Word file -- is
             # updated, not written anew (user request 2026-12-26)
             + (f"- 输出文件已经存在，是这份{DOC_NAME[doc]}的上一版（工作台改前已备份）：在它的基础上更新，"
@@ -982,7 +1013,7 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
                "（表格、标题层级、图片位置）：按 skill 的章节结构和需求表格式整理，原有内容和编号保留；"
                f"转换出的图片在同目录的 {out_names(task, doc)['stem']}_media/，需要的继续引用。\n"
                if (task.get("seeded") or {}).get(doc) and out_md.is_file() else "")
-            + (CODE_FIRST if code_roots(task) else "") + CONFLICT_RULE
+            + ((CODE_SUPPLEMENT if doc == "srs" else CODE_FIRST) if code_roots(task) else "") + CONFLICT_RULE
             + "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n"
             + PROGRESS_NOTE + "\n\n"
             "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成了什么；"
@@ -1015,6 +1046,9 @@ def build_trace_job(task: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     rows = [{"key": key, "label": INPUTS[key]["label"], "path": p}
             for key in TRACE_INPUTS[kind] if not key.endswith("_trace_template")
             for p in (inputs.get(key) or {}).get("paths") or []]
+    if kind == TRACE_ONLY:
+        rows += [{k: r[k] for k in ("key", "label", "path")} for i in rows if i["key"] == "srs"
+                 for r in trace_list_row(i["path"])]
     src = trace_source_path(task, run_dir)
     return {"task": task["id"], "doc": kind, "title": task["title"], "inputs": rows,
             "output": {"dir": src.as_posix()} if kind == SWDD_TRACE else {"md": src.as_posix()}}
@@ -1048,7 +1082,10 @@ def trace_prompt(task: dict[str, Any], job_path: Path, md: Path) -> str:
             f"- 任务文件：{job_path.as_posix()}。先读它：只用里面列出的文档，不要提问，不要另找文件。\n"
             + out +
             f"- 只照抄文档里已经写明的追溯关系，不要根据内容推断或补充；{empty}。\n"
-            "- 不要修改任何输入文档，只写输出；不生成追溯矩阵（工作台随后按模板生成）。\n"
+            + ("- 任务文件 inputs 里有 key 为 `srs_trace_list` 的追溯清单时，它是 SRS 的一部分：系统架构的覆盖关系、"
+               "系统需求的「软件不适用」等写在它里面，同样照抄。它和 SRS 不一致的以 SRS 为准，并写进 `notes`。\n"
+               if task["kind"] == TRACE_ONLY else "")
+            + "- 不要修改任何输入文档，只写输出；不生成追溯矩阵（工作台随后按模板生成）。\n"
             f"{PROGRESS_NOTE}\n\n"
             "完成后按要求的 JSON 返回：`md_path` 写出的追溯整理文件（SWDD 为输出目录）的绝对路径；`summary` 一两句说明；"
             f"{counts}；`notes` 需要人知道的事（{notes}），没有就写空字符串。")
@@ -1156,6 +1193,9 @@ def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
     inputs = [{"key": k, "label": INPUTS[k]["label"], "path": p}
               for k in input_keys(task["kind"]) if k in INPUTS
               for p in ((task.get("inputs") or {}).get(k) or {}).get("paths") or []]
+    tpl = srs_template(task) if any(d["doc"] == "srs" for d in written_docs(task)) else ""
+    if tpl:                                       # as in design_job.json: a field of its own
+        inputs = [i for i in inputs if i["key"] != "srs_template"]
     decisions = [{"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]}
                  for r in gap_rows(task) if r["kind"] == "decision"] if task["kind"] != "swdd" and not is_trace(task["kind"]) else []
     return {"task": task["id"], "mode": "revise", "title": task["title"], "round": fb["round"],
@@ -1163,7 +1203,7 @@ def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
             "feedback": {"text": fb["text"], "files": fb.get("files") or []},
             "earlier_rounds": [{"round": r["round"], "text": r["text"],
                                 "reply": (r.get("reply") or {}).get("summary", "")} for r in rounds[:-1]],
-            "inputs": inputs, "decisions": decisions,
+            "inputs": inputs, "decisions": decisions, **({"template": tpl} if tpl else {}),
             **({"ids": projects.id_scheme(task)} if projects.id_ready(task) else {})}
 
 
@@ -1171,6 +1211,12 @@ def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
     skills = list(dict.fromkeys(DOC_SKILL[d] for d in docs_of(task["kind"])))
     fb = (task.get("feedback") or [{}])[-1]
     docs = "\n".join(f"  - {d['label']}：{d['md']}" for d in written_docs(task))
+    srs = next((d["md"] for d in written_docs(task) if d["doc"] == "srs"), "")
+    side = next((r["path"] for r in trace_list_row(srs)), "") if srs else ""
+    check = (("- SRS 的章节、标题、表头和需求字段仍按"
+              + ("任务文件 `template` 指定的模板" if srs_template(task) else " skill 的默认结构")
+              + "；改完用 `check_srs_structure.py`" + ("（带 `--template`）" if srs_template(task) else "")
+              + "核对，这一轮的修改不能带来新的差异，原有的差异不顺手改。\n") if srs else "")
     return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里，按人工验收的第 {fb.get('round', 1)} 轮反馈意见"
             "修改已经生成的文档。\n\n"
             f"使用 {'、'.join(f'`{s}`' for s in skills)} skill，按其中的「工作台验收修改模式」执行。\n"
@@ -1179,9 +1225,12 @@ def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
             f"- 要修改的文档（原地修改）：\n{docs}\n"
             "- 只改意见涉及的地方，其余内容、章节结构和编号保持不变；意见要求删除的条目按 skill 的规则处理。"
             "意见和输入文档或范围决定矛盾、或信息不够时，不要猜：写进 `not_done` 说明原因。\n"
-            + ("- 工程里有代码（inputs 里的 `code_root`）：逻辑、参数仍以代码为准；意见明确要求写成和代码不一样时照意见改，"
+            + ("- 工程里有代码（inputs 里的 `code_root`）：SRS 仍按系统需求、TSR、安全机制表的顺序取值，代码只补充这些文档没写明的内容；"
+               "其他文档的逻辑、参数仍以代码为准。意见明确要求写成和代码不一样时照意见改，"
                "并在 `changes` 里注明「与代码不一致」。\n" if code_roots(task) else "")
-            + "- 不要修改输入文件和附件，不改上面这些文档以外的文件（文档引用的图片目录除外）；"
+            + check
+            + (f"- SRS 的追溯清单 {side} 随 SRS 同步更新：涉及的需求编号、标题、覆盖关系、状态和 SRS 保持一致。\n" if side else "")
+            + f"- 不要修改输入文件和附件，不改上面这些文档以外的文件（文档引用的图片目录{'、上面的追溯清单' if side else ''}除外）；"
             "不渲染图、不生成 Word 和追溯矩阵（工作台随后重新生成）。\n"
             + PROGRESS_NOTE + "\n\n"
             "完成后按要求的 JSON 返回：`summary` 一两句说明这一轮改了什么；`changes` 逐条列出改动"
@@ -1390,7 +1439,8 @@ class DesignFlow:
             else:
                 names = out_names(task, doc)
                 srcs = [folder / names["images_dir"]]
-                files = [folder / names["md"], folder / names["docx"], folder / names["trace"]]
+                files = [folder / names["md"], folder / names["docx"], folder / names["trace"],
+                         Path(projects.trace_list_of(folder / names["md"]))]
             for s in srcs:
                 if s.is_dir():
                     shutil.copytree(s, dest / doc / s.name, dirs_exist_ok=True)
@@ -1481,6 +1531,11 @@ class DesignFlow:
             "agent_gates": data.get("gates", ""), "notes": data.get("notes", "")}
         if md_before:
             task["results"][doc]["updated_from"] = (task.get("seeded") or {}).get(doc) or md.name
+        if doc == "srs":
+            self.store.save(task)
+            task = self._settle_srs(task, step, job_path)
+            if task is None:
+                return
         docs = docs_of(task["kind"])
         nxt = GEN[docs[docs.index(doc) + 1]] if doc != docs[-1] else "export"
         how = (f"（在已有 Word 文档 {task['seeded'][doc]} 的基础上更新）" if (task.get("seeded") or {}).get(doc)
@@ -1624,6 +1679,8 @@ class DesignFlow:
         if missing:
             self._fail(task, step, "要修改的文档不见了：" + "、".join(missing))
             return
+        srs = next((Path(x["md"]) for x in docs if x["doc"] == "srs"), None)
+        srs_before = srs.read_text(encoding="utf-8", errors="replace") if srs else ""
         d = self.runs / did
         job_path = d / f"revise_job.{fb['round']}.json"
         job_path.write_text(json.dumps(build_revise_job(task), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1646,6 +1703,11 @@ class DesignFlow:
         data = res.data or {}
         task["feedback"][-1]["reply"] = {k: data.get(k) or ([] if k in ("changes", "not_done") else "")
                                          for k in ("summary", "changes", "not_done", "notes")}
+        if srs_before:
+            self.store.save(task)
+            task = self._settle_srs(task, step, job_path, srs_before)
+            if task is None:
+                return
         if is_trace(task["kind"]):                    # the IDs are looked up in their documents again
             src = task["results"][TRACE_KINDS[task["kind"]]]
             src["source_warnings"] = check_trace_source(Path(src["trace_source"]), task.get("inputs") or {},
@@ -1699,6 +1761,9 @@ class DesignFlow:
                 continue
             text = md.read_text(encoding="utf-8", errors="replace")
             res["tbd"] = len(TBD_RE.findall(text))
+            res.pop("docx_notes", None)
+            if doc == "srs":
+                res["gates"] = [self._structure_gate(task, md)]
             if doc == "sad":
                 srs = (results.get("srs") or {}).get("md") or next(iter((task["inputs"].get("srs") or {}).get("paths") or []), "")
                 gates = []
@@ -1742,6 +1807,8 @@ class DesignFlow:
                 problems.append(f"{DOC_NAME[doc]}生成 Word 失败：{out[-400:]}")
                 continue
             res["docx"], res["render_warnings"] = docx.as_posix(), warn[:20]
+            if doc == "srs":                          # what adapting to the template changed or left out of the Word file
+                res["docx_notes"] = [x.strip()[2:] for x in out.splitlines() if x.startswith("  - ")]
         if (task.get("trace") or is_trace(task["kind"])) and not problems:
             problems += self._export_trace(task)
         self.store.save(task)
@@ -1870,6 +1937,8 @@ class DesignFlow:
             for k in ("md", "docx"):
                 if res.get(k):
                     out.append(Path(res[k]))
+            if doc == "srs" and res.get("md"):            # the 追溯清单 beside it: the matrix is built from it
+                out.append(Path(projects.trace_list_of(res["md"])))
             if (res.get("trace") or {}).get("xlsx"):
                 out.append(Path(res["trace"]["xlsx"]))
             if is_trace(task["kind"]):                    # the SRS's / SAD's pictures are not this task's
@@ -2003,6 +2072,83 @@ class DesignFlow:
             if res.get("source_warnings"):               # IDs of the 追溯整理 that their document does not have
                 res["trace"]["warnings"] = res["source_warnings"] + res["trace"]["warnings"]
         return problems
+
+    def _settle_srs(self, task: dict[str, Any], step: str, job_path: Path, before: str = "") -> dict[str, Any] | None:
+        """The SRS just written, checked and what is wrong given back to the agent (srs_check.settle, user request
+        2026-12-28: figure and tables are compared by the workbench, not by the person who accepts). After a revision only
+        what it brought in (`before`: the text it started from). Returns the task, None when it was stopped."""
+        did, md = task["id"], Path(((task.get("results") or {}).get("srs") or {}).get("md") or "")
+        if not md.is_file():
+            return task
+        images, hsi = out_names(task, "srs")["images_dir"], hsi_paths(task)
+        if before and md.read_text(encoding="utf-8", errors="replace") == before:
+            srs_check.draw(md, before, images, hsi)  # the trace list may have changed, with the names in 硬件环境图
+            return task
+        tpl, d, stopped, undrawn = srs_template(task), self.runs / did, False, ""
+        wrong: list[str] = []
+
+        def source(res: dict[str, Any] | None) -> None:
+            wrong[:] = (res or {}).get("source") or []
+
+        def check() -> list[str] | None:
+            nonlocal undrawn
+            undrawn = srs_check.draw(md, before, images, hsi)
+            if not before:
+                gate = self._structure_gate(task, md)
+                source(gate)
+                return [*gate.get("errors", []), *gate["hints"]] if "errors" in gate else None
+            old = d / "srs_before.md"
+            old.write_text(before, encoding="utf-8")
+            res = srs_check.result_in(*self.scripts.run("srs-generator", "check_srs_structure.py", [
+                str(md), *(["--template", tpl] if tpl else []), "--baseline", str(old), *srs_check.hsi_args(hsi), "--json"]))
+            source(res)
+            return None if res is None else [*res["errors"], *(res.get("hints") or [])]
+
+        def fix(found: list[str], k: int) -> dict[str, Any] | None:
+            nonlocal task, stopped
+            n = sum(1 for r in task["runs"] if r.get("step") == step)
+            started = now_iso()
+            res = self._call(task, step, "srs", job_path, d / f"{step}.{n}.fix{k}", schema=srs_check.FIX_SCHEMA,
+                             prompt=srs_check.fix_prompt(md.as_posix(), srs_check.companions(md), found, template=tpl, context=(
+                                 f"你在软件研发工作台的设计任务 {did}（{task['title']}）里。任务文件：{job_path.as_posix()}。"
+                                 "里面的 inputs 是依据，只读。")))
+            task = self.store.load(did)
+            task["runs"].append({"step": step, "fix": k, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+                                 "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
+                                 "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
+            self.store.save(task)
+            stopped = self._stopped(task, step, discard=True)
+            return dict(res.data or {}) if res.ok and not stopped else None
+        done = srs_check.settle(check, fix)
+        if stopped:
+            return None
+        res = task["results"]["srs"]                 # what is wrong inside the HSI: confirmed by a person, once
+        rest = [c for c in res.get("conflicts") or [] if not str(c.get("item", "")).startswith(srs_check.HSI_ITEM)]
+        if wrong and len(rest) == len(res.get("conflicts") or []):
+            res["conflicts"] = [*rest, srs_check.hsi_conflict(wrong)]
+        task["results"]["srs"]["autofix"] = {**done, **({"figure": undrawn} if undrawn else {})}
+        self.store.save(task)
+        return task
+
+    def _structure_gate(self, task: dict[str, Any], md: Path) -> dict[str, Any]:
+        """结构检查 (2026-12-28): the SRS against the chosen template, or the skill's default structure -- chapters,
+        table headers, requirement fields, safety IDs in 覆盖需求 -- with srs-generator's check_srs_structure.py. The
+        agent runs it too; this is the result the person who accepts the document sees. It does not fail the task.
+        `hints`: what does not match between the input / output tables, the interface figure and the HSI; `source`: what
+        the HSI contradicts itself in."""
+        tpl = srs_template(task)
+        code, out = self.scripts.run("srs-generator", "check_srs_structure.py",
+                                     [str(md)] + (["--template", tpl] if tpl else [])
+                                     + srs_check.hsi_args(hsi_paths(task)) + ["--json"])
+        gate = {"name": "SRS 结构（" + ("所选模板" if tpl else "默认结构") + "）", "full": True, "hints": []}
+        res = srs_check.result_in(code, out)
+        if res is None:                              # the script failed, not the document
+            return {**gate, "ok": None, "output": out[-1500:]}
+        errors, n = res["errors"], res.get("requirements")
+        lines = [f"需求表 {n} 张，差异 {len(errors)} 处" + ("" if n else "；没有读到需求表，需求字段没有核对")]
+        lines += [f"  ✗ {x}" for x in errors[:20]] + ([f"  … 还有 {len(errors) - 20} 处"] if len(errors) > 20 else [])
+        return {**gate, "ok": False if errors else True if n else None, "output": "\n".join(lines), "errors": errors,
+                "hints": res.get("hints") or [], "source": res.get("source") or []}
 
     def _unit_id_gate(self, task: dict[str, Any], md: Path) -> dict[str, Any] | None:
         """编号冻结 (2026-12-26): a module's SWDD that existed before this task is checked against the backup made

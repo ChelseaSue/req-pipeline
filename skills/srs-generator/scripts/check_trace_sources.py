@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from trace_common import field_of, parse_requirements  # noqa: E402  pipe and HTML tables (Word-converted SRS)
+from trace_common import field_of, parse_requirements, split_cover  # noqa: E402  pipe and HTML tables (Word-converted SRS)
 
 DEFAULT_ID = r"SR-\d{2}-\d{3}|SYS-\d{3,5}"
 WEAK_SHARED, WEAK_RATIO, WEAK_TITLE, SHORT_SECTION = 1, 0.35, 0.5, 200
@@ -95,7 +95,7 @@ def requirements(srs: str):
     matrix uses (field tables and one-row-per-requirement tables, pipe or HTML)."""
     for req in parse_requirements(srs):
         yield (req.id, req.title or field_of(req, r"^(标题|title)"), field_of(req, r"^(描述|description)"),
-               field_of(req, r"^(覆盖需求|covered\s*req)"))
+               split_cover(field_of(req, r"^(覆盖需求|covered\s*req)"))[0])
 
 
 def check(sys_text: str, srs_text: str, id_pattern: str = DEFAULT_ID) -> dict:

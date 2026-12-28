@@ -916,7 +916,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         w.chip(f"{open_} 处待确认", "amber")
                     else:
                         w.chip("已全部确认", "green")
-                ui.label("输入之间说法不一致的地方：有代码时文档按代码写，文档之间矛盾时采用其中一种。逐条确认现在的写法，"
+                ui.label("输入之间说法不一致的地方：SRS 按系统需求等依据文档写，SAD 有代码时按代码写，文档之间矛盾时采用其中一种。逐条确认现在的写法，"
                          "或选「需要修改」并写明改成什么，再点「提交确认」：有需要修改的，agent 按确认结果修改后再请你验收；"
                          "全部确认后才能验收通过。").classes("wb-small")
                 for c in items:
@@ -1094,7 +1094,26 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         w.chip(g["name"] + ("：通过" if g["ok"] else "：未运行" if g["ok"] is None else "：未通过"),
                                "green" if g["ok"] else "grey" if g["ok"] is None else "red")
                     if g["ok"] is not True and g.get("output"):   # failed, or not run and why
-                        ui.label(g["output"][-600:]).classes("wb-mono")
+                        ui.label(g["output"] if g.get("full") else g["output"][-600:]).classes("wb-mono")
+                    if g.get("hints"):                   # what the automatic correction left
+                        ui.label(f"输入输出表、接口图和硬件环境图还有 {len(g['hints'])} 处问题").classes("wb-label mt-2 wb-warn")
+                        for x in g["hints"]:
+                            ui.label(f"· {x}").classes("wb-small")
+                fixed = res.get("autofix") or {}
+                if fixed.get("figure"):
+                    ui.label(fixed["figure"]).classes("wb-small wb-warn")
+                if fixed.get("changes"):
+                    with ui.expansion(f"自动核对时改了 {len(fixed['changes'])} 处").classes("w-full"):
+                        for x in fixed["changes"]:
+                            ui.label(f"· {x}").classes("wb-small")
+                if fixed.get("not_done"):
+                    ui.label("agent 对没有改的问题的说明").classes("wb-label mt-2")
+                    for x in fixed["not_done"]:
+                        ui.label(f"· {x}").classes("wb-small")
+                if res.get("docx_notes"):                # Word differs from the Markdown here: never silent
+                    ui.label(f"Word 按所选模板做了 {len(res['docx_notes'])} 处调整，请核对").classes("wb-label mt-2 wb-warn")
+                    for x in res["docx_notes"]:
+                        ui.label(f"· {x}").classes("wb-small")
                 if res.get("conflicts"):                 # confirmed in 需要确认的冲突 above (2026-12-25)
                     ui.label(f"输入冲突 {len(res['conflicts'])} 处，见上方「需要确认的冲突」").classes("wb-small wb-warn")
                 if "deviations" in res:
@@ -1217,7 +1236,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             if "autosar" in dec:
                                 info.append(("架构平台", dec["autosar"].get("text") or dz.CHOICES.get(dec["autosar"].get("choice"), "")))
                             if dz.code_roots(t):
-                                info.append(("以代码为准", "、".join(Path(p).name or p for p in dz.code_roots(t))))
+                                info.append(("只作补充的代码" if t["kind"] == "srs" else "参考代码", "、".join(Path(p).name or p for p in dz.code_roots(t))))
                             if t["kind"] != "swdd" and not dz.is_trace(t["kind"]):
                                 info.append(("标 TBD 的缺口", f"{sum(1 for r in dz.gap_rows(t) if r['choice'] == 'tbd')} 项"))
                             for k, v in info:

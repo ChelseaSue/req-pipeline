@@ -2,7 +2,8 @@
 
 Each design skill is aligned with one version of its form (SRS ↔ 软件需求规格说明书 V3.1, SAD ↔ 软件架构设计规格说明书
 V2.1, SWDD ↔ 软件详细设计规格说明书 V1.4). A chosen template is the shell: its cover, revision pages, contents and styles stay, its example body goes,
-the generated body comes in with its heading styles. Another version is refused with exit code 3. The templates
+the generated body comes in with its heading styles. Another version is refused with exit code 3, except by the SRS,
+which adapts to the template it is given (2026-12-28; tests/test_srs_template_spec.py). The templates
 here are synthetic (the real ones are company documents and never go into the repository)."""
 import subprocess
 import sys
@@ -99,25 +100,29 @@ def test_srs_and_sad_on_the_template_keep_its_front_matter_and_replace_its_body(
     d = docx.Document(out)
     texts = [p.text for p in d.paragraphs]
     assert TITLE[kind].removesuffix("模板") in texts and "诊断服务 软件需求规范" in texts   # cover: no 模板, the project
-    assert not any("示例" in t for t in texts) and "说明页" not in texts                 # example body and instructions gone
+    assert not any("示例正文" in t for t in texts if "TBD" not in t) and "说明页" not in texts   # example body and instructions gone
     assert [c.text for c in d.tables[0].rows[1].cells] == ["V0.1", "初稿 Initial draft", "", "2026-12-20"]
     heads = [(p.style.name, p.text) for p in d.paragraphs if p.style.name.startswith("Heading")]
-    assert heads == [("Heading 1", "1 引言 Introduction"), ("Heading 2", "1.1 目标 Purpose")]
-    first = next(p for p in d.paragraphs if p.text == "1 引言 Introduction")
+    if kind == "sad":
+        assert heads == [("Heading 1", "1 引言 Introduction"), ("Heading 2", "1.1 目标 Purpose")]
+    else:                                                # the SRS takes the template's chapters and titles
+        assert [t.split(" ", 1)[1] for s, t in heads if s == "Heading 1"] == list(CHAPTERS["srs"])
+    first = next(p for p in d.paragraphs if p.text.startswith("1 引言"))
     assert first._p.pPr.find(qn("w:numPr")).find(qn("w:numId")).get(qn("w:val")) == "0"   # no second number
-    assert "---" not in texts and d.tables[1].rows[1].cells[1].text == "读故障码"
+    if kind == "sad":
+        assert "---" not in texts and d.tables[1].rows[1].cells[1].text == "读故障码"
     assert d.settings.element.find(qn("w:updateFields")) is not None
     # the SRS keeps the form's 文件编号, the other documents leave it to whoever releases them (user, 2026-12-25)
     number = d.sections[0].header.paragraphs[0].text
     assert number == ("文件编号Document NO：【FORM-0001】" if kind == "srs" else "文件编号Document NO：【】")
 
 
-def test_another_version_of_the_form_is_refused_with_exit_code_3(tmp_path):
+def test_a_template_the_srs_cannot_adapt_to_is_refused_with_exit_code_3(tmp_path):
     md = tmp_path / "doc.md"
     md.write_text("# T\n\n# 1 引言\n", encoding="utf-8")
     r = run(SKILLS / "srs-generator" / "scripts" / "build_srs_docx.py", md, "--out", tmp_path / "x.docx",
             "--template", form(tmp_path / "sad.docx", "sad"))
-    assert r.returncode == 3 and "软件需求规格说明书 V3.1" in r.stderr and not (tmp_path / "x.docx").exists()
+    assert r.returncode == 3 and "功能需求" in r.stderr and not (tmp_path / "x.docx").exists()
 
 
 def test_swdd_on_the_template_keeps_its_structure_and_takes_the_forms_own_heading_styles(tmp_path):

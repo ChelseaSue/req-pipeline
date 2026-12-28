@@ -84,6 +84,10 @@ def design_items(h: Home, repo: Path) -> list[str]:
                 "trace": {"xlsx": md.with_suffix(".xlsx").as_posix(), "lines": ["系统需求 3 条，已追溯 2，覆盖率 66.7%"],
                           "gaps": ["系统需求 SR-01-003 未追溯到软件需求"], "gap_count": 1, "warnings": ["引用了清单里没有的 SR-9"]},
                 "md": md.as_posix(), "docx": "", "tbd": 1, "summary": "生成了",
+                "docx_notes": ["模板没有章节「法规要求」，没有写入（含正文）"],
+                "gates": [{"name": "SRS 结构（所选模板）", "ok": False, "full": True, "output": "差异 1 处\n  ✗ 缺少模板章节「范围」"},
+                          {"name": "提示示例", "ok": True, "output": "", "hints": ["接口「供电电压」只在一侧"]}],
+                "autofix": {"rounds": 1, "changes": ["补上接收方的输入行"], "not_done": ["图没有图源"], "left": []},
                 "conflicts": [{"item": "SWR-001 超时", "code": "app.c:Timeout() 用 500 ms",
                                "document": "系统需求 SR-01-001 写 300 ms", "adopted": "按代码写 500 ms"}],
                                                  "new_gaps": [{"item": "通信矩阵", "impact": "3.5"}]}}}),
@@ -417,6 +421,14 @@ def test_the_submit_button_is_at_the_bottom_right(server):
     body = get(base + f"/design/{draft}")[1]
     assert "继续配置" in body and "确认并生成" not in body and "输入缺口确认" not in body
     assert "保存并入队" in get(base + f"/design/new/srs?from={draft}&edit=1")[1]
+
+
+def test_what_the_template_changed_and_the_structure_check_are_on_the_task_page(server):
+    base, ids, _ = server
+    body = get(base + "/design/DS-005")[1]                  # the finished SRS task of design_items
+    for text in ("Word 按所选模板做了 1 处调整", "没有写入（含正文）", "SRS 结构（所选模板）：未通过", "缺少模板章节「范围」",
+                 "还有 1 处问题", "接口「供电电压」只在一侧", "自动核对时改了 1 处", "图没有图源"):              # shown though that check passed
+        assert text in body, text
 
 
 def test_only_the_trace_matrix_can_be_made_for_an_srs(server):

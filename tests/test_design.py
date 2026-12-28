@@ -188,6 +188,151 @@ def test_word_output_is_built_on_the_chosen_company_form_and_renders_with_the_pl
     assert renders and all(c[3] == "C:/shim" for c in renders)
 
 
+def test_the_srs_structure_is_checked_and_what_the_template_changed_in_word_is_listed(env):
+    """A chapter the template does not have was left out of the Word file without a word on the task page."""
+    h, root, store, flow, scripts = env
+    run = scripts.run
+    found = lambda errors, hints=(), n=2: json.dumps({"errors": errors, "notes": [], "hints": list(hints), "requirements": n})  # noqa: E731
+    result = {"check": (1, found(["模板没有的章节「3.2 法规要求」"]))}
+
+    def fake(skill, script, args, **kw):
+        code, out = run(skill, script, args, **kw)
+        if script == "check_srs_structure.py":
+            return result["check"]
+        if script == "build_srs_docx.py":
+            return 0, "已生成：a.docx\n  - 模板没有章节「法规要求」，没有写入（含正文）"
+        return code, out
+    scripts.run = fake
+    task = make_task(store, root, kind="srs", word=True)
+    tpl = task["inputs"]["srs_template"]["paths"][0]
+    flow.confirm(task["id"], {})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "done", t.get("fail_reason")                        # shown, not failing the task
+    res = t["results"]["srs"]
+    assert res["docx_notes"] == ["模板没有章节「法规要求」，没有写入（含正文）"]
+    assert res["gates"][0]["name"] == "SRS 结构（所选模板）" and res["gates"][0]["ok"] is False
+    assert "3.2 法规要求" in res["gates"][0]["output"]
+    check = next(c for c in scripts.calls if c[1] == "check_srs_structure.py")
+    assert [Path(check[2][0]).as_posix(), *check[2][1:]] == [
+        res["md"], "--template", tpl, "--hsi", task["inputs"]["hsi"]["paths"][0], "--json"]
+    md = Path(res["md"])
+    result["check"] = (1, "Traceback (most recent call last):")               # the script broke, not the document
+    assert flow._structure_gate(t, md)["ok"] is None
+    result["check"] = (3, "不能对照：模板里没有识别到标题层级")
+    assert flow._structure_gate(t, md)["ok"] is None
+    result["check"] = (1, found([f"差异{i}" for i in range(30)], ["接口「电压」只在一侧"]))    # the list is cut, never the hints
+    gate = flow._structure_gate(t, md)
+    assert gate["ok"] is False and "还有 10 处" in gate["output"] and gate["hints"] == ["接口「电压」只在一侧"]
+    result["check"] = (0, found([], n=0))                                     # nothing was compared: no pass
+    gate = flow._structure_gate(t, md)
+    assert gate["ok"] is None and "没有读到需求表" in gate["output"]
+    result["check"] = (0, found([], ["接口「电压」只在一侧"]))
+    assert flow._structure_gate(t, md)["hints"] and flow._structure_gate(t, md)["ok"] is True
+    t["inputs"]["srs_template"]["paths"] = []
+    gate = flow._structure_gate(t, md)
+    assert gate["ok"] is True and gate["name"] == "SRS 结构（默认结构）" and "--template" not in scripts.calls[-1][2]
+
+
+def test_what_the_check_finds_goes_back_to_the_agent_before_a_person_sees_it(env):
+    """User request 2026-12-28: tables and interface figure are compared and corrected by themselves, not by a person."""
+    h, root, store, flow, scripts = env
+    run, inner, asked = scripts.run, flow.runner, []
+    state = {"left": ["接口「电压」只在一侧", "图上没有连线：甲 → 乙"], "drop": 1}
+    scripts.run = lambda skill, script, args, **kw: (0, json.dumps(
+        {"errors": [], "notes": [], "hints": state["left"], "requirements": 2})) if script == "check_srs_structure.py" \
+        else run(skill, script, args, **kw)
+
+    def runner(agent, spec, prompt, **kw):
+        if kw["schema"] is not dz.srs_check.FIX_SCHEMA:
+            return inner(agent, spec, prompt, **kw)
+        asked.append(prompt)
+        state["left"] = state["left"][state["drop"]:]
+        return dz_result({"summary": "", "changes": [f"改动{len(asked)}"], "not_done": []})
+    flow.runner = runner
+    task = make_task(store, root, kind="srs")
+    flow.confirm(task["id"], {})
+    run_all(flow, accept=False)
+    t = store.load(task["id"])
+    res = t["results"]["srs"]
+    assert t["status"] == "review" and res["gates"][0]["hints"] == [] and res["gates"][0]["ok"] is True
+    assert res["autofix"] == {"rounds": 2, "changes": ["改动1", "改动2"], "not_done": [], "left": []}
+    assert "接口「电压」只在一侧" in asked[0] and "接口「电压」只在一侧" not in asked[1]
+    assert [r.get("fix") for r in t["runs"]] == [None, 1, 2]
+    # one that cannot be corrected is asked once, and is shown after that
+    state.update(left=["图没有图源"], drop=0)
+    asked.clear()
+    task = make_task(store, root, kind="srs", out=root / "design2")
+    flow.confirm(task["id"], {})
+    run_all(flow, accept=False)
+    t = store.load(task["id"])
+    assert len(asked) == 1 and t["status"] == "review" and t["results"]["srs"]["gates"][0]["hints"] == ["图没有图源"]
+
+
+def test_the_interface_figure_is_drawn_by_the_workbench_and_a_failure_is_shown(env, monkeypatch):
+    """User decision 2026-12-28: from the input / output tables, into the task's picture folder."""
+    from test_interface_figure import srs
+    h, root, store, flow, scripts = env
+    inner = flow.runner
+
+    def runner(agent, spec, prompt, **kw):
+        r = inner(agent, spec, prompt, **kw)
+        for md in (root / "design").rglob("*_SRS.md"):
+            srs(md)
+        return r
+    flow.runner = runner
+    task = make_task(store, root, kind="srs", out=root / "design")
+    flow.confirm(task["id"], {})
+    run_all(flow, accept=False)
+    t = store.load(task["id"])
+    md = Path(t["results"]["srs"]["md"])
+    assert t["status"] == "review" and "figure" not in t["results"]["srs"]["autofix"]
+    assert (md.parent / "srs_images" / "功能间接口图.vsdx").is_file()
+    assert "(srs_images/功能间接口图.png)" in md.read_text(encoding="utf-8")
+    monkeypatch.setattr(dz.srs_check, "draw", lambda *a: "功能间接口图没有生成：缺少 Pillow")
+    task = make_task(store, root, kind="srs", out=root / "design2")
+    flow.confirm(task["id"], {})
+    run_all(flow, accept=False)
+    t = store.load(task["id"])
+    assert t["status"] == "review" and "缺少 Pillow" in t["results"]["srs"]["autofix"]["figure"]
+
+
+def test_the_hardware_figure_is_drawn_from_the_hsi_and_its_contradictions_are_confirmed_by_a_person(env):
+    """User decision 2026-12-28: chapter 软/硬件环境 from the HSI chosen for the task."""
+    from test_hardware_figure import doc, hsi
+    h, root, store, flow, scripts = env
+    inner, asked = flow.runner, []
+    x = hsi(root / "HSI" / "端口定义.xlsx")
+    run = scripts.run
+    scripts.run = lambda skill, script, args, **kw: (asked.append(args) or (0, json.dumps(
+        {"errors": [], "notes": [], "hints": [], "requirements": 2, "source": ["PA2 分给了两个信号"]}))) \
+        if script == "check_srs_structure.py" else run(skill, script, args, **kw)
+
+    def runner(agent, spec, prompt, **kw):
+        r = inner(agent, spec, prompt, **kw)
+        for md in (root / "design").rglob("*_SRS.md"):
+            doc(md)
+        return r
+    flow.runner = runner
+    task = make_task(store, root, kind="srs", out=root / "design")
+    task["inputs"]["hsi"] = {"paths": [str(x)], "source": "手动选择"}
+    store.save(task)
+    flow.confirm(task["id"], {})
+    run_all(flow, accept=False)
+    t = store.load(task["id"])
+    assert t["status"] == "review" and "figure" not in t["results"]["srs"]["autofix"]
+    md = Path(t["results"]["srs"]["md"])
+    assert "(srs_images/硬件环境图.png)" in md.read_text(encoding="utf-8") and (md.parent / "srs_images" / "硬件环境图.vsdx").is_file()
+    assert asked and all(a[a.index("--hsi") + 1] == str(x) for a in asked)
+    mine = [c for c in dz.conflict_items(t) if c["item"].startswith("HSI 自身矛盾")]
+    assert len(mine) == 1 and "PA2 分给了两个信号" in mine[0]["document"] and mine[0]["choice"] == ""
+
+
+def dz_result(data):
+    from orchestrator.agents import AgentResult
+    return AgentResult(ok=True, attempts=1, duration_s=0.1, logs=[], data=data)
+
+
 def test_a_diagram_that_did_not_render_still_gives_the_word_file_with_a_warning(env):
     """The skills return 1 when a diagram was not rendered (WSL2 support, 2026-12-22): the Word file is still built,
     the diagram stays as code and is listed first (user decision 2026-12-22); no rendered Markdown fails the export."""

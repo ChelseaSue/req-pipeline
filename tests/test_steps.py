@@ -256,6 +256,119 @@ def test_doc_update_discards_changes_outside_the_documents(env, repo):
     assert sorted(req["runs"][-1]["stray_files_discarded"]) == ["notes.txt", "src/button/button.c"]
 
 
+def test_doc_update_keeps_the_trace_list_beside_the_srs(env, repo):
+    """srs-generator keeps the trace data in <SRS>_追溯清单.md (2026-12-28): it was thrown away as a change outside the
+    documents, so the SRS and the matrix built later no longer agreed."""
+    h, cfg, store, wf, runner, rid = env
+    side = "docs/SRS_追溯清单.md"
+    commit_on(repo, TARGET, side, "| 需求ID |\n", "trace list")
+
+    def edit(wd):
+        (wd / side).write_text("| 需求ID |\n| SWR-005 |\n", encoding="utf-8")
+        return doc_edit(wd, stray=True)
+    req = approve_and(wf, store, rid, runner, edit)
+    assert req["status"] == "develop", req["block_reason"]
+    call = runner.calls[-1]
+    assert side in call["prompt"] and side in call["rules"]
+    assert sorted(req["runs"][-1]["stray_files_discarded"]) == ["notes.txt", "src/button/button.c"]
+    wt = Path(req["worktree"])
+    assert "SWR-005" in sh(wt, "show", f"HEAD:{side}")
+    assert req["outputs"]["doc_update"]["updated_docs"] == ["docs/SAD.md", "docs/SRS.md"]
+
+
+def test_doc_update_takes_no_new_trace_list(env, repo):
+    h, cfg, store, wf, runner, rid = env
+    side = "docs/SRS_追溯清单.md"
+
+    def edit(wd):                                             # an older SRS has its lists in the appendix
+        result = doc_edit(wd)
+        (wd / side).write_text("x", encoding="utf-8")
+        return result
+    req = approve_and(wf, store, rid, runner, edit)
+    assert req["runs"][-1]["stray_files_discarded"] == [side] and side not in runner.calls[-1]["prompt"]
+
+
+def test_doc_update_warns_when_new_requirements_are_not_in_the_trace_list(env, repo):
+    h, cfg, store, wf, runner, rid = env
+    commit_on(repo, TARGET, "docs/SRS_追溯清单.md", "| 需求ID |\n", "trace list")
+    req = approve_and(wf, store, rid, runner, lambda wd: doc_edit(wd))
+    assert any("追溯清单 docs/SRS_追溯清单.md 没有更新" in w for w in req["outputs"]["doc_update"]["warnings"])
+
+
+def test_doc_update_names_what_the_change_left_to_check_in_the_srs(env, repo):
+    """srs-generator's check ran for design tasks only (2026-12-28): a development item that added a requirement without
+    its 系统架构 line, in an SRS that has them, went through without a word. Old findings are not the item's."""
+    h, cfg, store, wf, runner, rid = env
+    req_table = "\n| 需求ID | {} |\n|---|---|\n| 标题 | t |\n| 描述 | d |\n| 覆盖需求 | {} |\n"
+    first = "# SRS\n\n# 1 功能需求\n" + req_table.format("SWR-001", "系统需求：SYS-1<br>系统架构：FB01") + req_table.format("SWR-002", "SYS-2")
+    commit_on(repo, TARGET, "docs/SRS.md", first, "srs")
+
+    def edit(wd):
+        result = doc_edit(wd)
+        (wd / "docs" / "SRS.md").write_text(first + req_table.format("SWR-005", "SYS-1"), encoding="utf-8")
+        return result
+    runner.results["doc_update_fix"] = lambda wd: {"summary": "", "changes": [], "not_done": ["系统架构里没有对应元素"]}
+    req = approve_and(wf, store, rid, runner, edit)
+    assert req["status"] == "develop", req["block_reason"]
+    note = next(w for w in req["outputs"]["doc_update"]["warnings"] if "检查问题" in w)
+    assert "1 处" in note and "系统架构" in note and "SWR-005" in note and "SWR-002" not in note and "没有对应元素" in note
+    assert [c["step"] for c in runner.calls].count("doc_update_fix") == 1          # nothing changed: not asked again
+
+
+def test_doc_update_has_the_agent_correct_what_the_check_finds(env, repo):
+    """User request 2026-12-28: figure and tables follow a clear rule, so the agent compares and corrects them itself;
+    the SRS's Visio figure may change with it, other files still may not."""
+    h, cfg, store, wf, runner, rid = env
+    req_table = "\n| 需求ID | {} |\n|---|---|\n| 标题 | t |\n| 描述 | d |\n| 覆盖需求 | {} |\n"
+    first = "# SRS\n\n# 1 功能需求\n\n![图](img/f.png)\n" + req_table.format("SWR-001", "系统需求：SYS-1<br>系统架构：FB01")
+    for rel in ("docs/img/f.png", "docs/img/f.vsdx"):
+        commit_on(repo, TARGET, rel, "old", "figure")
+    commit_on(repo, TARGET, "docs/SRS.md", first, "srs")
+
+    def edit(wd):
+        result = doc_edit(wd)
+        (wd / "docs" / "SRS.md").write_text(first + req_table.format("SWR-005", "SYS-1"), encoding="utf-8")
+        return result
+
+    def fix(wd):
+        (wd / "docs" / "SRS.md").write_text(first + req_table.format("SWR-005", "系统需求：SYS-1<br>系统架构：FB01"), encoding="utf-8")
+        (wd / "docs" / "img" / "f.vsdx").write_text("new", encoding="utf-8")
+        (wd / "notes.txt").write_text("x", encoding="utf-8")
+        return {"summary": "补上", "changes": ["SWR-005 补系统架构"], "not_done": []}
+    runner.results["doc_update_fix"] = fix
+    req = approve_and(wf, store, rid, runner, edit)
+    out = req["outputs"]["doc_update"]
+    assert req["status"] == "develop" and out["srs_check"]["left"] == [] and out["srs_check"]["rounds"] == 1
+    assert out["warnings"] == ["已撤销文档以外的改动：notes.txt"]
+    call = next(c for c in runner.calls if c["step"] == "doc_update_fix")
+    assert "SWR-005" in call["prompt"] and "docs/img/f.vsdx" in call["prompt"] and "docs/img/f.vsdx" in call["rules"]
+    wt = Path(req["worktree"])
+    assert "docs/img/f.vsdx" in sh(wt, "show", "--name-only", "--format=", "HEAD")
+
+
+def test_doc_update_draws_the_interface_figure_again_when_the_tables_changed(env, repo):
+    """User decision 2026-12-28: the figure comes from the tables, so a change of the tables brings a new one and it is
+    committed with the SRS; a figure the agent drew itself is no document of this step."""
+    from test_interface_figure import FEATURES, srs
+    h, cfg, store, wf, runner, rid = env
+    tmp = Path(repo).parent / "srs_src.md"
+    commit_on(repo, TARGET, "docs/SRS.md", srs(tmp).read_text(encoding="utf-8"), "srs")
+    changed = {**FEATURES, "输出管理": [("PIN_NEW", "PWM_output", "输出管理", "HW 加热丝"), *FEATURES["输出管理"][1:]]}
+
+    def edit(wd):
+        result = doc_edit(wd)
+        srs(wd / "docs" / "SRS.md", changed)
+        (wd / "docs" / "own.vsdx").write_text("x", encoding="utf-8")
+        return result
+    req = approve_and(wf, store, rid, runner, edit)
+    out = req["outputs"]["doc_update"]
+    assert req["status"] == "develop", req["block_reason"]
+    assert out["srs_check"]["left"] == [] and out["warnings"] == ["已撤销文档以外的改动：docs/own.vsdx"]
+    names = sh(Path(req["worktree"]), "-c", "core.quotepath=false", "show", "--name-only", "--format=", "HEAD")
+    assert "docs/srs_images/功能间接口图.png" in names and "docs/srs_images/功能间接口图.vsdx" in names
+    assert "srs_images/功能间接口图.png" in (Path(req["worktree"]) / "docs" / "SRS.md").read_text(encoding="utf-8")
+
+
 def test_doc_update_without_changes_warns(env):
     h, cfg, store, wf, runner, rid = env
     req = approve_and(wf, store, rid, runner, lambda wd: DOC_RESULT)

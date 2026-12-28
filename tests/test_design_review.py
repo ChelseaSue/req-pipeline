@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator import design as dz
 from orchestrator.design import ActionError, written_docs
 from tests.test_design import run_all
 from tests.test_design_project import git, new_task, setup
@@ -72,6 +73,25 @@ def test_feedback_with_files_has_the_agent_change_the_documents_then_they_wait_a
     assert t["status"] == "done" and "修改 2 轮" in t["history"][-1]["note"]
     assert git(repo, "rev-list", "--count", f"{tip}..develop") == "1"             # one commit for all the rounds
     assert "删除 4.1 节重复的表" in git(repo, "show", f"develop:{SRS_REL}")
+
+
+def test_a_revised_srs_keeps_its_template_and_its_trace_list(tmp_path):
+    """The prompt forbade every file but the SRS, so its 追溯清单 went stale; the template was not in the job."""
+    repo, h, store, flow, calls, t = srs_in_review(tmp_path)
+    md = Path(t["results"]["srs"]["md"])
+    side = md.with_name(md.stem + "_追溯清单.md")
+    assert side.is_file() and side.as_posix() in calls[0]
+    tpl = md.parent / "模板.docx"
+    tpl.write_bytes(b"x")
+    t["inputs"]["srs_template"] = {"paths": [tpl.as_posix()], "candidates": [], "source": "手动选择"}
+    job, prompt = dz.build_revise_job(t | {"feedback": [{"round": 1, "text": "x"}]}), dz.revise_prompt(t, tmp_path / "j.json")
+    assert job["template"] == tpl.as_posix() and "srs_template" not in [i["key"] for i in job["inputs"]]
+    assert f"追溯清单 {side.as_posix()} 随 SRS 同步更新" in prompt and "--template" in prompt
+    t["inputs"]["srs_template"]["paths"] = []
+    side.unlink()                                              # an older SRS: the lists are in its appendix
+    assert "template" not in dz.build_revise_job(t | {"feedback": [{"round": 1, "text": "x"}]})
+    prompt = dz.revise_prompt(t, tmp_path / "j.json")
+    assert "同步更新" not in prompt and "默认结构" in prompt
 
 
 def test_images_of_the_feedback_reach_the_agent(tmp_path):

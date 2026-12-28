@@ -12,6 +12,12 @@ pages, contents and styles are used instead (template_shell.py), and the body go
 
 Shared by srs-generator and sad-generator; the two copies must stay identical (a test checks it).
 
+An SRS passes an `adapter` (srs-generator's template_spec.py): it brings the draft into the structure of the template
+that was given and writes the tables as copies of the template's own.
+
+Captions: a line `Table: 中文 / English` or `Figure: 中文 / English` under a table or picture becomes the two caption
+lines of the company forms (表N … / Table N …, the English one numbered by Word for the lists of figures and tables).
+
 Markdown supported: ATX headings (#..######), GFM pipe tables, '- '/'* ' bullets, blockquotes, images ![alt](path),
 plain paragraphs. Inline **bold** / `code` markers are stripped. A first '# ' heading without a section number is the
 document's title: it goes on the cover, not into the body.
@@ -319,10 +325,48 @@ def usable_width(doc: docx.Document):
     return sec.page_width - sec.left_margin - sec.right_margin
 
 
+CAPTION = re.compile(r"^(Table|Figure)\s*[:：]\s*(.+?)(?:\s+/\s+(.+))?$")
+
+
+def add_caption(doc: docx.Document, kind: str, zh: str, en: str, count: dict) -> None:
+    """The caption under a table / picture: 「表N 中文」 and 「Table N English」. Word renumbers the SEQ field."""
+    count[kind] = count.get(kind, 0) + 1
+    label = {"Table": "表", "Figure": "图"}[kind]
+    lines = [(f"{label}{count[kind]} {zh}", None)] if en else []
+    lines.append((kind + " ", en or zh))
+    for text, tail in lines:
+        p = doc.add_paragraph(style=_named(doc, "Caption"))
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.add_run(text)
+        if tail is not None:
+            _field(p, f"SEQ {kind} \\* ARABIC", str(count[kind]))
+            p.add_run(f" {tail}")
+            p.paragraph_format.space_after = Pt(8)
+        else:
+            p.paragraph_format.keep_with_next = True
+
+
+def picture_width(doc: docx.Document, path: str):
+    """The text width, less for a small picture (it would be blown up and blurred) or a tall one (it has to fit the
+    page)."""
+    from docx.image.image import Image
+    full = usable_width(doc)
+    im = Image.from_file(path)
+    if not im.px_width or not im.px_height:
+        return full
+    width = min(full, int(im.px_width / 110 * 914400))
+    tallest = int(20 / 2.54 * 914400)
+    return min(width, int(tallest * im.px_width / im.px_height))
+
+
 def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: str, heading=None,
-                    numbered_text: bool = False) -> None:
+                    numbered_text: bool = False, tables=None, auto_numbers: bool = False) -> None:
     """`heading(level)`: the style of a heading (default: Heading n). `numbered_text`: the headings carry their section
-    numbers in the text, so a template style's own auto-number is cancelled."""
+    numbers in the text, so a template style's own auto-number is cancelled. `auto_numbers`: the other way round, the
+    template numbers its headings and the typed numbers are left out. `tables(doc, chapter title, header, rows)`:
+    writes a table its own way, or returns False for the default one."""
+    captions: dict[str, int] = {}
+    chapter = ""
     heading = heading or (lambda level: doc.styles[f"Heading {level}"])
     lines = md_text.splitlines()
     i = 0
@@ -333,10 +377,11 @@ def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: st
             continue
         m = re.match(r"^(#{1,6})\s+(.*)$", stripped)
         if m:
-            p = doc.add_paragraph(strip_inline(m.group(2)), style=heading(len(m.group(1))))
+            chapter = re.sub(r"^\d+(\.\d+)*\s*", "", strip_inline(m.group(2)))
+            p = doc.add_paragraph(chapter if auto_numbers else strip_inline(m.group(2)), style=heading(len(m.group(1))))
             if hasattr(heading, "dress"):
                 heading.dress(p, len(m.group(1)))
-            if numbered_text:
+            if numbered_text and not auto_numbers:
                 from template_shell import no_numbering
                 no_numbering(p)
             i += 1
@@ -349,7 +394,7 @@ def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: st
                 path = cand if os.path.exists(cand) else os.path.join(out_dir, path)
             if os.path.exists(path):
                 try:
-                    doc.add_picture(path, width=usable_width(doc))
+                    doc.add_picture(path, width=picture_width(doc, path))
                     doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
                     if is_caption(mi.group(1)):
                         cap = doc.add_paragraph(strip_inline(mi.group(1)), style=_named(doc, "Caption"))
@@ -362,7 +407,16 @@ def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: st
             continue
         if stripped.startswith("|"):
             header, rows, i = parse_table_block(lines, i)
-            add_table(doc, header, rows)
+            if not (tables and tables(doc, chapter, header, rows)):
+                add_table(doc, header, rows)
+            continue
+        mc = CAPTION.match(stripped)
+        if mc:
+            last = doc.paragraphs[-1] if doc.paragraphs else None    # the spacer after a table: the caption's place
+            if last is not None and not last.text and not last._p.xpath(".//w:drawing"):
+                last._p.getparent().remove(last._p)
+            add_caption(doc, mc.group(1), strip_inline(mc.group(2)), strip_inline(mc.group(3) or ""), captions)
+            i += 1
             continue
         mb = re.match(r"^[-*]\s+(.*)$", stripped)
         if mb:
@@ -436,10 +490,11 @@ def split_history(body: str) -> tuple[list[dict], str]:
 
 def build(kind: str, md_path: str, out_path: str, *, img_base: str | None = None, project: str = "",
           version: str = "V0.1", date: str = "", author: str = "", change: str = "",
-          template: str | None = None) -> str:
+          template: str | None = None, adapter=None, notes: list | None = None) -> str:
     """Write the .docx of an SRS ("srs") or SAD ("sad") from its rendered Markdown; returns the output path.
     With `template` the company form is the shell (raises template_shell.ShellError when it is not the aligned
-    version); without it the built-in layout."""
+    version); without it the built-in layout. `adapter(body)` -> (body, table writer, headings number themselves,
+    notes) brings the draft into a template's structure (template_spec.adapter); its notes are added to `notes`."""
     layout = LAYOUTS[kind]
     with open(md_path, encoding="utf-8") as f:
         title, body = split_title(f.read())
@@ -452,14 +507,22 @@ def build(kind: str, md_path: str, out_path: str, *, img_base: str | None = None
         meta["history"] = history
     img_base = img_base or (os.path.dirname(os.path.abspath(md_path)) or ".")
     out_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+    tables, auto = None, False
+    if adapter:
+        body, tables, auto, found = adapter(body)
+        if notes is not None:
+            notes.extend(found)
     if template:
         from template_shell import open_shell
         doc, heading = open_shell(template, kind, meta, workdir=os.path.join(out_dir, ".template"))
-        render_markdown(doc, body, img_base, out_dir, heading=heading, numbered_text=True)
+        render_markdown(doc, body, img_base, out_dir, heading=heading, numbered_text=True, tables=tables,
+                        auto_numbers=auto)
     else:
         doc = docx.Document()
         apply_layout(doc, layout)
         front_matter(doc, layout, meta)
-        render_markdown(doc, body, img_base, out_dir)
+        render_markdown(doc, body, img_base, out_dir, tables=tables)
+    if notes is not None and tables is not None:
+        notes.extend(getattr(tables, "notes", []))
     doc.save(out_path)
     return out_path

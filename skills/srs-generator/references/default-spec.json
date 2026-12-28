@@ -1,0 +1,796 @@
+{
+ "source": "",
+ "sections": [
+  {
+   "level": 1,
+   "title": "引言Introduction",
+   "key": "intro",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "目标Purpose",
+   "key": "purpose",
+   "guide": [
+    "本文档描述从系统设计规范和技术安全概念导出的软件功能需求、功能安全需求和性能需求，本文档用于指导之后的软件开发和验证活动。"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "范围Scope",
+   "key": "scope",
+   "guide": [
+    "写明本文档适用的项目",
+    "State the project this document applies to"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "需阅读人员Target Reader",
+   "key": "reader",
+   "guide": [
+    "项目经理Project Manager",
+    "项目组成员Project Team Members",
+    "功能安全经理Functional Safety Manager",
+    "功能安全工程师Functional Safety Engineer",
+    "质量和审查人员QA and Assessor",
+    "产品测试人员Product Test Engineer",
+    "顾客代表Customer Representative",
+    "功能安全评估师Functional safety assessor",
+    "其他与项目相关人员等Other relevant person"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "术语和缩写Terms & Abbreviations",
+   "key": "terms",
+   "guide": [
+    "本节提供了本文档中使用的任何术语和缩写的定义",
+    "This section provides the definition of any term and abbreviation used in this document."
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "术语与缩写 Terms & Abbreviations",
+       "定义 Definition"
+      ]
+     ],
+     "columns": 2,
+     "widths": [
+      2967,
+      5622
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 2,
+   "title": "参考文献References",
+   "key": "references",
+   "guide": [
+    "列出可能相关的任何其他内部或外部文件",
+    "List any additional documents, internal or external that may be relevant."
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "缩略词Acronym",
+       "文档名称Document title",
+       "参考文档Reference",
+       "状态Status",
+       "版本Version"
+      ]
+     ],
+     "columns": 5,
+     "widths": [
+      1527,
+      2551,
+      2410,
+      1134,
+      1051
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 2,
+   "title": "适用文件Applicable documents",
+   "key": "applicable",
+   "guide": [],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "缩略词Acronym",
+       "文档名称Document title",
+       "参考文档Reference",
+       "状态Status",
+       "版本Version"
+      ]
+     ],
+     "columns": 5,
+     "widths": [
+      1527,
+      2835,
+      2126,
+      1134,
+      1051
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 1,
+   "title": "产品总览Product Overview",
+   "key": "overview",
+   "guide": [
+    "本章节为产品概述。在此部分需列出外形图并介绍产品的主要功能和特点。",
+    "The section describes overview of the product. The outside diagram is listed in section, and the main characteristics and the features of the product is presented."
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "产品定义Product identification",
+   "key": "identification",
+   "guide": [
+    "The product information related is listed in below."
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "项目ID Project ID",
+       ""
+      ],
+      [
+       "项目名称Project Name",
+       ""
+      ],
+      [
+       "项目类型Project Type",
+       ""
+      ]
+     ],
+     "columns": 2,
+     "widths": [
+      3186,
+      4558
+     ],
+     "labels": [
+      "项目ID Project ID",
+      "项目名称Project Name",
+      "项目类型Project Type",
+      "产品类型Product Type",
+      "客户Customer",
+      "车辆Vehicle"
+     ]
+    }
+   ]
+  },
+  {
+   "level": 2,
+   "title": "功能列表Function list",
+   "key": "functions",
+   "guide": [],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "NO.",
+       "一级功能模块 Level 1 functional module",
+       "二级功能模块 Level 2 functional module",
+       "三级功能模块 Level 3 functional module",
+       "ASIL",
+       "备注 Note"
+      ]
+     ],
+     "columns": 6,
+     "widths": [
+      710,
+      2835,
+      2268,
+      2268,
+      1002,
+      777
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 2,
+   "title": "产品背景Product Context",
+   "key": "context",
+   "guide": [
+    "系统功能概述：本节可用高级框图进行描述，框图需说明微控制器与传感器、扬声器、摄像头、电机等之间的接口，以及对他们的描述。",
+    "Overview on the system functionality; the section can be supported with high level block diagrams that elaborate the interface between the microcontroller and the sensors/actuators (speaker, camera, motors, etc..) as well as the description of each sensor/actuator.",
+    "在条件允许情况下，概述应在系统、硬件元素层级指示系统变体。",
+    "If any, the overview shall indicate system variant aspects at system/hardware element level.",
+    "如果设计的系统用于驱动不同外部存储芯片（Flash、EEPRom等），也应体现其与微控制器之间的接口类型。",
+    "If the system to be designed, for example, is a memory stack which drive different external memory chips (FLASH, EEPROM, etc...) Then a simple diagram showing the microcontroller, the memory chips, and the type of interface between them is suitable here."
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "产品变体Product Variants",
+   "key": "variants",
+   "guide": [
+    "该章节用于列出该项目衍生的变体。",
+    "In the section, list the variants derived from this project."
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 1,
+   "title": "软件总体Software Overall",
+   "key": "software",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "软件产品概览Software Product overview",
+   "key": "sw_overview",
+   "guide": [
+    "列出软件产品的信息总览",
+    "List the overview information of the product about software."
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "MCU类型MCU type",
+       ""
+      ],
+      [
+       "软件平台SW Platform to use",
+       ""
+      ],
+      [
+       "Boot-loader类型Boot-loader type",
+       ""
+      ]
+     ],
+     "columns": 2,
+     "widths": [
+      5265,
+      4103
+     ],
+     "labels": [
+      "MCU类型MCU type",
+      "软件平台SW Platform to use",
+      "Boot-loader类型Boot-loader type",
+      "变体数量与定义Number of variant & identification",
+      "通信Communication"
+     ]
+    }
+   ]
+  },
+  {
+   "level": 2,
+   "title": "软/硬件环境Hardware / Software Context",
+   "key": "hwsw",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "变体管理Variants Management",
+   "key": "variant_mgmt",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 3,
+   "title": "硬件变体Hardware Variants",
+   "key": "hw_variants",
+   "guide": [
+    "描述产品衍生的硬件变体",
+    "Describe the Hardware variants derived from the product."
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 3,
+   "title": "软件变体Software Variants",
+   "key": "sw_variants",
+   "guide": [
+    "描述产品衍生的软件变体",
+    "Describe the Software variants derived from the product."
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "引导程序Bootloader",
+   "key": "bootloader",
+   "guide": [
+    "描述产品的引导程序版本",
+    "Describe the bootloader version for the product."
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "通讯管理Communication Management",
+   "key": "communication",
+   "guide": [
+    "列出通讯关联的文档",
+    "List the files related to the communication."
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "软件外部接口及信号映射Software External Interfaces and Signal mapping",
+   "key": "interfaces",
+   "guide": [
+    "列出软件外部接口的信号映射",
+    "List the signal mapping of SW external interfaces."
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "接口Connecter",
+       "名称Name",
+       "类型Type",
+       "描述Description"
+      ]
+     ],
+     "columns": 4,
+     "widths": [
+      1210,
+      1320,
+      1434,
+      4598
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 2,
+   "title": "软件功能Software Features",
+   "key": "features",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 3,
+   "title": "功能识别Features Identification",
+   "key": "feature_list",
+   "guide": [
+    "列出产品主要功能List the main features of the production."
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "功能名称Feature Name",
+       "描述Brief description"
+      ]
+     ],
+     "columns": 2,
+     "widths": [
+      3544,
+      4820
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 3,
+   "title": "各功能模式的适用性Applicability of each feature for function modes",
+   "key": "modes",
+   "guide": [
+    "列出主要功能可用的每种模式",
+    "List each mode in which the main features are available."
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "",
+       "功能模式Functional modes"
+      ],
+      [
+       "功能Features",
+       "初始模式Initialization Mode",
+       "开发模式Exploitation Mode",
+       "编程模式Programming Mode"
+      ]
+     ],
+     "columns": 4,
+     "widths": [
+      2978,
+      2126,
+      1984,
+      142,
+      2126
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 3,
+   "title": "功能间接口Interface between features",
+   "key": "feature_if",
+   "guide": [
+    "从软件功能模块的角度进行概述。该部分可以使用主要的软件功能模块图，图中应详细说明软件功能模块接口。",
+    "Overview from the point of view of software function module. the section can be supported with main SW function module diagrams that elaborate the interface of the SW functional modules."
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 1,
+   "title": "功能需求Functional Requirements",
+   "key": "requirements",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "功能<名称>Feature <Name>",
+   "key": "",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 3,
+   "title": "功能关联Feature Context",
+   "key": "f_context",
+   "guide": [
+    "描述该功能与其他模块之间接口的图",
+    "A diagram that describes the interfaces of this feature"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 3,
+   "title": "功能输入输出描述Feature Inputs and Outputs description",
+   "key": "f_io",
+   "guide": [
+    "列出与该功能相关的输入输出（引脚与通信信号）",
+    "List the inputs and outputs related to this feature"
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "名称Name",
+       "类型Type",
+       "范围Range",
+       "单位Unit",
+       "描述Description",
+       "来源Source",
+       "目标Destination"
+      ]
+     ],
+     "columns": 7,
+     "widths": [
+      1843,
+      1134,
+      1134,
+      992,
+      2127,
+      1559,
+      1417
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 3,
+   "title": "功能需求Feature Requirements",
+   "key": "f_req",
+   "guide": [
+    "描述该功能的需求",
+    "The requirements regarding this feature"
+   ],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "requirement",
+     "fields": [
+      "需求ID Req ID:",
+      "标题Title:",
+      "描述Description:",
+      "类型Type",
+      "需求成熟度Req Maturity",
+      "变体Variant",
+      "分配Assignation",
+      "测试Test by",
+      "ASIL",
+      "功能Feature",
+      "验证标准Verification Criteria",
+      "覆盖需求Covered Req:",
+      "发布计划Release Plan"
+     ],
+     "widths": [
+      2865,
+      2694,
+      2693,
+      1843
+     ],
+     "rows": [
+      [
+       "需求ID Req ID:",
+       ""
+      ],
+      [
+       "标题Title:",
+       ""
+      ],
+      [
+       "描述Description:",
+       ""
+      ],
+      [
+       "类型Type",
+       "",
+       "需求成熟度Req Maturity",
+       ""
+      ],
+      [
+       "变体Variant",
+       "",
+       "分配Assignation",
+       ""
+      ],
+      [
+       "测试Test by",
+       "",
+       "ASIL",
+       ""
+      ],
+      [
+       "功能Feature",
+       ""
+      ],
+      [
+       "验证标准Verification Criteria",
+       ""
+      ],
+      [
+       "覆盖需求Covered Req:",
+       ""
+      ],
+      [
+       "发布计划Release Plan",
+       ""
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "level": 1,
+   "title": "非功能需求Non Functional Requirements",
+   "key": "nonfunctional",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "软件版本Software version",
+   "key": "version",
+   "guide": [
+    "NA"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "实时约束Real Time Constraints",
+   "key": "realtime",
+   "guide": [
+    "NA"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "资源约束Resources constraints",
+   "key": "resources",
+   "guide": [
+    "NA"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "质量约束Quality constraints",
+   "key": "quality",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 3,
+   "title": "文件命名规则File Name Rule",
+   "key": "filename",
+   "guide": [],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "FILES DESCRIPTION"
+      ]
+     ],
+     "columns": 2,
+     "widths": [
+      1470,
+      6615
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 3,
+   "title": "编码规范Coding Rule",
+   "key": "coding",
+   "guide": [
+    "写明遵循的编码规范与静态检查标准",
+    "State the coding guideline and the static analysis standard"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 3,
+   "title": "代码命名规范Code Naming Rule",
+   "key": "naming",
+   "guide": [
+    "写明遵循的命名规范",
+    "State the naming rules"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "设计规范Design Rules",
+   "key": "design",
+   "guide": [
+    "NA"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "可靠性Dependability",
+   "key": "dependability",
+   "guide": [
+    "NA"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "安全性Safety",
+   "key": "safety",
+   "guide": [
+    "写明项目适用的安全等级及其出处（技术安全概念 TSC）",
+    "State the safety level used in this project and the document it comes from"
+   ],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 1,
+   "title": "非易失性存储器内容Non-volatile Memory Content",
+   "key": "nvm",
+   "guide": [],
+   "captions": [],
+   "tables": []
+  },
+  {
+   "level": 2,
+   "title": "数据内存内容定义Data flash Content definition",
+   "key": "nvm_table",
+   "guide": [],
+   "captions": [],
+   "tables": [
+    {
+     "kind": "table",
+     "rows": [
+      [
+       "名称Signal Name",
+       "描述Description",
+       "类型Type",
+       "ID",
+       "数值Value",
+       "单位Unit",
+       "Rational:"
+      ]
+     ],
+     "columns": 7,
+     "widths": [
+      2110,
+      1836,
+      1276,
+      425,
+      1418,
+      1134,
+      1843
+     ],
+     "labels": []
+    }
+   ]
+  },
+  {
+   "level": 1,
+   "title": "行业要求Industry Requirements",
+   "key": "industry",
+   "guide": [
+    "列出本项目参考的行业标准",
+    "List the industry standards this project refers to"
+   ],
+   "captions": [],
+   "tables": []
+  }
+ ]
+}

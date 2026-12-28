@@ -88,7 +88,7 @@ class _HtmlTable(HTMLParser):
         elif self.depth == 1 and tag in ("td", "th") and self.rows:
             self.cell, span = [], dict(attrs).get("colspan") or "1"
             self.span = int(span) if span.isdigit() else 1
-        elif tag == "br" and self.cell is not None:
+        elif tag in ("br", "p", "div", "li") and self.cell is not None:      # lines of a cell stay apart
             self.cell.append(" ")
 
     def handle_endtag(self, tag):
@@ -103,7 +103,7 @@ class _HtmlTable(HTMLParser):
             self.cell.append(data)
 
 
-def _html_tables(text: str):
+def html_tables(text: str):
     """(position, header cells, data rows) of every HTML table: Word documents converted to Markdown keep tables
     with merged cells as HTML (项目信息 / docconv, pandoc), and a company SRS has its requirement tables so."""
     for m in re.finditer(r"<table\b.*?</table\s*>", text, flags=re.I | re.S):
@@ -124,7 +124,7 @@ def _html_tables(text: str):
 
 def iter_tables(text: str):
     """(header cells, data rows) of every table, pipe or HTML, in document order."""
-    found = list(_pipe_tables(text)) + list(_html_tables(text))
+    found = list(_pipe_tables(text)) + list(html_tables(text))
     for _, header, rows in sorted(found, key=lambda t: t[0]):
         yield header, rows
 
@@ -184,12 +184,24 @@ class Req:
 REQ_ID_KEY = r"^(需求\s*ID|Req(uirement)?\s*ID)"
 
 
+def two_columns(header: list[str], rows: list[list[str]]) -> tuple[list[str], list[list[str]]]:
+    """A requirement table as the Word template lays it out -- 「需求ID | X」 across the width, 「类型 | A | 需求成熟度 | B」
+    two fields in a row -- as 字段 | 值 pairs. Any other table comes back unchanged: a list of requirements has a
+    title, not an ID, after its 需求ID."""
+    if len(header) < 3 or not re.match(REQ_ID_KEY, plain(header[0]), re.I) or not is_id(plain(header[1])):
+        return header, rows
+    pairs = [[r[k], r[k + 1] if k + 1 < len(r) else ""] for r in [header] + rows
+             for k in range(0, len(r), 2) if plain(r[k])]
+    return pairs[0], pairs[1:]
+
+
 def parse_requirements(text: str, *, keep_duplicates=False) -> list[Req]:
-    """Requirements of an SRS in either form: two-column tables (字段 | 值, one per requirement, as the SRS
-    template has them) or one table with a 需求ID column and one row per requirement."""
+    """Requirements of an SRS in either form: one table per requirement (字段 | 值; an SRS converted from Word may
+    have two fields in a row) or one table with a 需求ID column and one row per requirement."""
     out: list[Req] = []
     seen = set()
     for header, rows in iter_tables(text):
+        header, rows = two_columns(header, rows)
         k = col(header, REQ_ID_KEY)
         # Historical two-cell definition with the ID in the header itself.
         if len(header) == 2 and k == 0 and is_id(plain(header[1])):
@@ -227,6 +239,23 @@ def parse_requirements(text: str, *, keep_duplicates=False) -> list[Req]:
 def field_of(req: Req, pattern: str) -> str:
     rx = re.compile(pattern, re.I)
     return next((v for key, v in req.fields.items() if rx.search(key)), "")
+
+
+COVER_LABEL = re.compile(r"(?:^|(?<=[\s;；,，。|]))(?:覆盖)?(系统需求|系统架构)\s*(?:System\s+(?:Req(?:uirement)?s?|Arch(?:itecture)?))?\s*[:：]\s*", re.I)
+
+
+def split_cover(cell: str) -> tuple[str, str]:
+    """(system requirements, system architecture) of a 覆盖需求 cell. A template with this one trace field holds both,
+    each on its own line: `系统需求：SYS-0001<br>系统架构：FB01, SYS_INT_06`. A cell without the labels is all system
+    requirements, as before."""
+    s = plain(cell)
+    marks = list(COVER_LABEL.finditer(s))
+    if not marks:
+        return s, ""
+    part = {"系统需求": [s[:marks[0].start()]], "系统架构": []}
+    for m, nxt in zip(marks, marks[1:] + [None]):
+        part[m.group(1)].append(s[m.end():nxt.start() if nxt else len(s)])
+    return tuple(" ".join(x.strip(" ;；") for x in part[k] if x.strip(" ;；")) for k in ("系统需求", "系统架构"))
 
 
 def parse_components(text: str) -> list[dict]:

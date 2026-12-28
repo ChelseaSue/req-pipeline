@@ -5,7 +5,8 @@ contents, header / footer and styles are kept, its example body is replaced by t
 Each skill is aligned with one version of its form — SRS with 软件需求规格说明书 V3.1, SAD with 软件架构设计规格说明书
 V2.1, SWDD with 软件详细设计规格说明书 V1.4 — and the template's chapters are checked against that before anything is
 written: another version gets a clear "not adapted yet" (exit code 3 from the build scripts) instead of a document whose
-chapters do not match the form. The forms are named by their documents, not by their company numbers (they change).
+chapters do not match the form. The SRS adapts to the template it is given (template_spec.py) and stops only when that
+is impossible. The forms are named by their documents, not by their company numbers (they change).
 
 Shared by srs-generator, sad-generator and swdd-generator; the three copies must stay identical (a test checks it).
 The templates themselves are never shipped with the skills (company documents).
@@ -43,6 +44,9 @@ FORMS = {
 }
 # the documents whose header keeps the form's 文件编号 (user request 2026-12-25: the SRS); the others leave it empty
 KEEP_NUMBER = ("srs",)
+# the documents whose skill adapts to the template it is given instead of requiring the aligned form (user request
+# 2026-12-28); the SRS skill reads the template's structure with template_spec.py
+ADAPTIVE = ("srs",)
 # front-matter pages that are not chapters even though they sit at outline level 1
 NOT_CHAPTERS = ("目录", "contents", "说明页", "instructions")
 # the cover's title lines: "...规格说明书模板", "... Specification Template", "软件详细设计规格说明书Software ... Specification"
@@ -109,6 +113,18 @@ def _is_chapter(p: Paragraph) -> bool:
 
 def check(doc: docx.Document, kind: str) -> list[str]:
     """Problems that keep the template from being used for `kind` (empty when its chapters match the form)."""
+    if kind in ADAPTIVE:                         # any template the skill can adapt to is accepted
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import template_spec
+        except ImportError:                      # the other skills' copy of this file: chapters checked as below
+            template_spec = None
+        if template_spec:
+            try:
+                template_spec.from_document(doc)
+            except template_spec.SpecError as e:
+                return [str(e)]
+            return []
     form = FORMS[kind]
     found = [p.text.strip() for _, p in _paragraphs(doc) if _is_chapter(p)]
     want = list(form["chapters"])

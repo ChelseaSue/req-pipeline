@@ -30,7 +30,7 @@ def write(path: Path, text: str):
 def commit_on(repo: Path, branch: str, rel: str, text: str, msg: str):
     """Commit a file directly on a branch without touching any working copy (simulates another developer)."""
     blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=text,
-                          capture_output=True, text=True, check=True).stdout.strip()
+                          capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
     idx = repo / ".git" / "tmp-index"
     env = {**__import__("os").environ, "GIT_INDEX_FILE": str(idx)}
     run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], env=env, capture_output=True, text=True, check=True).stdout.strip()

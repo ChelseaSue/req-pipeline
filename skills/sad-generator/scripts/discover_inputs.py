@@ -146,7 +146,7 @@ def main():
         if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
             continue
         for f in files:
-            if f.startswith("~$"):
+            if f.startswith("~$") or f.endswith("_追溯清单.md"):   # an SRS's 追溯清单 is not a second SRS
                 continue
             if os.path.splitext(f)[1].lower() not in DOC_EXTS and not is_code_marker(f):
                 continue

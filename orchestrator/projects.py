@@ -29,8 +29,17 @@ DOC_KINDS: dict[str, dict[str, Any]] = {
     "srs": {"label": "软件需求规范", "keywords": ("srs", "软件需求", "需求规范", "需求", "requirement")},
     "sad": {"label": "软件架构设计", "keywords": ("sad", "软件架构", "架构", "architecture")},
 }
+# an SRS's trace data, kept beside it (srs-generator, 2026-12-28): the requirement table and the chapters are the
+# template's only, so the lists the 追溯矩阵 needs are not in the document. Not a second SRS.
+TRACE_LIST = "_追溯清单.md"
 SKIP_DIRS = {"node_modules", "venv", "build", "out", "dist", "__pycache__", "worktrees"}
 SCAN_DEPTH, SCAN_MAX_DIRS, SCAN_MAX_REPOS = 3, 4000, 20
+
+
+def trace_list_of(srs: str | Path | None) -> str:
+    """The 追溯清单 beside an SRS (<SRS 文件名>_追溯清单.md), "" without an SRS. It goes where the SRS goes: changed,
+    backed up and committed with it. It need not exist (an older SRS has the lists in its appendix)."""
+    return Path(srs).with_name(Path(srs).stem + TRACE_LIST).as_posix() if srs else ""
 
 
 def safe_name(text: str) -> str:
@@ -128,7 +137,7 @@ def scan(path: str | Path) -> dict[str, Any]:
 def _rank(path: str, keywords: tuple[str, ...]) -> tuple | None:
     low = path.lower()
     name = low.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-    if "unit_test/" in low or "swdd" in low or "/node_modules/" in low:
+    if "unit_test/" in low or "swdd" in low or "/node_modules/" in low or low.endswith(TRACE_LIST):
         return None
     hit = next((i for i, k in enumerate(keywords) if k in name), None)
     if hit is None:

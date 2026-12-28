@@ -99,7 +99,7 @@ NVM 数据字典、中断/任务划分、看门狗策略、组件 API 契约、�
 
 ### 3. 解析输入
 - **SRS（主输入）**：若是 `.md`，直接读——它已是结构化中文，含每条软件需求的需求表（ID 如 `<产品缩写>-SWRD-<项目>-<模块>-00001`，旧 SRS 为 `<PREFIX>_SRS_*`）（13 字段）、SWC 清单
-  （3.7.1）、逐信号 CAN 表（3.5/3.6）、覆盖自检表。若只有 docx：`python3 scripts/extract_docx.py <srs.docx>`。
+  （3.7.1）、各功能的输入输出表；系统需求 / 系统架构清单在同目录的 `<SRS 文件名>_追溯清单.md`（旧 SRS 在附录和 3.5/3.6）。若只有 docx：`python3 scripts/extract_docx.py <srs.docx>`。
 - **通信矩阵 → 信号查找表**（时序图要用）：
   ```bash
   python3 scripts/parse_can_matrix.py <通信矩阵.xlsx>            # 报文/信号/起始位/收发方向

@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects, scope
+from orchestrator import control, gitops, projects, scope, srs_check
 from orchestrator.models import run_fields
 from orchestrator.agents import MODEL, STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
 from orchestrator.config import CODE_ROOT, Home
@@ -508,9 +508,12 @@ class AgentSteps:
 
         workspace = (f"当前目录是本需求的 worktree（分支 `{req['feature_branch']}`，从{self._origin(req)}拉出），"
                      f"直接在这里修改文件。")
+        side = projects.trace_list_of(srs)         # the SRS's 追溯清单, only one that is there already
+        side = side if side and (wt / side).is_file() else ""
         steps = []
         if srs:
-            steps.append(f'调用 `srs-generator` skill，按其中的"增量更新模式"修改 `{srs}`。')
+            steps.append(f'调用 `srs-generator` skill，按其中的"增量更新模式"修改 `{srs}`'
+                         + (f"，它的追溯清单 `{side}` 同步更新。" if side else "。"))
         if sad:
             if srs:
                 trace = "，追溯以第 1 步更新后的 SRS 为准。"
@@ -538,26 +541,64 @@ class AgentSteps:
                                    f"（{impact.get('reason') or '未说明理由'}）。只改与本修复直接相关的需求 / 架构内容，"
                                    "其余内容保持不变。\n\n") if bug else "",
                         trace_id=req.get("source_req_id") or req["id"])
-        rules = render(prompt_file("rules_docs.md"), files="、".join(f"`{v}`" for v in docs.values()))
+        extra = srs_check.companions(wt / srs, wt) if srs else []      # the 追溯清单 and the SRS's Visio figures
+        rules = render(prompt_file("rules_docs.md"), files="、".join(f"`{v}`" for v in [*docs.values(), *extra]))
         n = sum(1 for r in req["runs"] if r["step"] == step) + 1
         res, run = self._call(step, req, prompt, rules, schema_file("doc_update.json"), wt, WRITE_DOCS,
                               log_name=f"{step}.{n}")
 
         # Whatever the agent did, only the project's documents may change in this step.
-        changed = gitops.dirty_files(wt)
-        allowed = set(docs.values())
-        stray = [c for c in changed if c not in allowed]
-        if stray:
-            gitops.discard(wt, stray)
-            run["stray_files_discarded"] = stray
+        allowed, stray, drawn = set(docs.values()), [], False
+
+        def only_documents() -> list[str]:
+            changed = gitops.dirty_files(wt)
+            extra.extend(f for f in (srs_check.companions(wt / srs, wt) if srs else []) if f not in extra and drawn)
+            odd = [c for c in changed if c not in allowed and c not in extra]
+            if odd:
+                gitops.discard(wt, odd)
+                stray.extend(x for x in odd if x not in stray)
+                run["stray_files_discarded"] = stray
+            return changed
+        changed = only_documents()
         if not res.ok:
             return self._failed(res, run)
+
+        # srs-generator's check: what the change brought in goes back to the agent, not to a person (2026-12-28)
+        unchecked, undrawn, failed = "", "", None
+        before = gitops.git(wt, "show", f"HEAD:{srs}", check=False).stdout if srs in changed else ""
+
+        def check() -> list[str] | None:
+            nonlocal unchecked, undrawn, drawn
+            undrawn, drawn = srs_check.draw(wt / srs, before), True         # its figure is one of the files that may change
+            found, unchecked = srs_check.findings(wt / srs, before)
+            return found
+
+        def fix(found: list[str], k: int) -> dict[str, Any] | None:
+            nonlocal failed
+            r, more = self._call(step, req, srs_check.fix_prompt(srs, extra, found, context=self._context(req, workspace)),
+                                 rules, srs_check.FIX_SCHEMA, wt, WRITE_DOCS, log_name=f"{step}_fix.{n}.{k}")
+            run["duration_s"] = (run.get("duration_s") or 0) + (more.get("duration_s") or 0)
+            run["cost_usd"] = (run.get("cost_usd") or 0) + (more.get("cost_usd") or 0)
+            run["logs"] = [*(run.get("logs") or []), *(more.get("logs") or [])]
+            only_documents()
+            failed = r if not r.ok else None
+            return dict(r.data or {}) if r.ok else None
+        settled = srs_check.settle(check, fix) if srs in changed else None
+        if failed is not None and failed.error_kind == STOPPED:
+            return self._failed(failed, run)
+        changed = gitops.dirty_files(wt)
 
         d = dict(res.data or {})
         d["updated_docs"] = sorted(c for c in changed if c in allowed)
         warnings = [f"已撤销文档以外的改动：{', '.join(stray)}"] if stray else []
         if not d["updated_docs"]:
             warnings.append("文档没有任何改动（" + "、".join(docs.values()) + "）")
+        if side and srs in changed and side not in changed and (d.get("srs") or {}).get("added"):
+            warnings.append(f"SRS 新增了需求，但追溯清单 {side} 没有更新：再生成追溯矩阵前请先补上")
+        if settled:
+            d["srs_check"] = settled
+            note = f"SRS 的改动没有核对（检查脚本没有运行成功：{unchecked}）" if unchecked else srs_check.warning(settled)
+            warnings += [x for x in (undrawn, note) if x]
         if d.get("proposal_deviations"):
             # Later steps follow the SAD; make it visible where the SAD left the approved proposal (step 5 lesson).
             warnings.append(f"文档与选定方案有 {len(d['proposal_deviations'])} 处不同：" + "；".join(d["proposal_deviations"]))
@@ -708,7 +749,8 @@ class AgentSteps:
         changed = gitops.dirty_files(wt)
         swdd_dir, ut_root = self._swdd_dir(req), projects.unit_test_root(p)
         protected = [c for c in changed
-                     if c in {Path(docs.get("srs", "")).as_posix(), Path(docs.get("sad", "")).as_posix()}
+                     if c in {Path(docs.get("srs", "")).as_posix(), Path(docs.get("sad", "")).as_posix(),
+                              projects.trace_list_of(docs.get("srs"))}
                      or c.startswith(swdd_dir + "/")
                      or c.startswith(ut_root + "/")]
         if protected:

@@ -103,9 +103,7 @@ def _fake_trace(job: dict) -> list[str]:
     """The tables the 追溯矩阵 scripts read, one item each, so a fake run can export a matrix too."""
     if job["doc"] == "srs":
         return ["| 字段 | 值 |", "|---|---|", "| 需求ID | FAKE_SRS_APP_001 |", "| 标题 | 假需求 |",
-                "| 覆盖需求 | SR-01-001 |", "| 覆盖系统架构 | NA（未提供系统架构） |", "",
-                "| 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |", "|---|---|---|---|",
-                "| SR-01-001 | 假系统需求 | FAKE_SRS_APP_001 | ✅ |"]
+                "| 覆盖需求 | SR-01-001 |"]
     if job["doc"] == "sad":
         return ["| 组件ID | 组件名 | 层 | 实现需求 |", "|---|---|---|---|", "| C-APP | 假组件 | APP | FAKE_SRS_APP_001 |", "",
                 "| 需求 ID | 标题 | 实现组件ID | 状态 |", "|---|---|---|---|", "| FAKE_SRS_APP_001 | 假需求 | C-APP | ✅ |"]
@@ -128,6 +126,9 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
     from pathlib import Path
 
     from orchestrator.agents import AgentResult
+    if "not_done" in schema["properties"] and "notes" not in schema["properties"]:      # srs_check.FIX_SCHEMA
+        return AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={
+            "summary": "（假）没有修改", "changes": [], "not_done": ["（假）示例文档不修改"]})
     job_path = Path(re.search(r"任务文件：(\S+?)。", prompt).group(1))
     job = json.loads(job_path.read_text(encoding="utf-8"))
     if job.get("mode") == "revise":                # 验收不通过: one line per document saying what the feedback asked
@@ -178,6 +179,12 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
     body = [f"# {job['title']} {job['doc'].upper()}（假）", "", "## 输入", *[f"- {i['label']}：{i['path']}" for i in job["inputs"]],
             "", "## 待补充", *[f"- {d['label']}：【TBD-待补充：{d['label']}】" for d in tbd], "", *_fake_trace(job)]
     out.write_text("\n".join(body) + "\n", encoding="utf-8")
+    if job["doc"] == "srs":                        # its 追溯清单: what the matrix needs besides the SRS
+        out.with_name(out.stem + "_追溯清单.md").write_text("\n".join([
+            "# 追溯清单（假）", "", "| 需求ID | 标题 | 覆盖需求 | 覆盖系统架构 | 出处 |", "|---|---|---|---|---|",
+            "| FAKE_SRS_APP_001 | 假需求 | SR-01-001 |  | 3.1 |", "",
+            "| 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |", "|---|---|---|---|",
+            "| SR-01-001 | 假系统需求 | FAKE_SRS_APP_001 | ✅ |"]) + "\n", encoding="utf-8")
     data = {"md_path": out.as_posix(), "summary": f"（假）生成 {job['doc'].upper()}", "tbd_count": len(tbd),
             "new_gaps": [], "conflicts": [], "gates": "（假）通过" if job["doc"] == "sad" else "", "notes": ""}
     if job["doc"] == "swdd":                       # one module per run: SWDD_SCHEMA

@@ -119,9 +119,12 @@ def test_with_code_in_the_project_the_documents_follow_it_and_the_conflicts_are_
     assert {"key": "code_root", "label": "已有源码目录", "path": (root / "src").as_posix(), "source": "脚本匹配"} \
         in job["inputs"]
     prompt = dz.gen_prompt(t, "srs", tmp_path / "job.json")
-    assert "以代码当前的实现为准" in prompt and "`conflicts`" in prompt and "验收时由人逐条确认" in prompt
+    # the requirement documents decide what an SRS says; the code only fills in what they leave open
+    assert "代码只作补充" in prompt and "以代码当前的实现为准" not in prompt
+    assert "`conflicts`" in prompt and "验收时由人逐条确认" in prompt
+    assert "以代码当前的实现为准" in dz.gen_prompt(t, "sad", tmp_path / "job.json")
     t["inputs"]["code_root"] = {"paths": [], "candidates": [], "source": ""}     # a person removed it
-    assert "以代码当前的实现为准" not in dz.gen_prompt(t, "srs", tmp_path / "job.json")
+    assert "代码只作补充" not in dz.gen_prompt(t, "srs", tmp_path / "job.json")
     row = next(r for r in dz.gap_rows(t) if r["key"] == "code_root")
     assert row["choice"] == "na" and row["text"] == "没有代码：按输入文档设计"
 

@@ -82,6 +82,19 @@ def test_only_the_matrix_is_made_from_the_written_links_and_committed_without_to
     assert "追溯矩阵到" in t["history"][-2]["note"] and t["history"][-2]["to"] == "review"
 
 
+def test_the_trace_list_beside_the_srs_is_handed_to_the_agent(tmp_path):
+    """The links to the system architecture are only there since 2026-12-28, not in the SRS."""
+    repo, h, cfg, store, flow, calls = trace_repo(tmp_path)
+    t = new_trace_task(store, cfg)
+    keys = [i["key"] for i in dz.build_trace_job(t, tmp_path)["inputs"]]
+    assert "srs_trace_list" not in keys
+    side = repo / "docs/SRS_追溯清单.md"
+    side.write_text("| 需求ID |\n", encoding="utf-8")
+    row = next(i for i in dz.build_trace_job(t, tmp_path)["inputs"] if i["key"] == "srs_trace_list")
+    assert row["path"] == side.as_posix()
+    assert "srs_trace_list" in dz.trace_prompt(t, tmp_path / "j.json", tmp_path / "o.md")
+
+
 def test_another_srs_may_be_picked_and_ids_its_documents_do_not_have_are_reported(tmp_path):
     repo, h, cfg, store, flow, _ = trace_repo(tmp_path)
     other = repo / "需求" / "客户软件需求.md"

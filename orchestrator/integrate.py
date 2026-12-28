@@ -47,7 +47,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects
+from orchestrator import control, gitops, projects, srs_check
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError
 from orchestrator.models import run_fields
@@ -1056,7 +1056,7 @@ class IntegrateFlow:
         build = projects.effective_build(p)[0]
         docs = p.get("docs") or {}
         ut_root, swdd_dir = projects.unit_test_root(p), projects.swdd_dir(p, wt, "HEAD")
-        protected = [x for x in (docs.get("srs"), docs.get("sad")) if x] + [swdd_dir, ut_root, "aspice"]
+        protected = [x for x in (docs.get("srs"), docs.get("sad"), projects.trace_list_of(docs.get("srs"))) if x] + [swdd_dir, ut_root, "aspice"]
         prompt = (f"你在软件研发工作台的集成任务 {task['id']}（版本 {task['settings']['version']}）里修改代码。\n\n"
                   f"当前目录是集成分支 `{w['branch']}` 的 worktree：多个分支已合并，现在出现了下面的问题"
                   f"（{FIX_KIND[fix['kind']]}）：\n\n{fix['detail']}\n\n"
@@ -1172,6 +1172,12 @@ class IntegrateFlow:
         for k, f in docs.items():
             shutil.copyfile(f, backup / Path(f).name)
             before[k] = hashlib.md5(Path(f).read_bytes()).hexdigest()
+        side = projects.trace_list_of(docs.get("srs"))         # the SRS's 追溯清单 changes with it
+        side = side if side and Path(side).is_file() else ""
+        extra = srs_check.companions(docs["srs"]) if "srs" in docs else []       # with its Visio figures
+        for f in extra:
+            shutil.copyfile(f, backup / Path(f).name)
+        figs = [f for f in extra if f != side]
         tool = {"sad": "sad-generator", "srs": "srs-generator"}
         steps = "\n".join(f"{i}. 调用 `{tool[k]}` skill，按其中的「增量更新模式」修改 `{f}`，依据是下面标为"
                            f"「{STRATEGIES[k]}」的问题和人的意见。" for i, (k, f) in enumerate(docs.items(), 1))
@@ -1180,6 +1186,9 @@ class IntegrateFlow:
                   + "\n\n".join(job[k] for k in docs) + "\n\n"
                   f"当前目录是集成分支 `{w['branch']}` 的 worktree（被测代码，只读参考）。\n\n{steps}\n\n"
                   "要求：\n- 只改上面列出的文档，直接改原文件（已经备份）；不要改代码、测试和其他文件。\n"
+                  + (f"- SRS 的追溯清单 `{side}` 随 SRS 同步更新（也已备份），不算其他文件。\n" if side else "")
+                  + (f"- SRS 里的 Visio 图受影响时，`.vsdx` 和同名 PNG 一起改（也已备份）：{'、'.join(figs)}。\n" if figs else "")
+                  + ("- SRS 的功能间接口图不用改：工作台按改后的输入输出表重新生成。\n" if "srs" in docs else "") +
                   "- 只改与这些问题有关的内容；修订记录里写明来源是集成任务 " + task["id"] + "。\n"
                   + ("- SRS 和 SAD 都要改时，先改 SRS，SAD 的追溯以改后的 SRS 为准。\n" if len(docs) == 2 else "")
                   + "- 代码随后由「改代码」的决定处理，或者集成测试按改后的 SAD 重新派生用例，你不用管。\n\n"
@@ -1196,10 +1205,35 @@ class IntegrateFlow:
             gitops.discard(wt, stray)
         changed = [k for k, f in docs.items() if hashlib.md5(Path(f).read_bytes()).hexdigest() != before[k]]
         data = res.data or {}
+        settled, note, undrawn = None, "", ""
+        if "srs" in changed:                        # what the change left wrong goes back to the agent (2026-12-28)
+            before_srs, unchecked = (backup / Path(docs["srs"]).name).read_text(encoding="utf-8", errors="replace"), ""
+
+            def check() -> list[str] | None:
+                nonlocal unchecked, undrawn
+                undrawn = srs_check.draw(docs["srs"], before_srs)
+                found, unchecked = srs_check.findings(docs["srs"], before_srs)
+                return found
+
+            def fix(found: list[str], k: int) -> dict[str, Any] | None:
+                r = self._agent(task, "doc_fix", srs_check.fix_prompt(Path(docs["srs"]).as_posix(), extra, found, context=(
+                    f"你在软件研发工作台的集成任务 {task['id']} 里，刚按人工审核的决定修改了设计文档（原文件已备份）。")),
+                    srs_check.FIX_SCHEMA, wt, "", add_dirs=[str(Path(docs["srs"]).parent)], optional=True)
+                return dict(r.data or {}) if r else None
+            settled = srs_check.settle(check, fix)
+            task = self.store.load(task["id"])
+            if task["status"] != "doc_fix":         # stopped meanwhile
+                return
+            w = task["work"]
+            stray = gitops.dirty_files(wt)
+            if stray:
+                gitops.discard(wt, stray)
+            note = f"SRS 的改动没有核对（检查脚本没有运行成功：{unchecked}）" if unchecked else srs_check.warning(settled)
         task.setdefault("results", {}).setdefault("doc_fixes", []).append(
             {"docs": {k: docs[k] for k in changed}, "unchanged": [docs[k] for k in docs if k not in changed],
              "backup": backup.as_posix(), "summary": data.get("summary", ""), "changes": data.get("changes") or [],
-             "notes": data.get("notes", ""), "time": now_iso()})
+             "notes": data.get("notes", ""), "warnings": [x for x in (undrawn, note) if x],
+             **({"srs_check": settled} if settled else {}), "time": now_iso()})
         if not changed:
             w["review_note"] = f"agent 没有改动文档：{data.get('summary', '')}"
             self.store.transition(task, "it_review", "orchestrator", w["review_note"][:200])
@@ -1209,7 +1243,8 @@ class IntegrateFlow:
         w.pop("doc_fix", None)
         nxt = w.pop("after_docs", "gen_it")
         self.store.transition(task, nxt, "orchestrator",
-                              f"已修改 {'、'.join(k.upper() for k in changed)}：{data.get('summary', '')}"[:200])
+                              f"已修改 {'、'.join(k.upper() for k in changed)}：{data.get('summary', '')}"[:200]
+                              + "".join(f"；{x}" for x in (undrawn, note) if x))
 
     # release_build -----------------------------------------------
     def _step_release_build(self, task: dict[str, Any]) -> None:
@@ -1446,8 +1481,9 @@ class IntegrateFlow:
 
     # ---------------------------------------------------------- the agent
     def _agent(self, task: dict[str, Any], step: str, prompt: str, schema: dict[str, Any], workdir: Path, build: str,
-               *, rules: str | None = None, add_dirs: list[str] | None = None):
-        """Run one agent step; None when it was stopped or failed (the task has been moved on)."""
+               *, rules: str | None = None, add_dirs: list[str] | None = None, optional: bool = False):
+        """Run one agent step; None when it was stopped or failed (the task has been moved on; an `optional` one that
+        fails leaves the task where it is)."""
         from orchestrator.agents import StepPolicy, run_agent, spec_from_config
         agent = AGENT_STEPS[step]
         tools = ["Read", "Glob", "Grep"] if step == "it_analysis" else ["Read", "Glob", "Grep", "Edit", "Write"]
@@ -1473,6 +1509,8 @@ class IntegrateFlow:
                              "logs": res.logs})
         self.store.save(task)
         if self._stopped(task, step, discard=True):
+            return None
+        if not res.ok and optional:
             return None
         if not res.ok:
             self._fail(task, step, f"{STATUS_LABEL[step]}没有完成：{res.error_kind or ''} {res.error or ''}".strip())
