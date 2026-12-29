@@ -5,9 +5,12 @@
 
 - 需求侧明确：SRS/系统需求/客户需求/SOR 写明 AUTOSAR（Classic Platform）、RTE、ARXML 交付；
 - 用户或平台规划明确：如“后续方案统一用 AUTOSAR”、基础软件组提供了 AUTOSAR 平台架构；
-- 棕地代码已在用：`discover_inputs.py` 报出 AUTOSAR 迹象（`*.arxml`、`Rte*.c/h`、`EcuM/BswM/Com/Dcm/Dem/NvM` 目录）。
+- 棕地代码已在用：`discover_inputs.py` 报出 AUTOSAR 迹象（`*.arxml`、`Rte*.c/h`、`EcuM/BswM/Com/Dcm/Dem/NvM` 目录），
+  并且核实代码里确实在用（有 RTE 或成套的 BSW 配置）。
 
-判定结果属于第 2 步的**范围决定**，问清后记入缺口清单顶部（含日期），之后不再反复追问。
+**不算依据**：只用了厂商的 MCAL、个别目录恰好同名、芯片手册写“支持 AUTOSAR”。没有依据时**默认不采用**。
+
+判定结果属于第 2 步的**范围决定**，记入缺口清单顶部（含日期），之后不再反复追问；工作台模式下写进结果的 `platform`。
 
 本文件里的**层名、AUTOSAR 模块名是标准术语，可直接使用**；SWC 名、器件名、信号名一律来自项目输入。
 文中与脚本示例配置里的 `Prd_*`、`Plt_*`、`Cst_*`、`CDD_Dev*` 等只是占位名，**不得照抄进产出**。

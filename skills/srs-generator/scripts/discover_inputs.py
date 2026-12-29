@@ -15,6 +15,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -63,6 +64,9 @@ DOC_EXTS = {".docx", ".doc", ".xlsx", ".xls", ".pdf", ".vsdx", ".md"}
 # specifications) is left alone, so a 软件需求分析指南 is not taken for the template.
 OWN = {"srs_form": "srs_template", "srs_trace": "srs_trace_template"}
 
+# FSR / TSR / TSC / HARA as words of a file name ("甲_TSR&TSC_V1.docx"): too short for a keyword inside other words
+SAFETY_WORD = re.compile(r"(?<![a-z])(fsr|tsr|tsc|hara)(?![a-z])")
+
 
 def classify(path):
     d = os.path.dirname(path).lower()
@@ -70,6 +74,8 @@ def classify(path):
     kind = kind_of(path)
     if kind:
         return OWN.get(kind)
+    if SAFETY_WORD.search(name):
+        return "safety_req"
     for cat, (dir_kw, name_kw) in CATEGORIES:
         if any(k.lower() in d for k in dir_kw) or any(k.lower() in name for k in name_kw):
             return cat
@@ -90,10 +96,10 @@ def main():
     found = {cat: [] for cat, _ in CATEGORIES}
     found["srs_template"] = []
     found["srs_trace_template"] = []
-    for dirpath, _, files in os.walk(root):
+    for dirpath, dirs, files in os.walk(root):
         # only the folders inside the project say what a file is, not the ones the project lies in
-        if any(seg.startswith(".") and seg != "." for seg in os.path.relpath(dirpath, root).split(os.sep)):
-            continue
+        # .git and the like are not entered at all: walking through them took longer than the rest
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
             if f.startswith("~$") or f.endswith("_追溯清单.md") or os.path.splitext(f)[1].lower() not in DOC_EXTS:
                 continue

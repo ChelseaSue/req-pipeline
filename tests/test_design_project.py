@@ -15,7 +15,7 @@ from orchestrator.design import DesignFlow, DesignStore, bind_project, merge_sca
 from orchestrator.fake import fake_design_runner
 from tests.test_design import FakeScripts, SwddScripts, run_all
 
-AUTOSAR = {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}, "hara": {"choice": "na", "text": ""}}
+NO_HARA = {"hara": {"choice": "na", "text": ""}}
 
 
 def git(repo: Path, *args: str) -> str:
@@ -71,7 +71,7 @@ def test_the_registered_sad_is_updated_in_place_backed_up_committed_and_the_srs_
     assert t["inputs"]["srs"] == {"paths": [(repo / "docs/SRS.md").as_posix()], "candidates": [], "source": "项目信息"}
     assert t["targets"] == {"sad": (repo / "docs/SAD.md").as_posix()} and out_names(t, "sad")["md"] == "SAD.md"
     old_tip = git(repo, "rev-parse", "develop")
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     run_all(flow)
     t = store.load(t["id"])
     assert t["status"] == "done", t.get("fail_reason")
@@ -85,7 +85,7 @@ def test_the_registered_sad_is_updated_in_place_backed_up_committed_and_the_srs_
     backup = Path(t["results"]["published"]["backup"])
     assert (backup / "sad" / "SAD.md").read_text(encoding="utf-8") == "# SAD 上一版\n"
     pub = t["results"]["published"]
-    assert pub["commit"] and pub["commit"] != old_tip and pub["files"] == ["docs/SAD.md"]
+    assert pub["commit"] and pub["commit"] != old_tip and pub["files"] == ["docs/SAD.md", "docs/SAD_冲突清单.xlsx"]
     assert "（假）" in git(repo, "show", "develop:docs/SAD.md")                             # on the development branch
     saved = yaml.safe_load((h.projects_dir / "fw.yaml").read_text(encoding="utf-8"))
     assert saved["docs"]["commit"] == pub["commit"][:12] and saved["docs"]["sad"] == "docs/SAD.md"
@@ -136,7 +136,7 @@ def test_a_change_in_the_project_after_the_task_was_made_is_followed_when_it_sta
     t = new_task(store, cfg, "sad")
     assert not t["targets"]                                  # no SAD yet: aspice/swe.2
     cfg["projects"]["fw"]["docs"] = {"srs": "docs/SRS.md", "sad": "docs/SAD.md"}       # registered meanwhile
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     run_all(flow)
     t = store.load(t["id"])
     assert t["status"] == "done" and t["results"]["sad"]["md"].endswith("/output/docs/SAD.md")

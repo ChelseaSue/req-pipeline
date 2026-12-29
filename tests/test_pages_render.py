@@ -166,7 +166,10 @@ def design_items(h: Home, repo: Path) -> list[str]:
                  output_dir=(repo / "design").as_posix())
     t.update(results={"srs": {"md": md.as_posix(), "tbd": 1, "summary": "生成了", "conflicts": [
                  {"item": "SWR-003 重试次数", "code": "com.c:Retry() 3 次", "document": "系统架构 SA-2 写 5 次",
-                  "adopted": "按代码写 3 次"}]}},
+                  "adopted": "按代码写 3 次"}], "proposals": [
+                 {"id": "01", "item": "软件组件划分", "section": "3.7", "proposal": "按功能分 5 个组件", "reason": "没有架构文档", "marked": True},
+                 {"id": "02", "item": "采集组件", "section": "3.8", "proposal": "单独一个组件", "reason": "", "marked": True}]}},
+             conflict_review={"srs:p1": {"choice": "hold", "text": "等架构组", "written": True}},
              feedback=[{"round": 1, "text": "3.2 节超时改为 500 ms", "files": [shot.as_posix()], "time": "2026-12-25T10:00:00+08:00",
                         "reply": {"summary": "改了 3.2 节", "changes": ["SRS 3.2 SWR-012：超时 500 ms"],
                                   "not_done": ["4.1 节的 CAN 表：输入里没有通信矩阵"], "notes": ""}}],
@@ -440,7 +443,7 @@ def test_new_task_pages_are_roomy_and_the_lists_stay_dense(server):
         """The page's own look, from its element (the names are in the stylesheet of every page too)."""
         cls = next(c for c in re.findall(r'"class":\[([^\]]*)\]', body) if '"wb-page"' in c)
         return "form" if '"wb-form"' in cls else "loose" if '"wb-loose"' in cls else ""
-    for path, steps in (("/new", 4), ("/new?tab=batch", 3), ("/design/new/srs", 4), ("/design/new/swdd", 3),
+    for path, steps in (("/new", 4), ("/new?tab=batch", 3), ("/design/new/srs", 3), ("/design/new/swdd", 3),
                         ("/design/new/srs_trace", 3), ("/verify/new/ut", 5), ("/verify/new/it", 6)):
         body = get(base + path)[1]
         assert look(body) == "form" and body.count('"wb-step-no"') == steps, (path, body.count('"wb-step-no"'))
@@ -501,12 +504,12 @@ def test_only_the_trace_matrix_can_be_made_for_an_srs(server):
 
 def test_a_project_with_functional_safety_gives_its_safety_design_requirements(server):
     """User request 2026-12-25: 软件需求 tasks take an optional 功能安全设计要求, and HARA / ASIL is decided in its row
-    (标 TBD / 本期不涉及 without a file), no longer a second time under 范围决定; architecture alone keeps HARA."""
+    (标 TBD / 本期不涉及 without a file), no longer a second time under 范围决定; the architecture too (2026-12-29)."""
     base, ids, _ = server
     body = get(base + "/design/new/srs")[1]
     assert "功能安全设计要求" in body and "本期不涉及即 ASIL 填 NA" in body and "功能安全 HARA / ASIL" not in body
     body = get(base + "/design/new/sad")[1]
-    assert "功能安全设计要求" not in body and "功能安全 HARA / ASIL" in body
+    assert "功能安全设计要求" in body and "功能安全 HARA / ASIL" not in body
     assert "芯片规格说明书" in get(base + "/design/new/srs")[1] and "芯片规格说明书" in body      # the architecture too, 2026-12-29
 
 
@@ -519,22 +522,24 @@ def test_a_design_task_waits_for_acceptance_and_takes_feedback(server):
                  "验收记录（1 轮意见）", "3.2 节超时改为 500 ms", "截图.png", "SWR-012：超时 500 ms",
                  "没有照做：4.1 节的 CAN 表", "没有提交", "取消任务",
                  # 需要确认的冲突 (2026-12-25): each one kept or changed before acceptance
-                 "需要确认的冲突（1 处）", "SWR-003 重试次数", "系统架构 SA-2 写 5 次", "确认（保持现在的写法）", "提交确认"):
+                 "需要确认的冲突（1 处）", "SWR-003 重试次数", "系统架构 SA-2 写 5 次", "确认（保持现在的写法）", "提交确认",
+                 "需要确认的设计建议（2 条）", "软件组件划分", "按功能分 5 个组件", "采用", "保留待定：等架构组"):
         assert text in body, text
     listing = get(base + "/?board=design")[1]
     assert "待验收" in listing and "已修改 1 轮" in listing
 
 
-def test_scope_decisions_and_missing_files_are_decided_on_the_tab(server):
-    """User decisions 2026-12-19: the scope decisions are on the same page, folded, the title saying how many are still
-    open; a missing optional file is handled per row of the input table (TBD or 本期不涉及)."""
+def test_missing_files_are_decided_on_the_tab_and_the_design_is_not_asked_about(server):
+    """User decisions 2026-12-19 and 2026-12-29: a missing optional file is handled per row of the input table (TBD or
+    本期不涉及); 范围决定 is gone, 补充说明 takes what a person wants in particular."""
     base, _, _ = server
-    body = get(base + "/design/new/sad")[1]
-    assert "范围决定" in body and "项待确认" in body and '"展开"' in body                     # AUTOSAR has no default
-    assert "架构平台（是否采用 AUTOSAR）" in body
-    assert "未找到 · 标 TBD（相关内容待补充）" in body and "未找到 · 本期不涉及" in body
-    body = get(base + "/design/new/swdd")[1]
-    assert "范围决定" not in body                                          # SWDD has no scope decisions
+    for kind in ("srs", "sad"):
+        body = get(base + f"/design/new/{kind}")[1]
+        assert "范围决定" not in body and "架构平台（是否采用 AUTOSAR）" not in body and "补充说明（可选）" in body
+        assert "未找到 · 标 TBD（相关内容待补充）" in body and "未找到 · 本期不涉及" in body
+    for kind in ("swdd", "srs_trace", "sad_trace"):
+        body = get(base + f"/design/new/{kind}")[1]
+        assert "范围决定" not in body and "补充说明（可选）" not in body
 
 
 def test_new_design_offers_three_kinds(server):

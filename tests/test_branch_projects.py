@@ -116,7 +116,7 @@ def sad_task(store, cfg, name):
     return t
 
 
-AUTOSAR = {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}, "hara": {"choice": "na", "text": ""}}
+NO_HARA = {"hara": {"choice": "na", "text": ""}}
 
 
 def test_design_tasks_on_two_branches_read_and_commit_their_own_branch(tmp_path):
@@ -127,8 +127,8 @@ def test_design_tasks_on_two_branches_read_and_commit_their_own_branch(tmp_path)
         return fake_design_runner(agent, spec, prompt, **kw)
     r, h, cfg, store, flow = two_branches(tmp_path, runner)
     a, b = sad_task(store, cfg, "fw-develop"), sad_task(store, cfg, "fw-feature")
-    flow.confirm(a["id"], AUTOSAR)
-    flow.confirm(b["id"], AUTOSAR)
+    flow.confirm(a["id"], NO_HARA)
+    flow.confirm(b["id"], NO_HARA)
     run_all(flow)
     a, b = store.load(a["id"]), store.load(b["id"])
     assert a["status"] == b["status"] == "done", (a.get("fail_reason"), b.get("fail_reason"))
@@ -149,7 +149,7 @@ def test_a_change_to_the_same_file_meanwhile_is_not_overwritten(tmp_path):
         return res
     r, h, cfg, store, flow = two_branches(tmp_path, runner)
     t = sad_task(store, cfg, "fw-develop")
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     run_all(flow)
     t = store.load(t["id"])
     assert t["status"] == "review" and "有了别的提交：docs/SAD.md" in t["accept_error"]       # refused on 验收通过
@@ -166,7 +166,7 @@ def test_a_change_to_another_file_meanwhile_is_kept_and_the_result_goes_on_top(t
         return fake_design_runner(agent, spec, prompt, **kw)
     r, h, cfg, store, flow = two_branches(tmp_path, runner)
     t = sad_task(store, cfg, "fw-develop")
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     run_all(flow)
     assert store.load(t["id"])["status"] == "done"
     assert git(r, "show", "develop:README.md") == "readme" and "（假）" in git(r, "show", "develop:docs/SAD.md")
@@ -177,7 +177,7 @@ def test_uncommitted_changes_in_the_repository_folder_are_not_overwritten(tmp_pa
     git(r, "checkout", "-q", "develop")
     write(r / "docs/SAD.md", "# SAD 我正在改\n")
     t = sad_task(store, cfg, "fw-develop")
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     run_all(flow)
     t = store.load(t["id"])
     assert t["status"] == "review" and "检出了分支 develop，这些文件有未提交的修改：docs/SAD.md" in t["accept_error"]
@@ -191,7 +191,7 @@ def test_uncommitted_changes_in_the_repository_folder_are_not_overwritten(tmp_pa
 def test_cancelling_a_running_design_task_removes_its_worktree(tmp_path):
     r, h, cfg, store, flow = two_branches(tmp_path)
     t = sad_task(store, cfg, "fw-feature")
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     flow.tick()                                                                   # started: worktree made
     wt = Path(store.load(t["id"])["work"]["worktree"])
     assert wt.is_dir() and git(wt, "rev-parse", "HEAD") == git(r, "rev-parse", "feature")

@@ -109,16 +109,18 @@ INPUTS: dict[str, dict[str, Any]] = {
                   "cats": {"srs": "chip_spec", "sad": "chip_spec"},
                   "multi": True, "exts": (".pdf", ".docx", ".doc", ".md", ".xlsx", ".xls"),
                   "hint": "主控芯片的数据手册、参考手册、安全手册等"},
-    # code in the project: the SAD's logic and parameters follow the code (user decision 2026-12-25); the SRS follows
-    # its requirement documents and the code only fills in what they leave open (2026-12-28). In both cases the
-    # places where other documents say otherwise are listed on the task page (`conflicts`), not in the documents
+    # code in the project: the SAD follows the SRS first and the code where the SRS says nothing (user decision
+    # 2026-12-29, before that the code came first); the SRS follows its requirement documents and the code only fills
+    # in what they leave open (2026-12-28). In both cases the places where the inputs disagree are listed on the task
+    # page (`conflicts`), not in the documents
     "code_root": {"label": "已有源码目录", "docs": ("srs", "sad"), "required": (), "cats": {"sad": "code_root"},
                   "dir": True, "missing_text": "没有代码：按输入文档设计",
-                  "hint": "项目里有代码时自动识别。SRS：以系统需求、TSR、安全机制表为准，代码只补充它们没写明的内容；SAD：逻辑、参数以代码为准。不一致的地方列在任务页"},
+                  "hint": "项目里有代码时自动识别。SRS：以系统需求、TSR、安全机制表为准，代码只补充它们没写明的内容；SAD：以软件需求为准，软件需求没写的按代码。不一致的地方列进冲突清单"},
     "product_req": {"label": "产品需求", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "product_req", "sad": "product_req"},
                     "multi": True},
-    # HSI and the communication matrix: required for software requirements and the architecture (user requests 2026-12-29)
-    "hsi": {"label": "软硬件接口 HSI", "docs": ("srs", "sad"), "required": ("srs", "sad"), "cats": {"srs": "hsi", "sad": "hsi"}, "multi": True},
+    # required for software requirements (user request 2026-12-29); for the architecture the communication matrix is
+    # required too, the HSI optional (user requests 2026-12-29)
+    "hsi": {"label": "软硬件接口 HSI", "docs": ("srs", "sad"), "required": ("srs",), "cats": {"srs": "hsi", "sad": "hsi"}, "multi": True},
     "comm_matrix": {"label": "通信矩阵", "docs": ("srs", "sad"), "required": ("srs", "sad"), "cats": {"srs": "comm_matrix", "sad": "comm_matrix"},
                     "multi": True, "hint": "支持 CAN、LIN 及 Excel 矩阵"},
     "peripheral": {"label": "外设参数", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "peripheral", "sad": "peripheral"},
@@ -144,7 +146,9 @@ INPUTS: dict[str, dict[str, Any]] = {
     # for projects with functional safety requirements (user request 2026-12-25): safety concept / FSR / TSR. The
     # 功能安全 HARA / ASIL decision is merged into this row (user decision 2026-12-25, "merged_into" below): without a
     # file the row itself offers 标 TBD / 本期不涉及, and the skill gets it as the `hara` decision
-    "safety_req": {"label": "功能安全设计要求", "docs": ("srs",), "required": (), "cats": {"srs": "safety_req"},
+    # (for the architecture too since 2026-12-29)
+    "safety_req": {"label": "功能安全设计要求", "docs": ("srs", "sad"), "required": (),
+                   "cats": {"srs": "safety_req", "sad": "safety_req"},
                    "multi": True, "exts": (".docx", ".doc", ".md", ".pdf", ".xlsx", ".xls"),
                    "hint": "功能安全概念、功能 / 技术安全需求（FSR / TSR）；没有时：标 TBD 即 ASIL 待补充，"
                            "本期不涉及即 ASIL 填 NA"},
@@ -177,30 +181,17 @@ FORM_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-gene
 # ------------------------------------------------------------------ gaps that are decisions, not files
 # (from the skills' references/input-checklist.md); default: what happens when nobody changes it
 DECISIONS: dict[str, dict[str, Any]] = {
-    # merged_into: in a task that has this input row, the decision is made there (a file: provided; none: the row's
-    # 标 TBD / 本期不涉及) and is not listed under 范围决定 (user decision 2026-12-25: the two said the same thing);
-    # a task without the row (软件架构设计) decides it here as before
-    "hara": {"label": "功能安全 HARA / ASIL", "docs": ("srs", "sad"), "default": "tbd", "merged_into": "safety_req",
-             "provided_text": "已提供功能安全设计要求，ASIL 和安全需求以它为准",
-             "hint": "各功能 ASIL 等级与安全机制"},
-    "tara": {"label": "网络安全 TARA", "docs": ("srs",), "default": "tbd", "hint": "网络安全需求"},
-    "sw_arch": {"label": "软件架构 / SWC 分解", "docs": ("srs",), "default": "tbd",
-                "hint": "标 TBD 时由 skill 先推导一套建议分解，待架构评审确认"},
-    "nvm": {"label": "NVM 数据字典", "docs": ("srs", "sad"), "default": "tbd", "hint": "掉电保存项、地址、长度、默认值"},
-    "bootloader": {"label": "Bootloader", "docs": ("srs",), "default": "tbd", "hint": "引导程序版本、刷写方式"},
-    "coding_std": {"label": "编码 / 设计规范", "docs": ("srs",), "default": "tbd", "hint": "公司编码与设计规范编号"},
-    "autosar": {"label": "架构平台（是否采用 AUTOSAR）", "docs": ("sad",), "default": "", "decide": True,
-                "hint": "决定 7.2 分层模型，例如「采用 AUTOSAR Classic」或「不采用 AUTOSAR」",
-                "examples": ("采用 AUTOSAR Classic", "不采用 AUTOSAR")},
-    "product_line": {"label": "多项目产品线 / 可配置", "docs": ("sad",), "default": "na",
-                     "hint": "多个同类项目统一架构、换硬件不改应用、参数可配置时填写决策"},
-    # 棕地重构边界 is gone (user decision 2026-12-25): with code in the project the code is followed, always
-    "rtos": {"label": "RTOS / 调度选择", "docs": ("sad",), "default": "tbd", "hint": "标 TBD 时给建议方案，待架构评审确认"},
-    "resources": {"label": "CPU 负载 / 内存映射", "docs": ("sad",), "default": "tbd", "hint": "资源预算、链接脚本"},
-    "watchdog": {"label": "看门狗 / 故障处理", "docs": ("sad",), "default": "tbd", "hint": "喂狗策略、故障处理与复位"},
-    "api": {"label": "组件 API 契约", "docs": ("sad",), "default": "tbd", "hint": "标 TBD 时给建议接口，待 SWDD 细化"},
+    # made in an input row (a file: provided; none: the row's 标 TBD / 本期不涉及), user decision 2026-12-25
+    "hara": {"label": "功能安全 HARA / ASIL", "docs": ("srs", "sad"), "merged_into": "safety_req",
+             "provided_text": "已提供功能安全设计要求，ASIL 和安全需求以它为准"},
 }
-CHOICES = {"provided": "已提供", "tbd": "标 TBD", "na": "本期不涉及", "decision": "填写决策"}
+# 范围决定 is gone (user decision 2026-12-29: nearly all of it was left at its default): the agent settles these from the
+# inputs (the skills' 设计决定从输入确定), a person who wants something particular writes it in 补充说明 or adds a file.
+# The names stay for tasks made before, whose choices are read as a 补充说明 (task_note).
+OLD_DECISIONS = {"tara": "网络安全 TARA", "sw_arch": "软件架构 / SWC 分解", "nvm": "NVM 数据字典", "bootloader": "Bootloader",
+                 "coding_std": "编码 / 设计规范", "autosar": "架构平台（是否采用 AUTOSAR）",
+                 "product_line": "多项目产品线 / 可配置", "rtos": "RTOS / 调度选择", "resources": "CPU 负载 / 内存映射",
+                 "watchdog": "看门狗 / 故障处理", "api": "组件 API 契约"}
 
 
 def docs_of(kind: str) -> tuple[str, ...]:
@@ -289,20 +280,25 @@ def input_keys(kind: str) -> list[str]:
     return keys
 
 
-def decision_keys(kind: str, inputs: dict[str, Any] | None = None) -> list[str]:
-    if is_trace(kind):                               # the documents exist: nothing to decide about their content
-        return []
-    docs = docs_of(kind)
-    out = []
-    for k, v in DECISIONS.items():
-        if not set(v["docs"]) & set(docs):
-            continue
-        if v.get("needs") and not ((inputs or {}).get(v["needs"]) or {}).get("paths"):
-            continue
-        if v.get("merged_into") in input_keys(kind):   # decided in that input row
-            continue
-        out.append(k)
-    return out
+def takes_note(kind: str) -> bool:
+    """补充说明 on the page: the kinds whose documents are written from requirements."""
+    return kind in ("srs", "sad", "joint")
+
+
+def task_note(task: dict[str, Any]) -> str:
+    """What the user asks of the document in words (补充说明). A task from before 2026-12-29 has scope decisions
+    instead: what a person settled there, in words; 标 TBD said nothing."""
+    if "note" in task or not takes_note(task["kind"]):
+        return (task.get("note") or "").strip()
+    lines = []
+    for k, label in OLD_DECISIONS.items():
+        dec = (task.get("decisions") or {}).get(k) or {}
+        text = (dec.get("text") or "").strip() if dec.get("choice") == "decision" else ""
+        if dec.get("choice") == "na":
+            text = "不采用 AUTOSAR" if k == "autosar" else "本期不涉及"
+        if text:
+            lines.append(f"{label}：{text}")
+    return "\n".join(lines)
 
 
 def merged_decision(key: str) -> str:
@@ -352,13 +348,23 @@ def doc_names():
     return mod
 
 
+FORM_WORD = re.compile(r"模板|模版|template", re.I)
+
+
 def pick_forms(found: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Several files recognised as one company form (two versions side by side): the ones whose chapters match the
-    version the skill is aligned with; when that leaves one, it is chosen, else a person picks (user, 2026-12-20)."""
+    """Several files recognised as one company form: the ones called a template, when there are any (the others are the
+    project's own documents of that name); of several left, those the skill can use; when that leaves one, it is
+    chosen, else a person picks (user, 2026-12-20). Opening each file is what a scan took its time for (8 files, 6
+    seconds, 2026-12-29): side by side, and a .doc not converted yet is left for the submit to check."""
+    from concurrent.futures import ThreadPoolExecutor
     for doc, key in TEMPLATE_KEY.items():
         paths = found.get(key) or []
         if len(paths) > 1:
-            usable = [p for p in paths if not check_template(doc, p)]
+            paths = found[key] = [p for p in paths if FORM_WORD.search(Path(p).name)] or paths
+        if len(paths) > 1:
+            with ThreadPoolExecutor(4) as pool:
+                bad = list(pool.map(lambda p: _unconverted(p) is False and check_template(doc, p), paths))
+            usable = [p for p, b in zip(paths, bad) if not b]
             if usable:
                 found[key] = usable
     return found
@@ -383,13 +389,40 @@ def remember_templates(h: Home, inputs: dict[str, Any]) -> None:
     _atomic_write(h.design_templates, json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _form_cache(path: str) -> Path:
+    import hashlib
+    import tempfile
+    return Path(tempfile.gettempdir()) / "req_pipeline_templates" / hashlib.sha1(path.encode("utf-8")).hexdigest()[:12]
+
+
+def _unconverted(path: str) -> bool:
+    """A .doc that Word or LibreOffice would have to convert first (many seconds)."""
+    return Path(path).suffix.lower() == ".doc" and not (_form_cache(path) / f"{Path(path).stem}.docx").is_file()
+
+
+_CHECKED: dict[tuple, list[str]] = {}               # (form, path, time, size) -> check_template's answer
+
+
 def check_template(form: str, path: str) -> list[str]:
+    """`_check_template`, asked once per file and version of it."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return _check_template(form, path)
+    key = (form, path, st.st_mtime_ns, st.st_size)
+    if key not in _CHECKED:
+        found = _check_template(form, path)
+        if any(x.startswith("检查模板") for x in found):         # timed out / failed: not an answer about the file
+            return found
+        _CHECKED[key] = found
+    return _CHECKED[key]
+
+
+def _check_template(form: str, path: str) -> list[str]:
     """Problems that keep `path` from being the shell of a `form` ("srs" / "sad" / "swdd") document: the skill's
     template_shell.py checks its chapters against the version the skill is aligned with."""
     script = SKILLS / FORM_SKILL[form] / "scripts" / "template_shell.py"
-    import hashlib
-    import tempfile
-    cache = Path(tempfile.gettempdir()) / "req_pipeline_templates" / hashlib.sha1(path.encode("utf-8")).hexdigest()[:12]
+    cache = _form_cache(path)
     try:                                         # cache: a .doc is converted once, not on every scan and submit
         r = subprocess.run([sys.executable, "-X", "utf8", str(script), "--check", form, path, str(cache)],
                            capture_output=True,
@@ -646,6 +679,11 @@ def merge_scan(old: dict[str, Any], found: dict[str, list[str]], notes: dict[str
             extra["taken"] = taken
         if prev.get("both"):
             extra["both"] = prev["both"]
+        none = {k: v for k, v in (prev.get("none") or {}).items()              # 都不用: until another file turns up
+                if set(cands if not k else (extra.get("groups") or {}).get(k) or [""]) <= set(v)}
+        if none:
+            extra["none"] = none
+            cands = [c for c in cands if not any(c in v for v in none.values())]
         multi = INPUTS[key].get("multi") and not INPUTS[key].get("pick")     # modules: one by default, never all
         left = [c for c in cands if c not in removed]
         paths = (list(left) if (multi and left) else (left[:1] if len(left) == 1 else [])) + taken
@@ -687,8 +725,7 @@ def swdd_md(task: dict[str, Any], module: str) -> Path:
 
 
 def gap_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
-    """The rows of the 输入缺口确认 page: every input row and decision of the task, with what was found and how it
-    will be handled. state: found / passed (joint SRS) / missing / several / required (missing and needed)."""
+    """Every input row of the task, with what was found and how it will be handled. state: found / passed (joint SRS) / missing / several / required (missing and needed)."""
     kind, inputs, decisions = task["kind"], task.get("inputs") or {}, task.get("decisions") or {}
     required = set(required_inputs(kind, task.get("word", False), task.get("trace", False)))
     rows = []
@@ -712,14 +749,16 @@ def gap_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
                      "candidates": row.get("candidates") or [], "source": row.get("source", ""),
                      "choice": choice, "text": "" if paths else (missing_text(kind, key) or ("不使用" if kind == "swdd" else "")),
                      "required": key in required, "kind": "input"})
-    for key in decision_keys(kind, inputs):
-        spec, dec = DECISIONS[key], decisions.get(key) or {}
-        choice = dec.get("choice") or spec["default"]
-        text = dec.get("text", spec.get("default_text", "")) if choice == "decision" else dec.get("text", "")
-        rows.append({"key": key, "label": spec["label"], "stage": _stage(kind, spec["docs"]),
-                     "state": "decide" if not choice else "decision", "choice": choice, "text": text,
-                     "hint": spec.get("hint", ""), "examples": spec.get("examples", ()), "kind": "decision"})
     return rows
+
+
+def row_decisions(task: dict[str, Any]) -> list[dict[str, Any]]:
+    """The decisions made in an input row, under the key the skills read (功能安全设计要求 → `hara`)."""
+    if is_trace(task["kind"]):
+        return []
+    return [{"key": k, "label": DECISIONS[k]["label"], "choice": r["choice"],
+             "text": DECISIONS[k]["provided_text"] if r.get("paths") else ""}
+            for r in gap_rows(task) if (k := merged_decision(r["key"]))]
 
 
 def problems_before_start(task: dict[str, Any]) -> list[str]:
@@ -741,10 +780,6 @@ def problems_before_start(task: dict[str, Any]) -> list[str]:
         elif r["kind"] == "input" and r["state"] == "several" and r["key"] in required_inputs(
                 task["kind"], task.get("word", False), task.get("trace", False)):
             out.append("请选择要生成详细设计的模块" if INPUTS[r["key"]].get("pick") else f"{r['label']} 有多个候选，请选定一个")
-        elif r["kind"] == "decision" and not r["choice"]:
-            out.append(f"请确认：{r['label']}")
-        elif r["kind"] == "decision" and r["choice"] == "decision" and not r["text"].strip():
-            out.append(f"请填写决策：{r['label']}")
         if r["kind"] == "input":                       # which version: a person decides (2026-12-29)
             for files in input_files.open_groups((task.get("inputs") or {}).get(r["key"]) or {}).values():
                 out.append(f"{r['label']}：{input_files.group_text(files)}（{Path(files[0]).name}）")
@@ -760,29 +795,6 @@ def problems_before_resume(task: dict[str, Any], step: str) -> list[str]:
     that became required after it was generated does not stop them (HSI and 通信矩阵, 2026-12-29)."""
     out = problems_before_start(task)
     return [x for x in out if not x.startswith("缺少必需输入")] if step in ("revise", "export") else out
-
-
-# ------------------------------------------------------------------ remembered scope decisions
-def scope_key(task: dict[str, Any]) -> str:
-    """Scope decisions are remembered per root folder (the page has no project choice, user decision 2026-12-19)."""
-    return f"dir:{Path(task.get('root') or '').as_posix().lower()}"
-
-
-def load_decisions(h: Home, key: str) -> dict[str, Any]:
-    try:
-        return (json.loads(h.design_decisions.read_text(encoding="utf-8")).get(key) or {})
-    except (OSError, ValueError):
-        return {}
-
-
-def save_decisions(h: Home, key: str, decisions: dict[str, Any]) -> None:
-    try:
-        data = json.loads(h.design_decisions.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    data[key] = {k: {**v, "date": now_iso()[:10]} for k, v in decisions.items()}
-    h.design_decisions.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(h.design_decisions, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 # ------------------------------------------------------------------ store
@@ -816,7 +828,7 @@ class DesignStore:
     def create(self, *, kind: str, title: str, project: str, root: str, output_dir: str = "", word: bool,
                inputs: dict[str, Any], decisions: dict[str, Any] | None = None, actor: str = "human",
                output_dirs: dict[str, str] | None = None, prefix: str = "", trace: bool = False,
-               ids: dict[str, str] | None = None, version: str = "V0.1") -> dict[str, Any]:
+               ids: dict[str, str] | None = None, version: str = "V0.1", note: str = "") -> dict[str, Any]:
         if kind not in KINDS:
             raise ValueError(kind)
         with self._lock:
@@ -827,7 +839,7 @@ class DesignStore:
                     "output_dirs": {d: Path((output_dirs or {}).get(d) or output_dir).as_posix()
                                     for d in DOCS_OF[kind] if (output_dirs or {}).get(d) or output_dir},
                     "word": bool(word), "trace": bool(trace), "inputs": inputs, "decisions": decisions or {},
-                    "status": "draft",
+                    "status": "draft", **({"note": note.strip()} if note.strip() else {}),
                     **({"prefix": prefix.strip()} if kind == "swdd" else {}),
                     **({"ids": projects.id_scheme({"ids": ids})} if ids else {}),
                     "version": projects.doc_version(version) or "V0.1",
@@ -912,25 +924,36 @@ def gen_tools_status(kind: str) -> list[tuple[str, bool, str]]:
 
 
 # ------------------------------------------------------------------ the flow
-# where the inputs disagree (user decisions 2026-12-25): the code first, the documents written that way; listed on
-# the task page, not in the document, and confirmed one by one at acceptance. item: which one; code: what the code
+# where the inputs disagree (user decisions 2026-12-25, 2026-12-29): which one goes first is in the prompt (SRS_FIRST,
+# CODE_SUPPLEMENT); listed on the task page, not in the document, and confirmed one by one at acceptance. item: which one; code: what the code
 # does ("" when the code is not involved); document: what the other documents say; adopted: what the document
 # took and why
 CONFLICTS = {"type": "array", "items": {"type": "object", "additionalProperties": False,
                                         "required": ["item", "code", "document", "adopted"],
                                         "properties": {"item": {"type": "string"}, "code": {"type": "string"},
                                                        "document": {"type": "string"}, "adopted": {"type": "string"}}}}
+# what the agent had to suggest because no input says it (user decision 2026-12-29): marked in the text with its number,
+# confirmed one by one at acceptance
+PROPOSALS = {"type": "array", "items": {
+    "type": "object", "additionalProperties": False, "required": ["id", "item", "section", "proposal", "reason"],
+    "properties": {k: {"type": "string"} for k in ("id", "item", "section", "proposal", "reason")}}}
 RESULT_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["md_path", "summary", "tbd_count", "new_gaps", "conflicts", "gates", "notes"],
+    "required": ["md_path", "summary", "tbd_count", "new_gaps", "conflicts", "proposals", "gates", "notes"],
     "properties": {
         "md_path": {"type": "string"}, "summary": {"type": "string"}, "tbd_count": {"type": "integer"},
         "new_gaps": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                                                  "required": ["item", "impact"],
                                                  "properties": {"item": {"type": "string"}, "impact": {"type": "string"}}}},
-        "conflicts": CONFLICTS, "gates": {"type": "string"}, "notes": {"type": "string"},
+        "conflicts": CONFLICTS, "proposals": PROPOSALS, "gates": {"type": "string"}, "notes": {"type": "string"},
     },
 }
+# an architecture document also says what the SRS states: that one is followed (user decision 2026-12-29)
+# and which platform it is built on, with the grounds: nobody chose it beforehand (2026-12-29)
+SAD_RESULT_SCHEMA = {**RESULT_SCHEMA, "required": [*RESULT_SCHEMA["required"], "platform"], "properties": {
+    **RESULT_SCHEMA["properties"], "platform": {"type": "string"}, "conflicts": {
+    "type": "array", "items": {**CONFLICTS["items"], "required": ["item", "srs", "code", "document", "adopted"],
+                               "properties": {"srs": {"type": "string"}, **CONFLICTS["items"]["properties"]}}}}}
 TBD_RE = re.compile(r"【TBD")
 SWDD_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -986,7 +1009,7 @@ def trace_list_row(srs: str) -> list[dict[str, str]]:
 
 def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
     """design_job.json for one document: the confirmed inputs and decisions that concern it."""
-    inputs, decisions = task.get("inputs") or {}, task.get("decisions") or {}
+    inputs = task.get("inputs") or {}
     job_inputs = []
     for key in input_keys(task["kind"]):
         if doc not in INPUTS[key]["docs"] or INPUTS[key].get("trace_only") or INPUTS[key].get("word_only"):
@@ -999,18 +1022,9 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
         job_inputs.insert(0, {"key": "srs", "label": INPUTS["srs"]["label"], "path": srs_md, "source": "步骤传递"})
     if doc == "sad":
         job_inputs += [r for i in job_inputs if i["key"] == "srs" for r in trace_list_row(i["path"])]
-    job_decisions = []
+    job_decisions = [d for d in row_decisions(task) if doc in DECISIONS[d["key"]]["docs"]]
     for r in gap_rows(task):
-        if r["kind"] == "decision" and doc in DECISIONS[r["key"]]["docs"]:
-            job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]})
-        elif r["kind"] == "input" and merged_decision(r["key"]) and not is_trace(task["kind"]):
-            # the decision made in the row reaches the skill under its own key (the skills read `hara`), also for
-            # the SAD of a joint task, whose step has no such input row
-            k = merged_decision(r["key"])
-            if doc in DECISIONS[k]["docs"]:
-                job_decisions.append({"key": k, "label": DECISIONS[k]["label"], "choice": r["choice"],
-                                      "text": DECISIONS[k]["provided_text"] if r.get("paths") else ""})
-        elif r["kind"] == "input" and r["key"] in INPUTS and doc in INPUTS[r["key"]]["docs"] and not r.get("paths") \
+        if r["key"] in INPUTS and doc in INPUTS[r["key"]]["docs"] and not r.get("paths") and not merged_decision(r["key"]) \
                 and not INPUTS[r["key"]].get("trace_only") and not INPUTS[r["key"]].get("word_only"):
             fixed = missing_text(task["kind"], r["key"])
             job_decisions.append({"key": r["key"], "label": r["label"], "choice": r["choice"],
@@ -1018,7 +1032,9 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
     names = out_names(task, doc)
     # not an input: the template says how the document is laid out, nothing about the product
     tpl = doc_template(task, doc) if doc in ADAPTED else ""
+    note = task_note(task)
     return {"task": task["id"], "doc": doc, "title": task["title"], "inputs": job_inputs, "decisions": job_decisions,
+            **({"note": note} if note else {}),
             **({"template": tpl} if tpl else {}),
             "output": {"dir": out_dir(task, doc), "md": names["md"], "images_dir": names["images_dir"]},
             # the configuration management guide's ID rule (user decision 2026-12-20); the skill writes the old
@@ -1035,9 +1051,11 @@ def code_roots(task: dict[str, Any]) -> list[str]:
     return list(((task.get("inputs") or {}).get("code_root") or {}).get("paths") or [])
 
 
-CODE_FIRST = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：文档里的逻辑、参数（阈值、时间、"
-              "次数、范围）、状态和状态转换、信号处理、时序等**以代码当前的实现为准**。代码和其他输入文档（系统需求、"
-              "系统架构、软件需求、通信矩阵等）说法不一致时按代码写。代码里找不到对应实现的，照输入文档写。\n")
+SRS_FIRST = ("- 各输入说法不一致时**以软件需求（任务文件 inputs 里 key 为 `srs` 的文件）为准**：HSI、通信矩阵、功能安全设计要求、芯片规格"
+             "说明书、产品需求、代码等和它不同的，正文都按软件需求写。软件需求没写到的，其他输入照常采用（例如 HSI 比软件需求多列了引脚，"
+             "这不算冲突）。\n")
+CODE_SECOND = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：软件需求没写到的内容（组件划分、任务和调度、"
+               "调用关系、内部参数等）**按代码当前的实现写**，其他文档和代码不同时也按代码；代码和软件需求不一致时按软件需求写。\n")
 # An SRS states what is required: the code only fills in what no document specifies.
 CODE_SUPPLEMENT = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：**代码只作补充**。需求内容按系统需求（含它引用的规范和"
                    "通信矩阵）、TSR、安全机制表的顺序取，这些文档写明的照写，代码与它不同也不改需求；文档都没写明的参数和判据"
@@ -1046,6 +1064,26 @@ CONFLICT_RULE = ("- 输入之间有冲突时（代码和文档、文档和文档
                  "这类话；每一处冲突写进返回的 `conflicts`，验收时由人逐条确认：`item` 哪一项（带需求或组件编号）；"
                  "`code` 代码怎么实现（带文件和函数，不涉及代码时写空字符串）；`document` 其他文档在哪里怎么写；"
                  "`adopted` 文档采用了哪一种、为什么（按上面的代码使用规则；文档之间矛盾时采用更具体、和其他输入更一致的一种）。\n")
+SAD_CONFLICT_RULE = ("- 输入之间有冲突时，正文里只写采用的那一种，不写冲突、不写「与某文档不一致」这类话；**每一处冲突都写进返回的 `conflicts`**，"
+                     "工作台据此输出冲突清单，验收时由人逐条确认：`item` 哪一项（带需求或组件编号）；`srs` 软件需求在哪里怎么写（带编号，"
+                     "软件需求没写到时写空字符串）；`code` 代码怎么实现（带文件和函数，不涉及代码时写空字符串）；`document` 其他文档在哪里怎么写"
+                     "（带文件名，不涉及时写空字符串）；`adopted` 文档采用了哪一种、为什么。软件需求自己前后矛盾、或软件需求没写而其他文档之间"
+                     "矛盾时，采用更具体、和其他输入更一致的一种，同样列出。\n")
+
+
+# what 范围决定 asked before 2026-12-29; the details are in the skills (设计决定从输入确定)
+SETTLE_RULE = {
+    "srs": "- 网络安全、软件组件划分、NVM、Bootloader、编码规范这些内容没有单独让用户指定：按 skill 的「设计决定从输入确定」从输入里找，"
+           "找到的照写，确实没有依据的才写 TBD；软件组件划分没有依据时写建议分解。\n",
+    "sad": "- 架构平台、产品线复用、调度方式、NVM、资源、看门狗和故障处理、组件接口没有单独让用户指定：按 skill 的「设计决定从输入确定」"
+           "从软件需求、代码、芯片规格说明书等输入里确定，确实没有依据的才写 TBD 或建议方案。**架构平台默认不采用 AUTOSAR**，"
+           "输入里有依据才采用；结论和依据写进返回的 `platform`。\n"}
+PROPOSAL_RULE = ("- 没有依据、由你提出的建议方案，验收时由人逐条确认：正文直接写成设计结论，不写「建议方案」「待评审」这类话，在这一处的句末加标记"
+                 "`【待评审-01】`（编号每条不同，同一条建议出现在几处就用同一个编号；不要加在标题、图、编号列、组件名列和依赖列里）；"
+                 "每一条写进返回的 `proposals`：`id` 标记里的编号，`item` 是哪一项设计（组件接口按组件合成一条），`section` 在哪一节，"
+                 "`proposal` 建议怎么做，`reason` 理由。输入文档里已有的这类标记不要照抄。\n")
+NOTE_RULE = ("- 任务文件的 `note` 是用户对这份文档的补充说明：照它写，它优先于各输入；和某个输入说法不一致时仍照它写，"
+             "并把这一处写进 `conflicts`。\n")
 
 
 def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
@@ -1069,13 +1107,17 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
                "（表格、标题层级、图片位置）：按 skill 的章节结构和需求表格式整理，原有内容和编号保留；"
                f"转换出的图片在同目录的 {out_names(task, doc)['stem']}_media/，需要的继续引用。\n"
                if (task.get("seeded") or {}).get(doc) and out_md.is_file() else "")
-            + ((CODE_SUPPLEMENT if doc == "srs" else CODE_FIRST) if code_roots(task) else "") + CONFLICT_RULE
+            + ((CODE_SUPPLEMENT if code_roots(task) else "") + CONFLICT_RULE if doc == "srs" else
+               SRS_FIRST + (CODE_SECOND if code_roots(task) else "") + SAD_CONFLICT_RULE)
+            + SETTLE_RULE[doc] + PROPOSAL_RULE + (NOTE_RULE if task_note(task) else "")
             + "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n"
             + PROGRESS_NOTE + "\n\n"
             "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成了什么；"
             "`tbd_count` 正文里【TBD】的条数；`new_gaps` 生成中新发现的缺口（`item` 缺什么，`impact` 影响哪一章），没有就给空数组；"
-            "`conflicts` 输入之间的冲突，没有就给空数组；"
-            f"{extra}`notes` 其他需要人知道的事，没有就写空字符串。")
+            "`conflicts` 输入之间的冲突，没有就给空数组；`proposals` 由你提出的建议方案，没有就给空数组；"
+            + ("`platform` 采用的架构平台和依据，一两句（例如「不采用 AUTOSAR：软件需求没有要求，代码里没有 RTE 和 BSW」）；"
+               if doc == "sad" else "")
+            + f"{extra}`notes` 其他需要人知道的事，没有就写空字符串。")
 
 
 def _schema(*counts: str) -> dict[str, Any]:
@@ -1221,14 +1263,14 @@ def written_docs(task: dict[str, Any]) -> list[dict[str, str]]:
 
 def conflict_items(task: dict[str, Any]) -> list[dict[str, Any]]:
     """The conflicts between the inputs a person confirms at acceptance (user request 2026-12-25): those the SRS / SAD
-    steps reported (code first) and the SWDD's deviations from the SAD (the SWDD follows the code). Each with its
+    steps reported and the SWDD's deviations from the SAD (the SWDD follows the code). Each with its
     confirmation: choice "" (not yet) / "ok" (kept as written) / "change" (text: what it should say; applied: the
     feedback round that asked for it)."""
     res, review, out = task.get("results") or {}, task.get("conflict_review") or {}, []
 
     def add(key: str, label: str, c: dict[str, Any]) -> None:
         r = review.get(key) or {}
-        out.append({"key": key, "label": label, "item": c.get("item", ""), "code": c.get("code", ""),
+        out.append({"key": key, "label": label, "item": c.get("item", ""), "srs": c.get("srs", ""), "code": c.get("code", ""),
                     "document": c.get("document", ""), "adopted": c.get("adopted", ""),
                     "choice": r.get("choice", ""), "text": r.get("text", ""), "applied": r.get("applied", 0)})
     for doc in ("srs", "sad"):
@@ -1239,6 +1281,111 @@ def conflict_items(task: dict[str, Any]) -> list[dict[str, Any]]:
             add(f"swdd:{name}:{i}", f"SWDD · {name}", {"item": x, "document": "与 SAD 不一致",
                                                       "adopted": "SWDD 按代码现状写"})
     return out
+
+
+MARK_RE = re.compile(r"[ \t]*【待评审-0*(\d+)】")
+
+
+def proposal_items(task: dict[str, Any]) -> list[dict[str, Any]]:
+    """The agent's own suggestions a person confirms at acceptance (user decision 2026-12-29), with the confirmation:
+    choice "" / "ok" (adopted) / "change" (text: what instead; applied: the round) / "hold" (undecided: a TBD in the
+    text, text: what is missing); written: the document says so already."""
+    res, review, out = task.get("results") or {}, task.get("conflict_review") or {}, []
+    for doc in ("srs", "sad"):
+        for i, p in enumerate((res.get(doc) or {}).get("proposals") or []):
+            key = f"{doc}:p{i}"
+            r = review.get(key) or {}
+            out.append({"key": key, "label": DOC_NAME[doc], "doc": doc, **{k: p.get(k, "") for k in PROPOSALS["items"]["required"]},
+                        "marked": bool(p.get("marked")), "choice": r.get("choice", ""), "text": r.get("text", ""),
+                        "applied": r.get("applied", 0), "written": bool(r.get("written"))})
+    return out
+
+
+def how_many(items: list[dict[str, Any]]) -> str:
+    """「2 处输入冲突、1 条设计建议」"""
+    n = sum(1 for c in items if "proposal" in c)
+    return "、".join(x for x in (f"{len(items) - n} 处输入冲突" if len(items) > n else "", f"{n} 条设计建议" if n else "") if x)
+
+
+def settle_proposals(task: dict[str, Any], doc: str, text: str) -> str:
+    """The document's 【待评审-01】 marks against the list and what the person decided: adopted -- the mark goes; undecided
+    -- a TBD in its place; changed by the agent -- a mark left behind goes. A mark the agent did not list is added
+    to the list, so nothing is accepted unseen. Run at every export. Returns the text as it should be."""
+    props = task["results"][doc].setdefault("proposals", [])
+    review = task.setdefault("conflict_review", {})
+    there = {int(n) for n in MARK_RE.findall(text)}
+    num = lambda p: int(m.group()) if (m := re.search(r"\d+", str(p.get("id") or ""))) else 0      # noqa: E731
+    rounds = len(task.get("feedback") or [])
+    for n in sorted(there - {num(p) for p in props}):
+        at = next(m.start() for m in MARK_RE.finditer(text) if int(m.group(1)) == n)
+        heads = re.findall(r"^#+[ \t]+(.+?)[ \t]*$", text[:at], re.M)
+        line = text[text.rfind("\n", 0, at) + 1:].split("\n", 1)[0]
+        props.append({"id": f"{n:02d}", "item": "正文里标了待评审的内容", "section": heads[-1].strip() if heads else "",
+                      "proposal": MARK_RE.sub("", line).strip()[:300], "reason": ""})
+    for i, p in enumerate(props):
+        n, key = num(p), f"{doc}:p{i}"
+        r = review.get(key) or {}
+        if p.get("marked") and n not in there and not r.get("choice") and rounds:      # a round of feedback dealt with it
+            review[key] = {"choice": "change", "text": "已按反馈意见处理", "applied": rounds}
+            continue
+        p["marked"] = n in there or bool(p.get("marked") and r.get("written"))
+        if n not in there:                            # no mark (any more): adopted as it stands; a TBD the agent writes
+            if r.get("choice") == "ok":
+                review[key] = {**r, "written": True}
+            continue
+        if r.get("choice") == "ok" or (r.get("choice") == "change" and r.get("applied")):
+            new = ""
+        elif r.get("choice") == "hold":
+            why = re.sub(r"[【】\s]+", " ", r.get("text") or "").strip()
+            new = f"【TBD-待评审：{re.sub(r'[【】]', '', p.get('item') or '')}{f'（{why}）' if why else ''}】"
+        else:
+            continue
+        text = MARK_RE.sub(lambda m, n=n, new=new: new if int(m.group(1)) == n else m.group(), text)
+        if r["choice"] != "change":
+            review[key] = {**r, "written": True}
+    return text
+
+
+def conflict_list_path(task: dict[str, Any]) -> str:
+    """<SAD 文件名>_冲突清单.xlsx beside the architecture document ('' for a task that writes none)."""
+    if is_trace(task["kind"]) or "sad" not in docs_of(task["kind"]):
+        return ""
+    return (Path(out_dir(task, "sad")) / f"{out_names(task, 'sad')['stem']}_冲突清单.xlsx").as_posix()
+
+
+def write_conflict_list(task: dict[str, Any], path: str | Path) -> None:
+    """The conflicts between the inputs of an architecture task as a workbook (user request 2026-12-29), with what the
+    person decided once that is done. No conflicts is said too: a missing list would look forgotten."""
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "冲突清单"
+    items = conflict_items(task)
+    ws.append([f"{task['title']} 输入冲突清单"])
+    ws.append([f"任务 {task['id']}　共 {len(items)} 处　采用规则：以软件需求为准；软件需求没写到的，有代码时按代码"])
+    head = (("序号", 6), ("文档", 20), ("冲突项", 28), ("软件需求的写法", 36), ("代码的实现", 36), ("其他文档的写法", 36),
+            ("文档采用", 36), ("人工确认", 14), ("修改意见", 32))
+    ws.append([h for h, _ in head])
+    for n, c in enumerate(items, 1):
+        said = {"ok": "保持", "change": f"修改（第 {c['applied']} 轮）" if c["applied"] else "需要修改"}.get(c["choice"], "待确认")
+        ws.append([n, c["label"], c["item"], c["srs"], c["code"], c["document"], c["adopted"], said, c["text"]])
+    if not items:
+        ws.append(["", "", "没有发现输入之间的冲突"])
+    line = Border(*[Side(style="thin", color="BFC5D2")] * 4)
+    for row in ws.iter_rows(min_row=3, max_row=ws.max_row, max_col=len(head)):
+        for cell in row:
+            if isinstance(cell.value, str):          # text quoted from a document is never a formula
+                cell.data_type = "s"
+            cell.border, cell.alignment = line, Alignment(wrap_text=True, vertical="top")
+            if cell.row == 3:
+                cell.font, cell.fill = Font(bold=True), PatternFill("solid", fgColor="E8EDFB")
+    ws["A1"].font = Font(bold=True, size=14)
+    for i, (_, width) in enumerate(head):
+        ws.column_dimensions[chr(65 + i)].width = width
+    ws.freeze_panes = "A4"
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
 
 
 def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
@@ -1253,14 +1400,13 @@ def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
     forms = {("template" if n == 0 else f"{doc}_template"): doc_template(task, doc)
              for n, doc in enumerate([d["doc"] for d in written_docs(task) if d["doc"] in ADAPTED])}
     inputs = [i for i in inputs if not INPUTS[i["key"]].get("word_only")]
-    decisions = [{"key": r["key"], "label": r["label"], "choice": r["choice"], "text": r["text"]}
-                 for r in gap_rows(task) if r["kind"] == "decision"] if task["kind"] != "swdd" and not is_trace(task["kind"]) else []
+    note = task_note(task)
     return {"task": task["id"], "mode": "revise", "title": task["title"], "round": fb["round"],
             "documents": written_docs(task),
             "feedback": {"text": fb["text"], "files": fb.get("files") or []},
             "earlier_rounds": [{"round": r["round"], "text": r["text"],
                                 "reply": (r.get("reply") or {}).get("summary", "")} for r in rounds[:-1]],
-            "inputs": inputs, "decisions": decisions, **{k: v for k, v in forms.items() if v},
+            "inputs": inputs, "decisions": row_decisions(task), **({"note": note} if note else {}), **{k: v for k, v in forms.items() if v},
             **({"ids": projects.id_scheme(task)} if projects.id_ready(task) else {})}
 
 
@@ -1281,12 +1427,16 @@ def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
             "修改已经生成的文档。\n\n"
             f"使用 {'、'.join(f'`{s}`' for s in skills)} skill，按其中的「工作台验收修改模式」执行。\n"
             f"- 任务文件：{job_path.as_posix()}。先读它：`feedback` 是这一轮的意见和附件（附件只读，图片可以直接查看），"
-            "`earlier_rounds` 是之前几轮已经处理过的意见，`inputs` / `decisions` 仍是这些文档要遵守的输入和范围决定。\n"
+            "`earlier_rounds` 是之前几轮已经处理过的意见，`inputs` / `decisions` / `note`（有时才出现）是生成时用的输入、缺口处理和用户的补充说明，仍然有效。\n"
             f"- 要修改的文档（原地修改）：\n{docs}\n"
             "- 只改意见涉及的地方，其余内容、章节结构和编号保持不变；意见要求删除的条目按 skill 的规则处理。"
-            "意见和输入文档或范围决定矛盾、或信息不够时，不要猜：写进 `not_done` 说明原因。\n"
+            "正文里的 `【待评审-编号】` 是等人确认的设计建议：意见没有提到的不要动；意见改了这一处的，按意见写成设计结论并去掉标记。"
+            "意见和输入文档或补充说明矛盾、或信息不够时，不要猜：写进 `not_done` 说明原因。\n"
+            + ("- 软件架构文档仍以软件需求为准：其他输入（含代码）和它不同的按软件需求写，它没写到的有代码时按代码写。"
+               "意见明确要求写成和软件需求不一样时照意见改，并在 `changes` 里注明「与软件需求不一致」。\n"
+               if task["kind"] in ("sad", "joint") else "")
             + ("- 工程里有代码（inputs 里的 `code_root`）：SRS 仍按系统需求、TSR、安全机制表的顺序取值，代码只补充这些文档没写明的内容；"
-               "其他文档的逻辑、参数仍以代码为准。意见明确要求写成和代码不一样时照意见改，"
+               "详细设计的逻辑、参数以代码为准。意见明确要求写成和代码不一样时照意见改，"
                "并在 `changes` 里注明「与代码不一致」。\n" if code_roots(task) else "")
             + check
             + (f"- SRS 的追溯清单 {side} 随 SRS 同步更新：涉及的需求编号、标题、覆盖关系、状态和 SRS 保持一致。\n" if side else "")
@@ -1536,6 +1686,7 @@ class DesignFlow:
                 srcs = [folder / names["images_dir"]]
                 files = [folder / names["md"], folder / names["docx"], folder / names["trace"],
                          Path(projects.trace_list_of(folder / names["md"]))]
+                files += [Path(conflict_list_path(task))] if doc == "sad" else []
             for s in srcs:
                 if s.is_dir():
                     shutil.copytree(s, dest / doc / s.name, dirs_exist_ok=True)
@@ -1623,7 +1774,8 @@ class DesignFlow:
         task.setdefault("results", {})[doc] = {
             "md": md.as_posix(), "summary": data.get("summary", ""), "tbd": data.get("tbd_count", 0),
             "new_gaps": data.get("new_gaps") or [], "conflicts": data.get("conflicts") or [],
-            "agent_gates": data.get("gates", ""), "notes": data.get("notes", "")}
+            "proposals": data.get("proposals") or [], "agent_gates": data.get("gates", ""), "notes": data.get("notes", ""),
+            **({"platform": data["platform"]} if data.get("platform") else {})}
         if md_before:
             task["results"][doc]["updated_from"] = (task.get("seeded") or {}).get(doc) or md.name
         self.store.save(task)
@@ -1837,7 +1989,7 @@ class DesignFlow:
                             codex_sandbox="workspace-write", add_dirs=sorted(dirs), images=list(images or []))
         timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S)
         return runner("agent1", spec_from_config(self.cfg, "agent1", f"design.{step}"), prompt or gen_prompt(task, doc, job_path),
-                      workdir=workdir or Path(out_dir(task, doc)), timeout_s=timeout, schema=schema or RESULT_SCHEMA,
+                      workdir=workdir or Path(out_dir(task, doc)), timeout_s=timeout, schema=schema or (SAD_RESULT_SCHEMA if doc == "sad" else RESULT_SCHEMA),
                       log_base=log_base,
                       policy=policy, rules=None, retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
                       stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)
@@ -1860,7 +2012,10 @@ class DesignFlow:
             if not md.is_file():
                 problems.append(f"{DOC_NAME[doc]}的 Markdown 不见了：{md.as_posix()}")
                 continue
-            text = md.read_text(encoding="utf-8", errors="replace")
+            raw = md.read_bytes().decode("utf-8", errors="replace")
+            text = settle_proposals(task, doc, raw)
+            if text != raw:
+                md.write_bytes(text.encode("utf-8"))
             res["tbd"] = len(TBD_RE.findall(text))
             res.pop("docx_notes", None)
             if doc == "srs":
@@ -1913,6 +2068,8 @@ class DesignFlow:
             res["docx_notes"] = _notes_in(out)        # what adapting to the template changed or left out of the Word file
         if (task.get("trace") or is_trace(task["kind"])) and not problems:
             problems += self._export_trace(task)
+        if not problems:
+            self._list_conflicts(task)
         self.store.save(task)
         if problems:
             self._fail(task, "export", "；".join(problems))
@@ -1924,19 +2081,34 @@ class DesignFlow:
         self.store.transition(task, "review", "orchestrator",
                               (f"第 {rounds} 轮修改已输出" if rounds else "已输出") + f"{where}；等待人工验收")
 
+    def _list_conflicts(self, task: dict[str, Any]) -> None:
+        """Write 冲突清单 of an architecture task as things stand: at export, and again with the person's decisions."""
+        path, res = conflict_list_path(task), (task.get("results") or {}).get("sad") or {}
+        if not path or not res.get("md"):
+            return
+        res.pop("conflict_list_error", None)
+        try:
+            write_conflict_list(task, path)
+            res["conflict_list"] = path
+        except OSError as e:                          # open in Excel: the page has the conflicts all the same
+            res["conflict_list_error"] = f"冲突清单没有写成（文件可能正在 Excel 里打开）：{e}"
+
     def accept(self, did: str, note: str = "") -> str:
         """验收通过 (user request 2026-12-25): commit the documents to the project's branch, push, register a new SRS /
         SAD in 项目信息, then the task is done. When the commit cannot be made the task stays 待验收 with the reason."""
         task = self.store.load(did)
         if task["status"] != "review":
             raise ActionError(f"{did} 不在待验收状态")
-        items = conflict_items(task)
-        open_ = [c for c in items if not c["choice"]]
+        items, props = conflict_items(task), proposal_items(task)
+        open_ = [c for c in items + props if not c["choice"]]
         if open_:
-            raise ActionError(f"还有 {len(open_)} 处输入冲突没有确认：请在「需要确认的冲突」里逐条确认，再验收通过")
-        change = [c for c in items if c["choice"] == "change" and not c["applied"]]
+            raise ActionError(f"还有 {how_many(open_)}没有确认：请在「需要确认」里逐条确认，再验收通过")
+        change = [c for c in items + props if c["choice"] == "change" and not c["applied"]]
         if change:
-            raise ActionError(f"有 {len(change)} 处冲突选了「需要修改」：请点「提交确认」让 agent 修改，改完再验收")
+            raise ActionError(f"有 {how_many(change)}选了「需要修改」：请点「提交确认」让 agent 修改，改完再验收")
+        if any(c["choice"] in ("ok", "hold") and not c["written"] for c in props):
+            raise ActionError("设计建议的确认结果还没有写进文档：请点「提交确认」，重新输出后再验收")
+        self._list_conflicts(task)
         problems = self._publish(task)
         if problems:
             task["accept_error"] = "；".join(problems)
@@ -1949,6 +2121,9 @@ class DesignFlow:
         if items:
             kept = sum(1 for c in items if c["choice"] == "ok")
             done += f"；输入冲突 {len(items)} 处已确认（保持 {kept} 处，修改 {len(items) - kept} 处）"
+        if props:
+            n = {k: sum(1 for c in props if c["choice"] == k) for k in ("ok", "change", "hold")}
+            done += f"；设计建议 {len(props)} 条已确认（采用 {n['ok']} 条，修改 {n['change']} 条，待定 {n['hold']} 条）"
         if pub.get("commit"):
             done += f"；已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + (pub.get("push_note") or "")
         elif pub.get("files"):
@@ -1961,34 +2136,51 @@ class DesignFlow:
 
     def confirm_conflicts(self, did: str, choices: dict[str, dict[str, str]]) -> str:
         """需要确认的冲突 (user request 2026-12-25): each conflict between the inputs is kept as written ("ok") or
-        changed ("change", with what it should say). The changes become one round of feedback for the agent; the
-        task waits for acceptance again afterwards."""
+        changed ("change", with what it should say). The agent's design suggestions (2026-12-29) likewise, or left
+        undecided ("hold"). The changes become one round of feedback for the agent; suggestions adopted or left
+        undecided only need the documents written again. The task waits for acceptance again afterwards."""
         task = self.store.load(did)
         if task["status"] != "review":
             raise ActionError(f"{did} 不在待验收状态")
-        items = {c["key"]: c for c in conflict_items(task)}
+        every = lambda: conflict_items(task) + proposal_items(task)                # noqa: E731
+        items = {c["key"]: c for c in every()}
         review = task.setdefault("conflict_review", {})
         for key, ch in (choices or {}).items():
-            if key not in items or items[key]["applied"]:
+            if key not in items or items[key]["applied"] or items[key].get("written"):
                 continue
             choice, text = (ch or {}).get("choice") or "", ((ch or {}).get("text") or "").strip()
             if choice == "change" and not text:
                 raise ActionError(f"「{items[key]['item']}」选了需要修改：请写明要改成什么")
-            if choice in ("ok", "change"):
-                review[key] = {"choice": choice, "text": text if choice == "change" else ""}
+            if choice in ("ok", "change") or (choice == "hold" and "proposal" in items[key]):
+                review[key] = {"choice": choice, "text": text if choice != "ok" else "",
+                               # nothing in the text to take away
+                               **({"written": True} if choice == "ok" and items[key].get("marked") is False else {})}
+        self._list_conflicts(task)
         self.store.save(task)
-        change = [c for c in conflict_items(task) if c["choice"] == "change" and not c["applied"]]
-        open_ = sum(1 for c in conflict_items(task) if not c["choice"])
-        if not change:
-            return "已保存确认" + (f"，还有 {open_} 处没有确认" if open_ else "，冲突全部确认，可以验收通过")
+        open_ = [c for c in every() if not c["choice"]]
+        # changes, and an undecided suggestion the agent did not mark in the text: only the agent can write those
+        change = [c for c in every() if not c["applied"] and (
+            c["choice"] == "change" or (c["choice"] == "hold" and not c["marked"] and not c["written"]))]
+        write = [c for c in proposal_items(task) if c["choice"] in ("ok", "hold") and not c["written"]]
         if open_:
-            raise ActionError(f"已保存；还有 {open_} 处冲突没有确认：全部确认后再提交，agent 才会按确认结果修改")
-        text = "以下输入冲突，验收人确认要修改（其余冲突保持文档现在的写法）：\n" + "\n".join(
-            f"- {c['label']} · {c['item']}：改为 {c['text']}"
-            + (f"（代码：{c['code']}）" if c["code"] else "") for c in change)
+            if change:
+                raise ActionError(f"已保存；还有 {how_many(open_)}没有确认：全部确认后再提交，agent 才会按确认结果修改")
+            return f"已保存确认，还有 {how_many(open_)}没有确认"
+        if not change and write:
+            self._go(task, "export", f"设计建议已全部确认（{len(write)} 条写进文档）")
+            return "已全部确认，排队把结果写进文档并重新输出，完成后再请你验收"
+        if not change:
+            return "已保存确认，已全部确认，可以验收通过"
+        bad, prop = [c for c in change if "proposal" not in c], [c for c in change if "proposal" in c]
+        text = "\n".join((["以下输入冲突，验收人确认要修改（其余冲突保持文档现在的写法）："] if bad else []) + [
+            f"- {c['label']} · {c['item']}：改为 {c['text']}" + (f"（代码：{c['code']}）" if c["code"] else "") for c in bad]
+            + (["以下设计建议，验收人的决定（其余建议不动，正文里的【待评审-编号】标记由工作台处理）："] if prop else []) + [
+            f"- {c['label']} · {c['section']} {c['item']}" + (f"（标记【待评审-{c['id']}】）" if c["marked"] else "") + "："
+            + (f"改为 {c['text']}，写成正式的设计结论并去掉标记" if c["choice"] == "change" else
+               f"暂时定不了，正文改标【TBD-待评审：{c['text'] or c['item']}】") for c in prop])
         n = len(task.get("feedback") or []) + 1
         for c in change:
-            review[c["key"]]["applied"] = n
+            review[c["key"]].update({"applied": n} if c["choice"] == "change" else {"written": True})
         self.store.save(task)
         return self.feedback(did, text)
 
@@ -2043,6 +2235,8 @@ class DesignFlow:
                 out.append(Path(projects.trace_list_of(res["md"])))
             if (res.get("trace") or {}).get("xlsx"):
                 out.append(Path(res["trace"]["xlsx"]))
+            if res.get("conflict_list"):
+                out.append(Path(res["conflict_list"]))
             if is_trace(task["kind"]):                    # the SRS's / SAD's pictures are not this task's
                 continue
             names = out_names(task, doc)
@@ -2373,7 +2567,7 @@ class DesignFlow:
         return True
 
     # ---------------------------------------------------------- what a person does
-    def confirm(self, did: str, decisions: dict[str, Any], remember: bool = True) -> None:
+    def confirm(self, did: str, decisions: dict[str, Any]) -> None:
         task = self.store.load(did)
         if task["status"] != "draft":
             raise ActionError(f"{did} 不在待确认状态")
@@ -2386,8 +2580,6 @@ class DesignFlow:
         task["conflict_review"] = {}                  # and so were the confirmed conflicts
         task["seeded"] = {}                           # a Word file converted by the earlier run
         task.pop("accept_error", None)
-        if remember:
-            save_decisions(self.h, scope_key(task), {k: v for k, v in decisions.items() if k in DECISIONS})
         self._go(task, first_step(task["kind"]), "提交并入队")
 
     def retry(self, did: str) -> None:

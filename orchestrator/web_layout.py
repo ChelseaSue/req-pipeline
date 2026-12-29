@@ -134,13 +134,15 @@ def register_layout(ui: Any, chip: Callable, btn: Callable) -> dict[str, Any]:
                 ui.button(icon="close", on_click=lambda _=None: on_remove()).props(
                     'flat round dense aria-label="移除这个文件"').classes("wb-remove").tooltip("移除这个文件")
 
-    def ask_version(text: str, files: list[tuple[str, str, list[str]]], on_choose: Callable, on_all: Callable) -> None:
-        """Several versions of one document: choose one, or use them all. files: (relative, full, copies)."""
+    def ask_version(text: str, files: list[tuple[str, str, list[str]]], on_choose: Callable, on_all: Callable,
+                    on_none: Callable) -> None:
+        """Several versions of one document: choose one, use them all, or none of them. files: (relative, full, copies)."""
         with ui.element("div").classes("wb-ask"):
             with ui.element("div").classes("wb-ask-head"):
                 ui.icon("error").classes("text-xl")
                 ui.label(text).classes("grow")
                 btn("两份都用" if len(files) == 2 else "全部都用", lambda _=None: on_all(), "link")
+                btn("都不用", lambda _=None: on_none(), "link")
             for rel, full, copies in files:
                 with ui.element("button").props('type="button"').classes("wb-file wb-pick").on(
                         "click", lambda _=None, p=full: on_choose(p)):

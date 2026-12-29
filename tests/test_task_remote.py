@@ -5,7 +5,7 @@ from pathlib import Path
 
 from orchestrator import gitops
 from orchestrator.web import Backend
-from tests.test_branch_projects import AUTOSAR, git, sad_task, two_branches
+from tests.test_branch_projects import NO_HARA, git, sad_task, two_branches
 from tests.test_design import run_all
 from tests.test_gitops import write
 
@@ -35,7 +35,7 @@ def test_a_design_task_starts_from_the_remotes_latest_and_pushes_its_commit(tmp_
     bare = remote_of(tmp_path, r)
     theirs = colleague_pushes(tmp_path, bare, "develop", "docs/SRS.md", "# SRS from a colleague\n")
     t = sad_task(store, cfg, "fw-develop")
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     flow.tick()                                                                   # started: caught up first
     started = store.load(t["id"])
     assert started["work"]["base"] == theirs and "开始前已把本地 develop 快进到 origin/develop" in started["work"]["sync"]
@@ -57,7 +57,7 @@ def test_a_push_that_fails_is_tried_again_and_others_pushes_meanwhile_are_merged
     r, h, cfg, store, flow = two_branches(tmp_path, runner)
     bare = remote_of(tmp_path, r)
     t = sad_task(store, cfg, "fw-feature")
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     run_all(flow)
     t = store.load(t["id"])
     assert t["status"] == "done" and t["push_pending"] and t["results"]["published"]["push_error"]
@@ -78,7 +78,7 @@ def test_a_push_that_fails_is_tried_again_and_others_pushes_meanwhile_are_merged
 def test_without_a_remote_nothing_is_pushed(tmp_path):
     r, h, cfg, store, flow = two_branches(tmp_path)
     t = sad_task(store, cfg, "fw-develop")
-    flow.confirm(t["id"], AUTOSAR)
+    flow.confirm(t["id"], NO_HARA)
     run_all(flow)
     t = store.load(t["id"])
     assert t["status"] == "done" and not t.get("push_pending") and "pushed" not in t["results"]["published"]

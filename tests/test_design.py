@@ -8,7 +8,7 @@ from orchestrator import control
 from orchestrator.agents import AgentResult
 from orchestrator.config import Home
 from orchestrator import design as dz
-from orchestrator.design import (INPUTS, DesignFlow, DesignStore, ActionError, gap_rows, input_keys, load_decisions,
+from orchestrator.design import (INPUTS, DesignFlow, DesignStore, ActionError, gap_rows, input_keys,
                                  merge_scan, plantuml_shim, problems_before_start, required_inputs, scan)
 from orchestrator.fake import FakeExecutor, fake_design_runner
 from orchestrator.machine import Workflow
@@ -137,20 +137,21 @@ def test_the_chip_specification_is_required_for_requirements_and_architecture(en
     assert "缺少必需输入：芯片规格说明书" in problems_before_start(task)
 
 
-def test_hsi_and_the_communication_matrix_are_required_for_requirements_and_architecture(env):
-    """User request 2026-12-29. What must be there comes first; a document generated before the rule can still be
+def test_hsi_and_the_communication_matrix_are_required_for_requirements(env):
+    """User requests 2026-12-29; the architecture needs the matrix, its HSI is optional. What must be there comes first; a document generated before the rule can still be
     revised and exported, not generated again."""
     h, root, store, flow, _ = env
     assert dz.shown_inputs("srs", True, True)[:4] == ["system_req", "chip_spec", "hsi", "comm_matrix"]
     assert dz.shown_inputs("srs", True, True)[-2:] == [k for k in input_keys("srs") if k.endswith("_template")]
-    assert dz.shown_inputs("sad", True, True)[:4] == ["srs", "chip_spec", "hsi", "comm_matrix"]
+    assert dz.shown_inputs("sad", True, True)[:3] == ["srs", "chip_spec", "comm_matrix"]
+    assert "hsi" in dz.shown_inputs("sad", True, True) and "hsi" in required_inputs("joint", False)
     for kind in ("swdd", dz.TRACE_ONLY, dz.SAD_TRACE):
         assert not {"hsi", "comm_matrix"} & set(required_inputs(kind, True, True))
     sad = make_task(store, root, kind="sad")
     for key in ("chip_spec", "hsi", "comm_matrix"):
         sad["inputs"][key] = {"paths": [], "candidates": [], "source": ""}
     lost = [p for p in problems_before_start(sad) if p.startswith("缺少必需输入")]
-    assert lost == [f"缺少必需输入：{x}" for x in ("软件需求规范 SRS", "芯片规格说明书", "软硬件接口 HSI", "通信矩阵")]
+    assert lost == [f"缺少必需输入：{x}" for x in ("软件需求规范 SRS", "芯片规格说明书", "通信矩阵")]
     assert not [p for p in dz.problems_before_resume(sad, "revise") if p.startswith("缺少必需输入")]
     task = make_task(store, root, kind="srs")
     assert problems_before_start(task) == []
@@ -161,17 +162,93 @@ def test_hsi_and_the_communication_matrix_are_required_for_requirements_and_arch
     assert dz.problems_before_resume(task, "revise") == dz.problems_before_resume(task, "export") == []
 
 
-def test_gaps_block_start_until_required_inputs_and_decisions_are_there(env):
+def test_a_scan_opens_only_what_can_be_a_template(tmp_path, monkeypatch):
+    """A scan took 6 seconds and offered 8 templates (user, 2026-12-29): the project's own SRS has the same document
+    name as the company form. The file called a template is it; files are opened only when several are left."""
+    asked = []
+    monkeypatch.setattr(dz, "_check_template", lambda form, p: asked.append(Path(p).name) or
+                        (["不能用"] if "坏" in p else []))
+    names = ["甲_软件需求规格说明书_V1.0.docx", "甲_软件需求规格说明书_V1.1.docx", "软件需求规格说明书模板_V3.docx"]
+    for n in names + ["坏模板.docx", "旧模板.doc"]:
+        (tmp_path / n).write_text(n, encoding="utf-8")
+    p = {n: (tmp_path / n).as_posix() for n in names + ["坏模板.docx", "旧模板.doc"]}
+    assert dz.pick_forms({"srs_template": [p[n] for n in names]})["srs_template"] == [p[names[2]]] and not asked
+    # several called a template: opened, once per version of the file
+    for _ in range(2):
+        assert dz.pick_forms({"srs_template": [p[names[2]], p["坏模板.docx"]]})["srs_template"] == [p[names[2]]]
+    assert sorted(asked) == sorted([names[2], "坏模板.docx"])
+    # none is called one (the company SAD form): all stay; a .doc is not converted for a scan
+    asked.clear()
+    assert len(dz.pick_forms({"sad_template": [p[n] for n in names[:2]]})["sad_template"]) == 2 and len(asked) == 2
+    asked.clear()
+    assert len(dz.pick_forms({"srs_template": [p[names[2]], p["旧模板.doc"]]})["srs_template"]) == 2
+    assert "旧模板.doc" not in asked
+
+
+def test_the_architecture_takes_the_functional_safety_documents(tmp_path):
+    """User request 2026-12-29. They are known by their usual short names too, and .git is not searched."""
+    for rel in ("产品需求/甲_FSR_V1.docx", "系统需求/甲_TSR&TSC_V1.docx", "软件需求/功能安全控制器软件需求规范.md",
+                ".git/功能安全/x.docx", "通信矩阵/CAN_Matrix.xlsx"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(rel, encoding="utf-8")
+    for kind in ("srs", "sad"):
+        got = scan(kind, tmp_path)["inputs"]
+        assert {"甲_FSR_V1.docx", "甲_TSR&TSC_V1.docx"} <= {Path(p).name for p in got["safety_req"]}, kind
+        assert not any("/.git/" in p for v in got.values() for p in v)
+    assert [Path(p).name for p in got["srs"]] == ["功能安全控制器软件需求规范.md"] and "srs" not in str(got["safety_req"])
+    assert "safety_req" in input_keys("sad") and "safety_req" not in required_inputs("sad", False)
+
+
+def test_nothing_is_asked_about_the_design_and_a_note_reaches_the_agent(env):
+    """User decision 2026-12-29: 范围决定 is gone; the agent settles those from the inputs, AUTOSAR only on evidence, and
+    says so; what a person wants in particular is a 补充说明."""
+    h, root, store, flow, _ = env
+    for kind in ("srs", "sad", "joint"):
+        task = make_task(store, root, kind=kind)
+        assert {r["kind"] for r in gap_rows(task)} == {"input"}
+        assert not any("AUTOSAR" in p or "决策" in p for p in problems_before_start(task))
+        for doc in dz.docs_of(kind):
+            job, prompt = dz.build_job(task, doc), dz.gen_prompt(task, doc, Path("job.json"))
+            assert "note" not in job and "`note`" not in prompt and "设计决定从输入确定" in prompt
+            assert not {d["key"] for d in job["decisions"]} & set(dz.OLD_DECISIONS)
+            assert ("默认不采用 AUTOSAR" in prompt) == ("`platform`" in prompt) == (doc == "sad")
+            task["note"] = " 调度用裸机前后台 "
+            assert dz.build_job(task, doc)["note"] == "调度用裸机前后台" and "优先于各输入" in dz.gen_prompt(task, doc, Path("j"))
+            task.pop("note")
+    assert "platform" in dz.SAD_RESULT_SCHEMA["required"] and "platform" not in dz.RESULT_SCHEMA["properties"]
+    sad = make_task(store, root, kind="sad")
+    sad["inputs"]["srs"] = {"paths": [(root / "src/main.c").as_posix()]}
+    store.save(sad)
+    flow.confirm(sad["id"], {})
+    run_all(flow)
+    assert "不采用 AUTOSAR" in store.load(sad["id"])["results"]["sad"]["platform"]
+
+
+def test_scope_decisions_of_an_older_task_become_its_note(env):
+    h, root, store, flow, _ = env
+    task = make_task(store, root, kind="sad")
+    task["decisions"] = {"autosar": {"choice": "decision", "text": "采用 AUTOSAR Classic"}, "nvm": {"choice": "na", "text": ""},
+                         "rtos": {"choice": "tbd"}, "hara": {"choice": "na", "text": ""}}
+    assert dz.task_note(task) == "NVM 数据字典：本期不涉及\n架构平台（是否采用 AUTOSAR）：采用 AUTOSAR Classic"
+    task["feedback"] = [{"round": 1, "text": "改 3.1"}]
+    job = dz.build_revise_job(task)
+    assert job["note"] == dz.task_note(task) and [d["key"] for d in job["decisions"]] == ["hara"]   # still told when revising
+    task["decisions"]["autosar"] = {"choice": "na", "text": ""}
+    assert "不采用 AUTOSAR" in dz.task_note(task)
+    task["note"] = ""                                          # cleared on the page: nothing comes back
+    assert dz.task_note(task) == ""
+
+
+def test_gaps_block_start_until_required_inputs_are_there(env):
     h, root, store, flow, _ = env
     task = make_task(store, root, kind="sad")                  # SAD needs an SRS: there is none in the project
     rows = {r["key"]: r for r in gap_rows(task)}
     assert rows["srs"]["state"] == "required"
-    assert rows["autosar"]["choice"] == ""                     # a decision nobody made yet
     assert "brownfield" not in rows and rows["code_root"]["paths"] == [(root / "src").as_posix()]   # the code is followed
     probs = problems_before_start(task)
-    assert any("软件需求规范" in p for p in probs) and any("AUTOSAR" in p for p in probs)
+    assert any("软件需求规范" in p for p in probs)
     with pytest.raises(ActionError):
-        flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "采用 AUTOSAR Classic"}})
+        flow.confirm(task["id"], {})
     word = make_task(store, root, kind="srs", word=True)
     word["inputs"]["srs_template"] = {"paths": [], "candidates": []}
     assert not any("027" in p or "模板" in p for p in problems_before_start(word))   # the form is optional
@@ -180,11 +257,10 @@ def test_gaps_block_start_until_required_inputs_and_decisions_are_there(env):
     assert "srs_template" not in {r["key"] for r in gap_rows(make_task(store, root, kind="srs"))}   # no Word: hidden
 
 
-def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env):
+def test_joint_design_runs_srs_then_sad_then_checks(env):
     h, root, store, flow, scripts = env
     task = make_task(store, root)
-    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "采用 AUTOSAR Classic"},
-                              "hara": {"choice": "na", "text": ""}})
+    flow.confirm(task["id"], {"hara": {"choice": "na", "text": ""}})
     assert store.load(task["id"])["status"] == "queued"
     run_all(flow)
     t = store.load(task["id"])
@@ -194,12 +270,10 @@ def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env)
     assert srs.parent == root / "design" and srs.is_file() and sad.is_file()
     job = json.loads((h.runs / t["id"] / "sad_job.json").read_text(encoding="utf-8"))
     assert job["inputs"][0] == {"key": "srs", "label": "软件需求规范 SRS", "path": srs.as_posix(), "source": "步骤传递"}
-    assert {"key": "autosar", "label": "架构平台（是否采用 AUTOSAR）", "choice": "decision",
-            "text": "采用 AUTOSAR Classic"} in job["decisions"]
+    assert {"key": "hara", "label": "功能安全 HARA / ASIL", "choice": "na", "text": ""} in job["decisions"]
     assert [g["name"] for g in t["results"]["sad"]["gates"]] == ["双向追溯", "分层自洽", "SAD 结构（所选模板）"]
     assert all(g["ok"] for g in t["results"]["sad"]["gates"])
     assert t["results"]["sad"]["tbd"] >= 1                     # counted from the document itself
-    assert load_decisions(h, "dir:" + root.as_posix().lower())["autosar"]["text"] == "采用 AUTOSAR Classic"
     assert not any(c[1] == "render_diagrams.py" for c in scripts.calls)   # no Word asked
 
 
@@ -210,7 +284,7 @@ def test_word_output_is_built_on_the_chosen_company_form_and_renders_with_the_pl
     tpl = task["inputs"]["srs_template"]["paths"][0]
     task["inputs"]["sad_template"] = {"paths": [], "candidates": []}      # no 032: the built-in layout
     store.save(task)
-    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    flow.confirm(task["id"], {})
     run_all(flow)
     t = store.load(task["id"])
     assert t["status"] == "done", t.get("fail_reason")
@@ -337,7 +411,7 @@ def test_the_architecture_follows_the_chosen_template_too(env):
     task["inputs"]["srs"] = {"paths": [str(root / "系统需求/SYS-001 系统功能需求.docx")]}
     store.save(task)
     tpl = task["inputs"]["sad_template"]["paths"][0]
-    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    flow.confirm(task["id"], {})
     run_all(flow, accept=False)
     t = store.load(task["id"])
     assert t["status"] == "review", t.get("fail_reason")
@@ -371,7 +445,7 @@ def test_an_architecture_without_a_template_is_compared_with_the_default_structu
     task = make_task(store, root, kind="sad", word=True)
     task["inputs"].update(srs={"paths": [str(root / "系统需求/SYS-001 系统功能需求.docx")]}, sad_template={"paths": []})
     store.save(task)
-    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    flow.confirm(task["id"], {})
     run_all(flow, accept=False)
     t = store.load(task["id"])
     assert t["status"] == "review", t.get("fail_reason")
@@ -452,7 +526,7 @@ def test_a_diagram_that_did_not_render_still_gives_the_word_file_with_a_warning(
     h, root, store, flow, scripts = env
     scripts.render_code = 1
     task = make_task(store, root, kind="joint", word=True)
-    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    flow.confirm(task["id"], {})
     run_all(flow)
     t = store.load(task["id"])
     assert t["status"] == "done", t.get("fail_reason")
@@ -488,7 +562,7 @@ def test_a_failed_step_is_retried_from_that_step_and_cancel_stops_it(env):
         return fake_design_runner(agent, spec, prompt, **kw)
     flow.runner = flaky
     task = make_task(store, root)
-    flow.confirm(task["id"], {"autosar": {"choice": "na", "text": ""}})
+    flow.confirm(task["id"], {})
     run_all(flow)
     t = store.load(task["id"])
     assert t["status"] == "failed" and t["failed_step"] == "gen_sad" and "超时" in t["fail_reason"]
@@ -570,7 +644,7 @@ def test_joint_design_writes_each_document_to_its_own_folder(env):
     inputs = merge_scan({}, scan("joint", root)["inputs"])
     task = store.create(kind="joint", title="诊断", project="", root=str(root), word=False, inputs=inputs,
                         output_dirs={d: default_out(root, d) for d in ("srs", "sad")})
-    flow.confirm(task["id"], {"autosar": {"choice": "na", "text": ""}})
+    flow.confirm(task["id"], {})
     run_all(flow)
     t = store.load(task["id"])
     assert t["status"] == "done", t.get("fail_reason")
@@ -812,7 +886,7 @@ def test_joint_design_writes_both_trace_matrices_when_asked(tmp_path):
     assert not any(c.isdigit() for k in INPUTS for c in INPUTS[k]["label"])   # no form numbers on the page
     task["inputs"]["sad_trace_template"] = inputs["sad_trace_template"]
     store.save(task)
-    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    flow.confirm(task["id"], {})
     run_all(flow)
     t = store.load(task["id"])
     assert t["status"] == "done", t.get("fail_reason")

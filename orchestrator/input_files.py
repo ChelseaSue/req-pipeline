@@ -79,7 +79,7 @@ def tidy(paths: list[str], checklists: bool = True) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ one input row: {"paths", "candidates", "source",
-# "removed", and when there is something to say "copies", "groups", "left_out", "both", "taken"}
+# "removed", and when there is something to say "copies", "groups", "left_out", "both", "none", "taken"}
 def open_groups(row: dict[str, Any]) -> dict[str, list[str]]:
     """The documents of the row of which several versions are chosen and nobody has decided yet."""
     paths, both = set(row.get("paths") or []), row.get("both") or []
@@ -104,7 +104,7 @@ def choose(row: dict[str, Any], key: str, path: str) -> dict[str, Any]:
     others = [p for p in (row.get("groups") or {}).get(key) or [] if p != path]
     paths = [p for p in row.get("paths") or [] if p not in others]
     removed = [p for p in row.get("removed") or [] if p != path]
-    return {**row, "paths": paths if path in paths else paths + [path],
+    return {**_wanted(row, key), "paths": paths if path in paths else paths + [path],
             "removed": list(dict.fromkeys(removed + others)), "both": [k for k in row.get("both") or [] if k != key]}
 
 
@@ -112,9 +112,30 @@ def use_all(row: dict[str, Any], key: str) -> dict[str, Any]:
     return {**row, "both": list(dict.fromkeys((row.get("both") or []) + [key]))}
 
 
+def use_none(row: dict[str, Any], key: str = "") -> dict[str, Any]:
+    """都不用 (user request 2026-12-29): no version of the document; without `key`, none of the row's candidates. A
+    rescan does not bring them back."""
+    files = (row.get("groups") or {}).get(key) or [] if key else row.get("candidates") or []
+    paths = [p for p in row.get("paths") or [] if p not in files]
+    return {**row, "paths": paths, "candidates": [p for p in row.get("candidates") or [] if p not in files],
+            "source": row.get("source", "") if paths else "", "removed": list(dict.fromkeys((row.get("removed") or []) + files)),
+            "both": [k for k in row.get("both") or [] if k != key], "none": {**(row.get("none") or {}), key: list(files)}}
+
+
+def _wanted(row: dict[str, Any], key: str) -> dict[str, Any]:
+    """The row without a 都不用 for this document."""
+    return {**{k: v for k, v in row.items() if k != "none"},
+            **({"none": rest} if (rest := {k: v for k, v in (row.get("none") or {}).items() if k != key}) else {})}
+
+
 def reopen(row: dict[str, Any], key: str) -> dict[str, Any]:
     """改选: every version is offered again."""
+    if not key:                                      # the row's candidates
+        files = (row.get("none") or {}).get("") or []
+        return {**_wanted(row, ""), "candidates": files, "removed": [p for p in row.get("removed") or [] if p not in files]}
     group = (row.get("groups") or {}).get(key) or []
+    row = {**_wanted(row, key), "source": row.get("source") or "脚本匹配",
+           "candidates": list(dict.fromkeys((row.get("candidates") or []) + group))}
     return {**row, "paths": list(dict.fromkeys([p for p in row.get("paths") or [] if p not in group] + group)),
             "removed": [p for p in row.get("removed") or [] if p not in group],
             "both": [k for k in row.get("both") or [] if k != key]}
@@ -142,4 +163,6 @@ def add(row: dict[str, Any], path: str) -> tuple[dict[str, Any], str]:
     if groups:
         out["groups"] = groups
     out["both"] = [k for k in row.get("both") or [] if path not in groups.get(k, [])]
+    for k in [k for k, v in (row.get("none") or {}).items() if path in v]:            # wanted after all
+        out = _wanted(out, k)
     return out, ""

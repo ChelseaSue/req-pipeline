@@ -190,7 +190,7 @@ def test_a_conflict_to_change_becomes_a_round_of_feedback(tmp_path):
     repo, store, flow, calls, t = srs_with_conflicts(tmp_path)
     with pytest.raises(ActionError, match="请写明要改成什么"):
         flow.confirm_conflicts(t["id"], {"srs:0": {"choice": "change", "text": " "}})
-    with pytest.raises(ActionError, match="还有 1 处冲突没有确认"):
+    with pytest.raises(ActionError, match="还有 1 处输入冲突没有确认"):
         flow.confirm_conflicts(t["id"], {"srs:0": {"choice": "change", "text": "按系统需求写 300 ms"}})
     said = flow.confirm_conflicts(t["id"], {"srs:1": {"choice": "ok"}})
     assert "排队按意见修改" in said
@@ -203,3 +203,131 @@ def test_a_conflict_to_change_becomes_a_round_of_feedback(tmp_path):
     assert t["status"] == "review"
     assert [(c["choice"], c["applied"]) for c in conflict_items(t)] == [("change", 1), ("ok", 0)]
     assert "修改 1 处" in flow.accept(t["id"])
+
+
+def test_an_architecture_task_lists_its_conflicts_in_a_workbook(tmp_path):
+    """User request 2026-12-29: the SRS decides, every conflict goes into a list, then a person accepts or says what to
+    change; the decisions are written back into the list, which is committed with the document."""
+    import openpyxl
+    from orchestrator.agents import AgentResult
+    from orchestrator.design import conflict_list_path
+    from orchestrator.fake import fake_design_runner
+    repo, h, cfg, store, flow, calls = setup(tmp_path, {"srs": "docs/SRS.md", "sad": "docs/SAD.md"})
+    one = {"item": "SWC_COM 超时", "srs": "SWR-001 写 300 ms", "code": "", "document": "=HSI 写 500 ms", "adopted": "300 ms，按软件需求"}
+
+    def runner(agent, spec, prompt, **kw):
+        res = fake_design_runner(agent, spec, prompt, **kw)
+        if "conflicts" in (res.data or {}):
+            assert "srs" in kw["schema"]["properties"]["conflicts"]["items"]["required"]
+            res = AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={**res.data, "conflicts": [one, one]})
+        return res
+    flow.runner = runner
+
+    def rows(t):
+        ws = openpyxl.load_workbook(t["results"]["sad"]["conflict_list"]).active
+        return [[c.value for c in r] for r in ws.iter_rows(min_row=4)]
+    t = new_task(store, cfg, "sad")
+    flow.confirm(t["id"], HARA_NA)
+    run_all(flow, accept=False)
+    t = store.load(t["id"])
+    assert t["status"] == "review", t.get("fail_reason")
+    assert t["results"]["sad"]["conflict_list"] == conflict_list_path(t) and conflict_list_path(t).endswith("SAD_冲突清单.xlsx")
+    assert [r[3] for r in rows(t)] == ["SWR-001 写 300 ms"] * 2 and rows(t)[0][5] == "=HSI 写 500 ms"
+    assert [r[7] for r in rows(t)] == ["待确认"] * 2
+    with pytest.raises(ActionError, match="2 处输入冲突没有确认"):
+        flow.accept(t["id"])
+    flow.confirm_conflicts(t["id"], {"sad:0": {"choice": "ok"}, "sad:1": {"choice": "change", "text": "写 500 ms"}})
+    run_all(flow, accept=False)
+    t = store.load(t["id"])
+    assert t["status"] == "review" and [r[7:9] for r in rows(t)] == [["保持", None], ["修改（第 1 轮）", "写 500 ms"]]
+    flow.accept(t["id"])
+    t = store.load(t["id"])
+    assert "docs/SAD_冲突清单.xlsx" in t["results"]["published"]["files"]
+    assert [r[7] for r in rows(t)] == ["保持", "修改（第 1 轮）"]
+    # nothing found is said too; no such list for a requirements task
+    from orchestrator.design import write_conflict_list
+    write_conflict_list({**t, "results": {"sad": {"md": "x", "conflicts": []}}}, tmp_path / "none.xlsx")
+    ws = openpyxl.load_workbook(tmp_path / "none.xlsx").active
+    assert "没有发现" in ws["C4"].value and not conflict_list_path({**t, "kind": "srs"})
+
+
+PROPOSE = [{"id": "01", "item": "调度方式", "section": "6.1", "proposal": "裸机前后台", "reason": "任务少"},
+           {"id": "02", "item": "任务划分", "section": "7.1", "proposal": "1 ms / 10 ms", "reason": "按检测周期"},
+           {"id": "3", "item": "看门狗", "section": "7.4", "proposal": "窗口看门狗", "reason": "芯片支持"}]
+BODY = ("## 6.1 调度\n采用裸机前后台。 【待评审-01】\n\n## 7.1 任务\n| 任务 | 周期 |\n|---|---|\n| T1 | 1 ms【待评审-02】 |\n"
+        "\n## 7.4 看门狗\n用窗口看门狗。【待评审-03】\n\n## 7.5 其他\n预留 20% 余量。【待评审-09】\n")
+
+
+def sad_with_proposals(tmp_path):
+    from orchestrator.agents import AgentResult
+    from orchestrator.fake import fake_design_runner
+    repo, h, cfg, store, flow, calls = setup(tmp_path, {"srs": "docs/SRS.md", "sad": "docs/SAD.md"})
+
+    def runner(agent, spec, prompt, **kw):
+        calls.append(prompt)
+        res = fake_design_runner(agent, spec, prompt, **kw)
+        if "proposals" in (res.data or {}):
+            assert "proposals" in kw["schema"]["required"]
+            md = Path(res.data["md_path"])
+            md.write_text(md.read_text(encoding="utf-8") + BODY, encoding="utf-8")
+            res = AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={**res.data, "proposals": [dict(p) for p in PROPOSE]})
+        return res
+    flow.runner = runner
+    t = new_task(store, cfg, "sad")
+    flow.confirm(t["id"], HARA_NA)
+    run_all(flow, accept=False)
+    return store, flow, calls, store.load(t["id"])
+
+
+def test_what_the_agent_suggested_is_confirmed_before_acceptance_and_written_into_the_document(tmp_path):
+    """User decision 2026-12-29: a suggestion marked 待评审 was in the text only and could be accepted unseen."""
+    from orchestrator.design import proposal_items
+    store, flow, calls, t = sad_with_proposals(tmp_path)
+    assert t["status"] == "review", t.get("fail_reason")
+    assert "【待评审-01】" in calls[0] and "`proposals`" in calls[0]
+    items = proposal_items(t)
+    assert [p["key"] for p in items] == ["sad:p0", "sad:p1", "sad:p2", "sad:p3"] and all(p["marked"] for p in items)
+    assert items[3]["section"] == "7.5 其他" and items[3]["proposal"] == "预留 20% 余量。"        # marked, not reported: listed
+    with pytest.raises(ActionError, match="还有 4 条设计建议没有确认"):
+        flow.accept(t["id"])
+    assert "还有 2 条设计建议" in flow.confirm_conflicts(t["id"], {"sad:p0": {"choice": "ok"}, "sad:p1": {"choice": "ok"}})
+    md = Path(t["results"]["sad"]["md"])
+    assert "【待评审-01】" in md.read_text(encoding="utf-8")                        # nothing written until all are settled
+    said = flow.confirm_conflicts(t["id"], {"sad:p2": {"choice": "hold", "text": "等平台组"}, "sad:p3": {"choice": "ok"}})
+    t = store.load(t["id"])
+    assert "排队" in said and t["status"] == "queued" and t["resume_to"] == "export" and not t.get("feedback")
+    n, tbd = len(calls), t["results"]["sad"]["tbd"]
+    run_all(flow, accept=False)
+    t = store.load(t["id"])
+    text = md.read_text(encoding="utf-8")
+    assert t["status"] == "review" and len(calls) == n                             # no agent needed
+    assert "采用裸机前后台。\n" in text and "| T1 | 1 ms |" in text and "【待评审-" not in text
+    assert "用窗口看门狗。【TBD-待评审：看门狗（等平台组）】" in text and t["results"]["sad"]["tbd"] == tbd + 1
+    assert "设计建议 4 条已确认（采用 3 条，修改 0 条，待定 1 条）" in flow.accept(t["id"])
+
+
+def test_a_suggestion_to_change_goes_to_the_agent_and_a_dropped_mark_counts_as_dealt_with(tmp_path):
+    from orchestrator.design import proposal_items
+    store, flow, calls, t = sad_with_proposals(tmp_path)
+    md = Path(t["results"]["sad"]["md"])
+    inner = flow.runner
+
+    def runner(agent, spec, prompt, **kw):                                         # free feedback on 7.4: its mark goes
+        res = inner(agent, spec, prompt, **kw)
+        md.write_text(md.read_text(encoding="utf-8").replace("【待评审-03】", ""), encoding="utf-8")
+        return res
+    flow.runner = runner
+    flow.feedback(t["id"], "7.4 改用独立看门狗")
+    run_all(flow, accept=False)
+    assert "意见没有提到的不要动" in calls[-1]
+    flow.runner = inner
+    items = proposal_items(store.load(t["id"]))
+    assert [p["choice"] for p in items] == ["", "", "change", ""] and items[2]["applied"] == 1
+    said = flow.confirm_conflicts(t["id"], {"sad:p0": {"choice": "change", "text": "用 RTOS"}, "sad:p1": {"choice": "ok"},
+                                            "sad:p3": {"choice": "ok"}})
+    fb = store.load(t["id"])["feedback"][-1]["text"]
+    assert "排队按意见修改" in said and "调度方式（标记【待评审-01】）：改为 用 RTOS" in fb and "任务划分" not in fb
+    run_all(flow, accept=False)
+    text = md.read_text(encoding="utf-8").split("<!--")[0]
+    assert "【待评审-" not in text                                                  # one left by the agent goes too
+    assert "修改 2 条" in flow.accept(t["id"])

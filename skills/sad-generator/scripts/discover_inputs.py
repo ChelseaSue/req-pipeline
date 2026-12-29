@@ -25,6 +25,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +35,9 @@ from doc_names import kind_of  # noqa: E402  company documents by their name, no
 # OR its filename contains any keyword. Categories are checked in order; first match wins. The company templates
 # are recognised by name before the categories (doc_names.py), so they are not in this list.
 CATEGORIES = [
+    # first, as in srs-generator: "功能安全需求" / "技术安全需求" would otherwise go by their folder
+    ("safety_req",   (["功能安全"], ["功能安全", "安全概念", "安全需求", "functional safety", "safety concept",
+                                   "safety requirement"])),
     ("srs",          (["软件需求"], ["软件需求规范", "srs", "software requirement", "软件需求"])),
     # the main controller's documents (as in srs-generator); before hsi ("pin" in a datasheet name)
     ("chip_spec",    (["芯片"], ["芯片", "datasheet", "data sheet", "data_sheet", "reference manual", "reference_manual",
@@ -62,9 +66,10 @@ EXPECTED = {
     "sad_template": ("软件架构设计规格说明书模板", "可选：给了就按它的章节、标题和表头写，出 Word 时用它的封面和样式（.doc 会自动转 .docx）；不给按默认结构和内置版式"),
     "sad_trace_template": ("软件架构追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
     "comm_matrix":  ("通信矩阵 (CAN/LIN)", "必需：时序图标注真实信号名/报文ID/收发方向（时序管理一章）"),
+    "safety_req":   ("功能安全设计要求", "可选：有功能安全要求的项目提供（安全概念、FSR / TSR）；组件的 ASIL、安全机制和免于干扰按它写"),
     "system_req":   ("系统需求文档", "可选：追溯链上游参考、术语/参考文献核对"),
     "product_req":  ("产品需求文档", "可选：系统简介、软件特性核对"),
-    "hsi":          ("HSI 端口/管脚定义", "必需：软件外部接口、硬件约束/IO 约束"),
+    "hsi":          ("HSI 端口/管脚定义", "可选：软件外部接口、硬件约束/IO 约束（缺了按 SRS 写，SRS 也没有的标 TBD）"),
     "peripheral":   ("外设参数/硬件需求规格", "可选：IO 约束、负载与驱动约束"),
     "hw_arch":      ("硬件架构框图", "可选：部署视图/软件上下文图参考（vsdx 可转 PNG）"),
 }
@@ -75,6 +80,9 @@ EXPECTED = {
 # left alone, so it is not taken for the SRS.
 OWN = {"sad_form": "sad_template", "sad_trace": "sad_trace_template"}
 
+# FSR / TSR / TSC / HARA as words of a file name ("甲_TSR&TSC_V1.docx"): too short for a keyword inside other words
+SAFETY_WORD = re.compile(r"(?<![a-z])(fsr|tsr|tsc|hara)(?![a-z])")
+
 
 def classify(path):
     d = os.path.dirname(path).lower()
@@ -82,6 +90,10 @@ def classify(path):
     kind = kind_of(path)
     if kind:
         return OWN.get(kind)
+    if "软件需求规" in name:                       # the SRS, also of a project called 功能安全…
+        return "srs"
+    if SAFETY_WORD.search(name):
+        return "safety_req"
     for cat, (dir_kw, name_kw) in CATEGORIES:
         if any(k.lower() in name for k in name_kw) or any(k.lower() in d for k in dir_kw):
             return cat
@@ -112,11 +124,11 @@ def autosar_hints(root):
     whether 7.2 uses the AUTOSAR layer model (references/autosar-layering.md) or the generic one.
     """
     arxml, rte, bsw_dirs = [], [], set()
-    for dirpath, dirnames, files in os.walk(root):
+    for dirpath, dirs, files in os.walk(root):
         # only the folders inside the project say what a file is, not the ones the project lies in
-        if any(seg.startswith(".") and seg != "." for seg in os.path.relpath(dirpath, root).split(os.sep)):
-            continue
-        for d in dirnames:
+        # .git and the like are not entered at all: walking through them took longer than the rest
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for d in dirs:
             if d.lower() in AUTOSAR_DIRS:
                 bsw_dirs.add(d)
         for f in files:
@@ -147,10 +159,10 @@ def main():
     found = {cat: [] for cat, _ in CATEGORIES}
     found["sad_template"] = []
     found["sad_trace_template"] = []
-    for dirpath, _, files in os.walk(root):
+    for dirpath, dirs, files in os.walk(root):
         # only the folders inside the project say what a file is, not the ones the project lies in
-        if any(seg.startswith(".") and seg != "." for seg in os.path.relpath(dirpath, root).split(os.sep)):
-            continue
+        # .git and the like are not entered at all: walking through them took longer than the rest
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
             if f.startswith("~$") or f.endswith("_追溯清单.md"):   # an SRS's 追溯清单 is not a second SRS
                 continue

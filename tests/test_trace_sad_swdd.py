@@ -53,7 +53,7 @@ def test_the_architecture_matrix_is_made_from_the_written_allocation_and_the_sad
     assert dz.input_keys(dz.SAD_TRACE) == ["srs", "sad_doc", "sad_trace_template"]
     assert t["inputs"]["sad_doc"]["paths"] == [(repo / "docs/SAD.md").as_posix()]          # 项目信息's
     assert t["inputs"]["sad_trace_template"]["paths"][0].endswith(SAD_TPL) and not t["targets"]
-    assert dz.problems_before_start(t) == [] and dz.decision_keys(dz.SAD_TRACE) == []
+    assert dz.problems_before_start(t) == [] and dz.row_decisions(t) == []
     flow.confirm(t["id"], {})
     run_all(flow)
     t = store.load(t["id"])
@@ -105,12 +105,11 @@ def test_without_a_sad_the_detailed_design_matrix_takes_the_components_the_swdds
     assert not sad["required"] and "所属组件" in sad["text"]
 
 
-# ------------------------------------------------------------------ the code first (user decision 2026-12-25)
+# ------------------------------------------------------------------ code and the other inputs (user decisions 2026-12-25 ... 29)
 def test_with_code_in_the_project_the_documents_follow_it_and_the_conflicts_are_listed(tmp_path):
     root = project_dir(tmp_path)                                       # src/main.c
     for kind in ("srs", "sad"):
         assert scan(kind, root)["inputs"]["code_root"] == [(root / "src").as_posix()]
-    assert "brownfield" not in dz.decision_keys("sad", {"code_root": {"paths": ["x"]}})
     from orchestrator.config import Home
     store = dz.DesignStore(Home(tmp_path / "home"))
     t = store.create(kind="srs", title="诊断服务", project="", root=str(root), output_dir=str(root / "design"),
@@ -122,9 +121,13 @@ def test_with_code_in_the_project_the_documents_follow_it_and_the_conflicts_are_
     # the requirement documents decide what an SRS says; the code only fills in what they leave open
     assert "代码只作补充" in prompt and "以代码当前的实现为准" not in prompt
     assert "`conflicts`" in prompt and "验收时由人逐条确认" in prompt
-    assert "以代码当前的实现为准" in dz.gen_prompt(t, "sad", tmp_path / "job.json")
+    # an architecture follows the SRS, with or without code; the code decides what the SRS leaves open (2026-12-29)
+    sad = dz.gen_prompt(t, "sad", tmp_path / "job.json")
+    assert "以软件需求" in sad and "按代码当前的实现写" in sad and "以代码当前的实现为准" not in sad and "`srs` 软件需求" in sad
     t["inputs"]["code_root"] = {"paths": [], "candidates": [], "source": ""}     # a person removed it
     assert "代码只作补充" not in dz.gen_prompt(t, "srs", tmp_path / "job.json")
+    sad = dz.gen_prompt(t, "sad", tmp_path / "job.json")
+    assert "以软件需求" in sad and "按代码当前的实现写" not in sad
     row = next(r for r in dz.gap_rows(t) if r["key"] == "code_root")
     assert row["choice"] == "na" and row["text"] == "没有代码：按输入文档设计"
 

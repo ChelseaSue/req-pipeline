@@ -1,5 +1,5 @@
 """设计板块 pages (UI v5 pages 19-27, without 28 关联到工程: the user commits the documents himself):
-新建设计 (one tab per kind: inputs, scope decisions folded, 提交并入队 in one step), the task page (progress,
+新建设计 (one tab per kind: inputs, 补充说明, 提交并入队 in one step), the task page (progress,
 result, failure, with every document it wrote). The task list is the shared 任务列表 of every board
 (web_pages.list_page); /design and the old 设计文档 page only lead there. 软件详细设计 (2026-12-19) picks
 modules instead of documents and has one result per module.
@@ -18,6 +18,7 @@ from orchestrator import design as dz
 from orchestrator import folder_picker, input_files, projects
 from orchestrator import webdata as wd
 
+NONE = "none"                       # 都不用, among the candidates of a row
 SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "工程引用": "green", "步骤传递": "blue", "上次使用": "blue"}
 
 
@@ -181,11 +182,6 @@ def register_design_pages(backend: Any, w: Any) -> None:
         from fastapi.responses import RedirectResponse
         return RedirectResponse("/design/new/srs")
 
-    def remembered(root: str) -> dict[str, Any]:
-        """The scope decisions last made for this root folder."""
-        got = dz.load_decisions(backend.home, dz.scope_key({"root": root})) if root else {}
-        return {k: v for k, v in got.items() if k in dz.DECISIONS}
-
     # ================================================================== one tab: configure, decide, submit
     @ui.page("/design/new/{kind}")
     def design_config(kind: str, edit: int = 0, trace: int = 0) -> None:
@@ -214,7 +210,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             # no 交付格式 choice any more
             "word": not dz.is_trace(kind), "trace": bool(base.get("trace")) if base else bool(trace),
             "inputs": dict(base.get("inputs") or {}) if base else {}, "error": "", "autosar": "", "busy": False,
-            "prefix": base.get("prefix", "") if base else "", "remember": True, "scope_box": None, "fold": {},
+            "prefix": base.get("prefix", "") if base else "", "fold": {},
             "ids": projects.id_scheme(base) if base else {},
             "version": (base.get("version") or "V0.1") if base else "V0.1",
             "targets": {}, "auto": {"title": "", "prefix": ""}}   # what the page filled in itself
@@ -225,12 +221,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
         st["root"] = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
         st["ids"] = projects.id_scheme(cur)            # the ID rule of the task's project (项目信息)
         editing = base if (base and edit and base["kind"] == kind and base["status"] in ("draft", "failed", "cancelled", "review")) else None
-        # scope decisions: the ones remembered for the root, under the task's own; the ones changed on this page
-        # survive a scan of another root
-        own = dict(base.get("decisions") or {}) if base else {}
-        st["touched"] = set(own)
-        st["decisions"] = {**remembered(st["root"]), **own}
-        has_scope = bool(dz.decision_keys(kind, {"code_root": {"paths": ["*"]}}))
+        # how a missing optional file is handled, and 补充说明 (an older task's scope decisions are read into it)
+        st["decisions"] = {k: v for k, v in ((base or {}).get("decisions") or {}).items() if k not in dz.OLD_DECISIONS}
+        st["note"] = dz.task_note(base) if base else ""
         submit_text = "保存并入队" if editing else "提交并入队"
 
         def bind() -> None:
@@ -272,10 +265,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
             bind()                                    # the SRS / SAD rows: 项目信息's, not what the scan found
             for key, path in dz.remembered_templates(backend.home).items():   # company forms live outside the project
                 row = st["inputs"].get(key)
-                if row is not None and not row.get("paths") and len(row.get("candidates") or []) <= 1:
+                if row is not None and not row.get("paths") and len(row.get("candidates") or []) <= 1 and not row.get("none"):
                     row.update(paths=[path], source="上次使用")
-            st["decisions"] = {**remembered(st["root"]),
-                               **{k: v for k, v in st["decisions"].items() if k not in dz.DECISIONS or k in st["touched"]}}
             # name and output folder follow the root unless the user typed them (a scan of another root once kept
             # the first project's output folder)
             # default name: the project + the kind, e.g. "demo软件需求设计" (user rule 2026-12-19); the folder name
@@ -330,6 +321,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
 
         def choose_candidate(key: str, value: str) -> None:
             row = st["inputs"].setdefault(key, {"paths": [], "candidates": [], "source": ""})
+            if value == NONE:
+                update(key, input_files.use_none(row))
+                return
             row["paths"], row["source"] = ([value] if value else []), ("脚本匹配" if value else "")
             inputs_table.refresh()
 
@@ -337,20 +331,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
             st["inputs"][key] = dz.remove_path(st["inputs"].get(key) or {}, path)
             inputs_table.refresh()
 
-        def set_choice(key: str, choice: str, table: bool = False) -> None:
-            """处理方式 of a missing optional file (a row of the input table) or of a scope decision."""
+        def set_choice(key: str, choice: str) -> None:
+            """处理方式 of a missing optional file (a row of the input table)."""
             st["decisions"].setdefault(key, {})["choice"] = choice
-            st["touched"].add(key)
-            if table:
-                inputs_table.refresh()
-            else:
-                scope.refresh()
-
-        def set_text(key: str, text: str) -> None:
-            st["decisions"].setdefault(key, {})["text"] = text
-            st["touched"].add(key)
-            scope_head()
-            actions.refresh()
+            inputs_table.refresh()
 
         async def submit() -> None:
             root = st["root"]
@@ -372,7 +356,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             return
                 dz.remember_templates(backend.home, st["inputs"])
             outs = {d: Path(v).as_posix() for d, v in draft()["output_dirs"].items()}
-            extra = {"prefix": st["prefix"]} if prefix_in is not None else {}
+            extra = {**({"prefix": st["prefix"]} if prefix_in is not None else {}),
+                     **({"note": (st["note"] or "").strip()} if dz.takes_note(kind) else {})}
             inputs, decisions = draft()["inputs"], dict(st["decisions"])
             if editing:
                 t = flow().update_draft(editing["id"], title=st["title"] or Path(root).name, project=pname or "",
@@ -386,7 +371,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 t["targets"] = st["targets"]
                 store().save(t)
             try:
-                flow().confirm(t["id"], decisions, st["remember"])
+                flow().confirm(t["id"], decisions)
             except dz.ActionError as e:               # e.g. a file removed meanwhile: the task stays a draft
                 ui.notify(str(e), type="warning", multi_line=True)
                 ui.navigate.to(f"/design/new/{kind}?from={t['id']}&edit=1")
@@ -433,7 +418,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
             for g, files in left.items():
                 w.ask_version(input_files.group_text(files), [(rel(p), p, [rel(c) for c in copies.get(p, [])]) for p in files],
                               lambda p, k=key, g=g: update(k, input_files.choose(st["inputs"][k], g, p)),
-                              lambda k=key, g=g: update(k, input_files.use_all(st["inputs"][k], g)))
+                              lambda k=key, g=g: update(k, input_files.use_all(st["inputs"][k], g)),
+                              lambda k=key, g=g: update(k, input_files.use_none(st["inputs"][k], g)))
             waiting = {p for files in left.values() for p in files}
             for p in row.get("paths") or []:
                 if p in waiting:
@@ -445,6 +431,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         f"这份文档有 {n} 个版本")
                 w.file_line(rel(p), p, [rel(c) for c in copies.get(p, [])], lambda k=key, q=p: remove_input(k, q),
                             again if g else None)
+            for g, files in (row.get("none") or {}).items():
+                with ui.element("div").classes("wb-left-out"):
+                    ui.label(f"没有采用：{Path(files[0]).name} 等 {len(files)} 份（选了都不用）").tooltip("\n".join(files)).classes("wb-pre")
+                    w.btn("重新选择", lambda _=None, k=key, g=g: update(k, input_files.reopen(st["inputs"][k], g)), "link")
             for p in row.get("left_out") or []:
                 with ui.element("div").classes("wb-left-out"):
                     ui.label(f"没有采用：{Path(p).name}（评审检查单）").tooltip(p)
@@ -465,6 +455,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             choosable = (not paths and len(cands) <= 1 and not needed and not dz.missing_text(kind, key) and kind != "swdd")
             choice = dz.input_choice(st["decisions"], key)       # 功能安全设计要求: HARA decided here
             left = input_files.open_groups(row)
+            absent = "找到的都不用" if row.get("none") else "未找到"
             hint, summary, state = spec.get("hint", "") if not trace_only else "", "", None
             if paths:
                 src_ = row.get("source") or "手动选择"
@@ -475,25 +466,25 @@ def register_design_pages(backend: Any, w: Any) -> None:
                            Path(paths[0]).name if len(paths) == 1 else f"采用 {len(paths)} 份")
             elif len(cands) > 1:
                 summary = lambda: ui.select(
-                    {"": f"{len(cands)} 个候选，请选择", **{c: rel(c) for c in cands}}, value="",
+                    {"": f"{len(cands)} 个候选，请选择", **{c: rel(c) for c in cands}, NONE: "都不用"}, value="",
                     on_change=lambda e: choose_candidate(key, e.value)).props("outlined dense").classes("w-full")
                 state = ("待选择", "amber") if needed else ("多个候选", "grey")
             elif choosable:
                 summary = lambda: ui.select(
-                    {"tbd": "未找到 · 标 TBD（相关内容待补充）", "na": "未找到 · 本期不涉及"}, value=choice,
-                    on_change=lambda e: set_choice(key, e.value, table=True)).props("outlined dense").classes("w-full")
+                    {"tbd": f"{absent} · 标 TBD（相关内容待补充）", "na": f"{absent} · 本期不涉及"}, value=choice,
+                    on_change=lambda e: set_choice(key, e.value)).props("outlined dense").classes("w-full")
                 state = ("标 TBD", "amber") if choice == "tbd" else ("本期不涉及", "grey")
             elif dz.missing_text(kind, key) and not needed:
-                summary, state = f"未找到：{dz.missing_text(kind, key)}", ("可选", "grey")
+                summary, state = f"{absent}：{dz.missing_text(kind, key)}", ("可选", "grey")
             else:
-                summary = "项目信息里没有登记，请选择文件" if key in dz.PROJECT_INPUTS and trace_only else "未找到"
+                summary = "项目信息里没有登记，请选择文件" if key in dz.PROJECT_INPUTS and trace_only else absent
                 state = ("缺少必需", "red") if needed else ("可选", "grey")
             multi = bool(spec.get("multi"))
             what = "选择目录" if spec.get("dir") else ("替换所有" if paths else "选择文件")
             actions = ([("添加", lambda _=None: pick_input(key, add=True))] if multi and paths else []) + [
                 (what, lambda _=None: pick_input(key),
                  "清空这一行，换成新选的一份；只加一份请点「添加」" if multi and paths else "")]
-            has_files = bool(paths or row.get("left_out"))
+            has_files = bool(paths or row.get("left_out") or row.get("none"))
             w.item(spec["label"], required=needed, summary=summary, chip_=state, actions=actions, hint=hint,
                    body=(lambda: row_files(key, row)) if has_files else None, open_=bool(left),
                    todo=bool(left) or (needed and not paths), fold=st["fold"], key=key)
@@ -540,9 +531,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         for key in keys:
                             input_item(key, required)
             if st["autosar"]:
-                ui.label(f"脚本发现 AUTOSAR 迹象：{st['autosar']}（在下方「范围决定」里确认是否采用 AUTOSAR）"
+                ui.label(f"脚本发现 AUTOSAR 迹象：{st['autosar']}（是否采用由 agent 按软件需求、代码等确定，结论在验收时可以看到；要指定就写在补充说明里）"
                          ).classes("wb-small")
-            scope.refresh()
             actions.refresh()
 
         def input_note(n: Any) -> None:
@@ -611,6 +601,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                  if pname in backend.handwritten() else "项目信息里还没有登记，生成后自动登记").classes("wb-small")
                 if st["trace"]:
                     xlsx()
+                listed = dz.conflict_list_path(d_)
+                if listed:
+                    w.out_file(rel(listed), "输入之间的冲突，验收时逐条确认", *state(on_branch(listed)))
             with ui.row().classes("items-center gap-1"):
                 ui.label((f"验收通过后提交到开发分支 {branch}，工程有远程时推送；备份在任务的运行目录。" if branch else "")
                          + "输出位置在").classes("wb-small")
@@ -637,45 +630,6 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                      pick_chip(key))) if opts else
                    "没有识别到模块，可以手动添加模块目录", todo=not paths,
                    actions=[("添加目录", lambda _=None, k=key: pick_input(k, add=True))])
-
-        def scope_rows() -> list[dict[str, Any]]:
-            return [r for r in dz.gap_rows(draft()) if r["kind"] == "decision"]
-
-        def scope_head() -> None:
-            """Beside the card's title: how many decisions, how many still to settle."""
-            box = st["scope_box"]
-            if box is None:
-                return
-            rows = scope_rows()
-            left = [r for r in rows if not r["choice"] or (r["choice"] == "decision" and not (r["text"] or "").strip())]
-            box.text = f"{len(rows)} 项，" + (f"{len(left)} 项待确认" if left else "已全部指定")
-            box.classes(add="wb-warn") if left else box.classes(remove="wb-warn")
-
-        @ui.refreshable
-        def scope() -> None:
-            """Scope decisions (功能安全、NVM、AUTOSAR …) on the same page, folded (user decision 2026-12-19); prefilled
-            with the ones last made for this root."""
-            if not has_scope:
-                return
-            scope_head()
-            opts = {"tbd": "标 TBD", "na": "本期不涉及", "decision": "填写决策"}
-            with ui.element("div").classes("wb-items"):
-                for r in scope_rows():
-                    def control(r: dict[str, Any] = r) -> None:
-                        ui.select({"": "请选择", **opts} if not r["choice"] else opts, value=r["choice"],
-                                  on_change=lambda e, k=r["key"]: set_choice(k, e.value)).props(
-                            "outlined dense").classes("w-full")
-                        if r["choice"] == "decision":
-                            ui.input(placeholder="、".join(r.get("examples") or ()) or "写下决定", value=r["text"],
-                                     on_change=lambda e, k=r["key"]: set_text(k, e.value or "")
-                                     ).props("outlined dense").classes("w-full mt-2")
-                    open_ = not r["choice"] or (r["choice"] == "decision" and not (r["text"] or "").strip())
-                    w.item(r["label"], summary=control, hint=r.get("hint") or "", todo=open_,
-                           chip_=("待确认", "amber") if open_ else
-                           {"tbd": ("标 TBD", "amber"), "na": ("本期不涉及", "grey")}.get(r["choice"], ("已决策", "green")))
-            ui.checkbox("记录本次范围决定，在同一根目录的后续设计中复用", value=st["remember"],
-                        on_change=lambda e: st.update(remember=bool(e.value)))
-            actions.refresh()
 
         scanned = any(k not in dz.PROJECT_INPUTS for k in st["inputs"])     # before bind() adds the 项目信息 rows
         bind()
@@ -767,11 +721,14 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 with part.head:
                     w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
                 inputs_table()
-            if has_scope:
-                with w.step("范围决定", fold=False, help="标 TBD 的内容会在文档里注明待补充，选「本期不涉及」的记为 NA，"
-                                                       "决策写进架构决策记录。预填的是这个根目录上次的选择。") as part:
-                    st["scope_box"] = part.note
-                    scope()
+                if dz.takes_note(kind):              # in place of 范围决定 (user decision 2026-12-29)
+                    with w.labeled("补充说明（可选）", hint=(
+                            "对这份文档的特别要求，例如采用哪种架构平台、哪些内容本期不做。它优先于各输入文件；不写时都由输入文件确定。"
+                            "需要给文件时，加到上面的「补充资料」")):
+                        ui.textarea(placeholder="例如：本期不做 Bootloader" if kind == "srs" else
+                                    "例如：采用平台组的 AUTOSAR 方案；调度用裸机前后台", value=st["note"],
+                                    on_change=lambda e: st.update(note=e.value or "")).props(
+                            "outlined dense autogrow").classes("w-full")
             with w.step("输出", help="追溯矩阵以 Excel 交付，按追溯矩阵模板生成" if trace_only else
                         "文档以 Word 交付，同时生成 Markdown 源文件（Word 由它生成，改文档改它）；选了公司模板时套用"
                         "模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵以 Excel 交付，需要对应的追溯矩阵模板"):
@@ -938,49 +895,80 @@ def register_design_pages(backend: Any, w: Any) -> None:
             body.refresh()
 
         def conflicts_card(t: dict[str, Any]) -> None:
-            """需要确认的冲突 (user request 2026-12-25): the documents follow the code; every place where the inputs
-            disagree is confirmed here before acceptance -- kept as written, or changed (a round of feedback)."""
-            items = dz.conflict_items(t)
-            if not items:
+            """需要确认的冲突 (user request 2026-12-25): every place where the inputs
+            disagree is confirmed here before acceptance -- kept as written, or changed (a round of feedback). Below them
+            the design the agent suggested because no input says it (2026-12-29); one 提交确认 for both."""
+            items, props = dz.conflict_items(t), dz.proposal_items(t)
+            if not items and not props:
                 return
             editable = t["status"] == "review"
-            picks = {c["key"]: {"choice": c["choice"], "text": c["text"]} for c in items}
-            open_ = sum(1 for c in items if not c["choice"])
-            with w.card("gap-3"):
+            picks = {c["key"]: {"choice": c["choice"], "text": c["text"]} for c in items + props}
+
+            def heading(text: str, rows: list[dict[str, Any]]) -> None:
+                open_ = sum(1 for c in rows if not c["choice"])
                 with ui.row().classes("w-full items-center gap-3"):
-                    ui.label(f"需要确认的冲突（{len(items)} 处）").classes("wb-h2")
+                    ui.label(text).classes("wb-h2")
                     ui.space()
-                    if open_:
-                        w.chip(f"{open_} 处待确认", "amber")
-                    else:
-                        w.chip("已全部确认", "green")
-                ui.label("输入之间说法不一致的地方：SRS 按系统需求等依据文档写，SAD 有代码时按代码写，文档之间矛盾时采用其中一种。逐条确认现在的写法，"
-                         "或选「需要修改」并写明改成什么，再点「提交确认」：有需要修改的，agent 按确认结果修改后再请你验收；"
-                         "全部确认后才能验收通过。").classes("wb-small")
+                    w.chip(*((f"{open_} 处待确认", "amber") if open_ else ("已全部确认", "green")))
+
+            def decide(c: dict[str, Any], options: dict[str, str], said: dict[str, tuple[str, str]], hints: dict[str, str]) -> None:
+                """The choice of one row, or what was decided (`said`: choice -> chip) once it cannot be changed."""
+                if c["applied"]:
+                    w.chip(f"已在第 {c['applied']} 轮按确认修改：{c['text']}", "blue")
+                    return
+                if not editable or c.get("written"):
+                    if c["choice"]:
+                        text, tone = said[c["choice"]]
+                        w.chip(text + (f"：{c['text']}" if c["text"] else ""), tone)
+                    return
+                held: dict[str, Any] = {}                    # the text box comes under the choice
+
+                def pick(choice: str, k: str = c["key"]) -> None:
+                    picks[k].update(choice=choice)
+                    held["box"].set_visibility(choice in hints)
+                    held["box"].props(f'placeholder="{hints.get(choice, "")}"')
+                ui.radio(options, value=c["choice"] or None, on_change=lambda e: pick(e.value or "")).props("inline")
+                held["box"] = ui.input(placeholder=hints.get(c["choice"], ""), value=c["text"],
+                                       on_change=lambda e, k=c["key"]: picks[k].update(text=e.value or "")
+                                       ).props("outlined dense").classes("w-full")
+                held["box"].set_visibility(c["choice"] in hints)
+
+            def row(title: str, lines: tuple[tuple[str, str], ...]) -> None:
+                ui.label(title).classes("font-bold").style("overflow-wrap:anywhere")
+                for k, v in lines:
+                    if v:
+                        ui.label(f"{k}：{v}").classes("wb-small").style("overflow-wrap:anywhere")
+
+            def suggestions() -> None:
+                heading(f"需要确认的设计建议（{len(props)} 条）", props)
+                ui.label("输入文件里没有依据、由 agent 提出的设计。「采用」后去掉正文里的【待评审】标记，成为正式结论；「需要修改」的由 "
+                         "agent 按你写的改；暂时定不了的选「保留待定」，正文改标 TBD。全部确认后才能验收通过。").classes("wb-small")
+                for c in props:
+                    with ui.element("div").classes("w-full").style("border-top:1px solid var(--line);padding-top:10px"):
+                        row(f"{c['label']} · {c['item']}", (("所在章节", c["section"]), ("建议", c["proposal"]), ("理由", c["reason"])))
+                        decide(c, {"ok": "采用", "change": "需要修改", "hold": "保留待定"},
+                               {"ok": ("已采用", "green"), "change": ("需要修改", "amber"), "hold": ("保留待定", "amber")},
+                               {"change": "要改成什么，例如：用 RTOS，任务周期 5 ms / 10 ms", "hold": "还缺什么（可以不填），例如：等平台组确定"})
+            with w.card("gap-3"):
+                if items:
+                    heading(f"需要确认的冲突（{len(items)} 处）", items)
+                    ui.label({"sad": "输入之间说法不一致的地方，架构文档都以软件需求为准，软件需求没写到的有代码时按代码写。逐条确认现在的写法，",
+                              "srs": "输入之间说法不一致的地方，需求按系统需求等依据文档写，文档之间矛盾时采用其中一种。逐条确认现在的写法，",
+                              }.get(t["kind"], "输入之间说法不一致的地方，文档采用了其中一种。逐条确认现在的写法，") +
+                             "或选「需要修改」并写明改成什么，再点「提交确认」：有需要修改的，agent 按确认结果修改后再请你验收；"
+                             "全部确认后才能验收通过。").classes("wb-small")
                 for c in items:
                     with ui.element("div").classes("w-full").style(
                             "border-top:1px solid var(--line);padding-top:10px"):
-                        ui.label(f"{c['label']} · {c['item']}").classes("font-bold").style("overflow-wrap:anywhere")
-                        for k, v in (("代码", c["code"]), ("其他文档", c["document"]), ("文档采用", c["adopted"])):
-                            if v:
-                                ui.label(f"{k}：{v}").classes("wb-small").style("overflow-wrap:anywhere")
-                        if c["applied"]:
-                            w.chip(f"已在第 {c['applied']} 轮按确认修改：{c['text']}", "blue")
-                            continue
-                        if not editable:
-                            if c["choice"]:
-                                w.chip("确认保持" if c["choice"] == "ok" else f"需要修改：{c['text']}",
-                                       "green" if c["choice"] == "ok" else "amber")
-                            continue
-                        held: dict[str, Any] = {}            # the text box comes under the choice
-                        ui.radio({"ok": "确认（保持现在的写法）", "change": "需要修改"}, value=c["choice"] or None,
-                                 on_change=lambda e, k=c["key"], b=held: (picks[k].update(choice=e.value or ""),
-                                                                         b["box"].set_visibility(e.value == "change"))
-                                 ).props("inline")
-                        held["box"] = ui.input(placeholder="要改成什么，例如：超时按系统需求写 300 ms", value=c["text"],
-                                               on_change=lambda e, k=c["key"]: picks[k].update(text=e.value or "")
-                                               ).props("outlined dense").classes("w-full")
-                        held["box"].set_visibility(c["choice"] == "change")
+                        row(f"{c['label']} · {c['item']}", (("软件需求", c["srs"]), ("代码", c["code"]), ("其他文档", c["document"]),
+                                                            ("文档采用", c["adopted"])))
+                        decide(c, {"ok": "确认（保持现在的写法）", "change": "需要修改"},
+                               {"ok": ("确认保持", "green"), "change": ("需要修改", "amber")},
+                               {"change": "要改成什么，例如：超时按系统需求写 300 ms"})
+                if props:
+                    if items:
+                        ui.element("div").classes("w-full mt-4")
+                    suggestions()
                 if editable:
                     with ui.row().classes("w-full justify-end gap-3"):
                         w.btn("提交确认", lambda: save_conflicts(picks), "primary")
@@ -1125,6 +1113,17 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                 w.btn("预览", lambda _=None, p=res[key]: preview(p), "link")
                             w.btn("下载", lambda _=None, p=res[key]: ui.download(p), "link")
                             w.btn("打开文件夹", lambda _=None, p=res[key]: open_folder(p), "link")
+                if res.get("conflict_list"):
+                    with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
+                        ui.label("冲突清单").classes("wb-inline-label").style("min-width:80px")
+                        ui.label(Path(res["conflict_list"]).name).classes("grow").style(
+                            "overflow-wrap:anywhere;min-width:0").tooltip(res["conflict_list"])
+                        n = len(res.get("conflicts") or [])
+                        w.chip(f"{n} 处冲突" if n else "没有冲突", "amber" if n else "green")
+                        w.btn("下载", lambda _=None, p=res["conflict_list"]: ui.download(p), "link")
+                        w.btn("打开文件夹", lambda _=None, p=res["conflict_list"]: open_folder(p), "link")
+                if res.get("conflict_list_error"):
+                    ui.label(res["conflict_list_error"]).classes("wb-small wb-warn")
                 if res.get("trace"):
                     trace_block(res["trace"])
                 for g in res.get("gates") or []:
@@ -1156,6 +1155,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         ui.label(f"· {x}").classes("wb-small")
                 if res.get("conflicts"):                 # confirmed in 需要确认的冲突 above (2026-12-25)
                     ui.label(f"输入冲突 {len(res['conflicts'])} 处，见上方「需要确认的冲突」").classes("wb-small wb-warn")
+                if res.get("proposals"):
+                    ui.label(f"设计建议 {len(res['proposals'])} 条，见上方「需要确认的设计建议」").classes("wb-small wb-warn")
                 if "deviations" in res:
                     if res["deviations"]:
                         ui.label(f"与 SAD 的设计偏差 {len(res['deviations'])} 项，见上方「需要确认的冲突」"
@@ -1193,7 +1194,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             with w.card():
                 stage_bar(t)
             if s == "draft":                          # configured but not submitted (tasks from before 2026-12-19)
-                with w.banner("尚未提交", "配置还没有提交排队。打开配置检查输入和范围决定，再点「保存并入队」。", "amber"):
+                with w.banner("尚未提交", "配置还没有提交排队。打开配置检查输入，再点「保存并入队」。", "amber"):
                     w.btn("继续配置", lambda: ui.navigate.to(f"/design/new/{t['kind']}?from={did}&edit=1"), "primary")
             elif s == "failed":
                 with w.banner("生成失败", t.get("fail_reason", ""), "red"):
@@ -1258,7 +1259,6 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             w.models_used(t.get("runs") or [], lambda s: dz.STATUS_LABEL.get(s, s))
                         with w.card():
                             ui.label("任务信息").classes("wb-h2")
-                            dec = t.get("decisions") or {}
                             info = [("当前技能", " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(t["kind"]))
                                      + ("（追溯整理）" if dz.is_trace(t["kind"]) else "")),
                                     ("所属工程", t.get("project") or "（未绑定工程）"),
@@ -1273,8 +1273,11 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             info.append(("文档版本", t.get("version") or "V0.1"))
                             if projects.id_ready(t):
                                 info.append(("ID 规则", " / ".join(projects.id_scheme(t).values())))
-                            if "autosar" in dec:
-                                info.append(("架构平台", dec["autosar"].get("text") or dz.CHOICES.get(dec["autosar"].get("choice"), "")))
+                            platform = ((t.get("results") or {}).get("sad") or {}).get("platform")
+                            if platform:                  # settled by the agent from the inputs: with its grounds
+                                info.append(("架构平台", platform))
+                            if dz.task_note(t):
+                                info.append(("补充说明", dz.task_note(t)))
                             if dz.code_roots(t):
                                 info.append(("只作补充的代码" if t["kind"] == "srs" else "参考代码", "、".join(Path(p).name or p for p in dz.code_roots(t))))
                             if t["kind"] != "swdd" and not dz.is_trace(t["kind"]):

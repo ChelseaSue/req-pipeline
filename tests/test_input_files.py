@@ -69,6 +69,34 @@ def test_a_check_list_can_still_be_taken_and_stays_after_a_rescan(tmp_path):
     assert left in again["hsi"]["paths"] and again["hsi"]["left_out"] == []
 
 
+def test_none_of_the_versions_and_none_of_the_candidates(tmp_path):
+    """都不用 (user request 2026-12-29): stays after a rescan, until a version nobody has seen; can be taken back."""
+    root = write(tmp_path / "p", {**ROOT, "软件需求/甲_SRS_x.md": "1", "软件需求/乙_SRS_y.md": "2"})
+    rows = rows_of(root)
+    (key, files), = f.open_groups(rows["comm_matrix"]).items()
+    rows["comm_matrix"] = f.use_none(rows["comm_matrix"], key)
+    assert rows["comm_matrix"]["paths"] == [] and not f.open_groups(rows["comm_matrix"])
+    task = {"kind": "srs", "word": True, "inputs": rows, "decisions": {}, "output_dirs": {"srs": str(root)}}
+    assert "缺少必需输入：通信矩阵" in problems_before_start(task)
+    again = rows_of(root, rows)
+    assert again["comm_matrix"]["paths"] == [] and again["comm_matrix"]["none"] == {key: files}
+    back = f.reopen(again["comm_matrix"], key)
+    assert set(back["paths"]) == set(files) and f.open_groups(back) and "none" not in back
+    by_hand, _ = f.add(again["comm_matrix"], files[0])
+    assert by_hand["paths"] == [files[0]] and "none" not in by_hand
+    (root / "通信矩阵/M_V1_14.xlsx").write_text("m14", encoding="utf-8")
+    newer = rows_of(root, again)["comm_matrix"]
+    assert [Path(p).name for p in newer["paths"]] == ["M_V1_14.xlsx"] and "none" not in newer
+    # a row that takes one file, with several to choose from
+    found = scan("sad", root)
+    row = merge_scan({}, found["inputs"], found["notes"])["srs"]
+    assert len(row["candidates"]) == 2 and not row["paths"]
+    none = f.use_none(row)
+    kept = merge_scan({"srs": none}, found["inputs"], found["notes"])["srs"]
+    assert kept["candidates"] == kept["paths"] == [] and len(kept["none"][""]) == 2
+    assert len(f.reopen(kept, "")["candidates"]) == 2
+
+
 def test_adding_by_hand(tmp_path):
     root = write(tmp_path / "p", ROOT)
     p = {k: (root / k).as_posix() for k in ROOT}

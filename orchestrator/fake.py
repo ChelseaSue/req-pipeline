@@ -186,9 +186,10 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
             "| 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |", "|---|---|---|---|",
             "| SR-01-001 | 假系统需求 | FAKE_SRS_APP_001 | ✅ |"]) + "\n", encoding="utf-8")
     data = {"md_path": out.as_posix(), "summary": f"（假）生成 {job['doc'].upper()}", "tbd_count": len(tbd),
-            "new_gaps": [], "conflicts": [], "gates": "（假）通过" if job["doc"] == "sad" else "", "notes": ""}
+            "new_gaps": [], "conflicts": [], "proposals": [], "gates": "（假）通过" if job["doc"] == "sad" else "", "notes": "",
+            **({"platform": "（假）不采用 AUTOSAR：软件需求没有要求"} if job["doc"] == "sad" else {})}
     if job["doc"] == "swdd":                       # one module per run: SWDD_SCHEMA
-        data = {k: v for k, v in data.items() if k not in ("gates", "conflicts")}
+        data = {k: v for k, v in data.items() if k not in ("gates", "conflicts", "proposals")}
         data.update(summary=f"（假）生成模块 {job['module']['name']} 的 SWDD", units=1, deviations=[])
     return AgentResult(ok=True, data=data, attempts=1, duration_s=1.0, logs=[])
 

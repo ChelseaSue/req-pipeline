@@ -1,12 +1,12 @@
-"""软件需求任务的「功能安全设计要求」(user request 2026-12-25): an optional input for projects with functional safety
+"""「功能安全设计要求」 of the requirements and, since 2026-12-29, the architecture tasks (user request 2026-12-25): an optional input for projects with functional safety
 requirements. The 功能安全 HARA / ASIL decision is merged into its row (user decision 2026-12-25): a file makes it
 provided, none lets the row itself choose 标 TBD / 本期不涉及; either way it reaches the skill as the `hara` decision.
-Architecture-only tasks have no such row and decide HARA under 范围决定 as before."""
+The detailed design and the matrix-only tasks have no such row."""
 import os
 import time
 
 from orchestrator import skills_sync
-from orchestrator.design import (DesignStore, build_job, decision_keys, gap_rows, input_keys, merge_scan,
+from orchestrator.design import (DesignStore, build_job, gap_rows, input_keys, merge_scan,
                                  problems_before_start, scan)
 from orchestrator.config import Home
 from tests.test_design import project_dir
@@ -40,7 +40,6 @@ def test_the_safety_design_requirements_are_found_and_settle_hara(tmp_path):
 
 def test_without_them_the_row_decides_hara_and_the_skill_is_told_so(tmp_path):
     _, t = _task(tmp_path, "srs", safety=False)
-    assert "hara" not in decision_keys("srs") and "hara" not in decision_keys("joint")
     rows = {r["key"]: r for r in gap_rows(t)}
     assert rows["safety_req"]["state"] == "missing" and rows["safety_req"]["choice"] == "tbd"    # the default
     t["decisions"] = {"safety_req": {"choice": "na"}}
@@ -53,16 +52,19 @@ def test_without_them_the_row_decides_hara_and_the_skill_is_told_so(tmp_path):
     assert {r["key"]: r for r in gap_rows(t)}["safety_req"]["choice"] == "na"
 
 
-def test_the_joint_architecture_step_gets_the_same_decision_and_architecture_alone_keeps_hara(tmp_path):
+def test_the_architecture_step_gets_the_same_decision_and_the_file(tmp_path):
     _, t = _task(tmp_path, "joint", safety=False)
     t["decisions"] = {"safety_req": {"choice": "na"}}
     assert next(d for d in build_job(t, "sad")["decisions"] if d["key"] == "hara")["choice"] == "na"
-    assert "hara" in decision_keys("sad")
+    root, alone = _task(tmp_path / "alone", "sad", safety=True)
+    job = build_job(alone, "sad")
+    assert [i["path"] for i in job["inputs"] if i["key"] == "safety_req"] == [(root / "功能安全" / "功能安全概念.docx").as_posix()]
+    assert next(d for d in job["decisions"] if d["key"] == "hara")["choice"] == "provided"
 
 
-def test_only_software_requirement_tasks_take_them(tmp_path):
-    assert "safety_req" in input_keys("srs") and "safety_req" in input_keys("joint")
-    assert "safety_req" not in input_keys("sad") + input_keys("swdd") + input_keys("srs_trace")
+def test_only_requirement_and_architecture_tasks_take_them(tmp_path):
+    assert all("safety_req" in input_keys(k) for k in ("srs", "sad", "joint"))
+    assert "safety_req" not in input_keys("sad_trace") + input_keys("swdd") + input_keys("srs_trace")
 
 
 def test_skills_sync_points_out_changes_made_in_the_installed_copy(tmp_path):

@@ -59,7 +59,7 @@ def test_only_the_matrix_is_made_from_the_written_links_and_committed_without_to
     t = new_trace_task(store, cfg)
     assert t["inputs"]["srs"]["paths"] == [(repo / "docs/SRS.md").as_posix()] and t["inputs"]["srs"]["source"] == "项目信息"
     assert t["inputs"]["srs_trace_template"]["paths"][0].endswith(TPL) and not t["targets"]
-    assert dz.problems_before_start(t) == [] and dz.decision_keys(dz.TRACE_ONLY) == []
+    assert dz.problems_before_start(t) == [] and dz.row_decisions(t) == []
     flow.confirm(t["id"], {})
     assert store.load(t["id"])["status"] == "queued"
     run_all(flow)
