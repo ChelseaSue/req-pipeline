@@ -119,6 +119,7 @@ def design_items(h: Home, repo: Path) -> list[str]:
             ("gen_swdd", {"modules": mods}, {"results": {"swdd": {"modules": {"ModA": {"md": md.as_posix(), "tbd": 0}}}}}),
             ("done", {"modules": mods, "sad_doc": sad}, {"results": {"swdd": {"modules": {
                 "ModA": {"md": md.as_posix(), "docx": md.as_posix(), "tbd": 1, "units": 5, "deviations": [],
+                         "docx_notes": ["模板比 V1.4 多出章节「配置说明」"],
                          "summary": "生成了", "new_gaps": [{"item": "ASIL", "impact": "2.4.2"}], "notes": ""},
                 "ModB": {"md": md.as_posix(), "tbd": 0, "units": 2, "deviations": ["SAD 写接口 A，代码是 B"],
                          "summary": "", "new_gaps": [], "notes": "cscope 不可用"}},
@@ -470,6 +471,14 @@ def test_what_the_template_changed_and_the_structure_check_are_on_the_task_page(
         assert text in body, text
 
 
+def test_where_the_swdd_template_differs_is_on_the_task_page(server):
+    """User request 2026-12-29: the body of the SWDD stays, what its template has otherwise is named."""
+    base, ids, _ = server
+    pages = [get(f"{base}/design/{i}")[1] for i in ids if i.startswith("DS-")]
+    body = next(b for b in pages if "多出章节「配置说明」" in b)
+    assert "所选模板与 SWDD 正文的结构有 1 处不同，请核对" in body and "Word 按所选模板做了" not in body
+
+
 def test_only_the_trace_matrix_can_be_made_for_an_srs(server):
     """User request 2026-12-24: 软件需求设计 can make only the 追溯矩阵 of an SRS that exists; a running design step says
     how long it has taken and whether its agent is there."""
@@ -498,7 +507,7 @@ def test_a_project_with_functional_safety_gives_its_safety_design_requirements(s
     assert "功能安全设计要求" in body and "本期不涉及即 ASIL 填 NA" in body and "功能安全 HARA / ASIL" not in body
     body = get(base + "/design/new/sad")[1]
     assert "功能安全设计要求" not in body and "功能安全 HARA / ASIL" in body
-    assert "芯片规格说明书" in get(base + "/design/new/srs")[1] and "芯片规格说明书" not in body
+    assert "芯片规格说明书" in get(base + "/design/new/srs")[1] and "芯片规格说明书" in body      # the architecture too, 2026-12-29
 
 
 def test_a_design_task_waits_for_acceptance_and_takes_feedback(server):

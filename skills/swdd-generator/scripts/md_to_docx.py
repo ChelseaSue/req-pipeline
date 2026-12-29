@@ -2,7 +2,7 @@
 """
 Convert SWDD Markdown files to DOCX, replacing mermaid/plantuml code blocks with PNG images.
 
-With --template (the company form AU-QR-R&D-037 V1.4, .doc or .docx; user decision 2026-12-19 "结构不动，只套壳")
+With --template (the company form AU-QR-R&D-037, body aligned with V1.4, .doc or .docx; user decision 2026-12-19 "结构不动，只套壳")
 the template's cover, revision pages, contents, header / footer and styles are kept and the SWDD body goes in with
 its heading styles; the body's own structure and numbering stay as they are. Another version of the form stops with
 exit code 3 (template_shell.py).
@@ -491,6 +491,10 @@ def convert_module(module_dir, template=None, version="V0.1"):
 
     doc.save(str(docx_path))
     print(f"  Done: {img_count} images embedded, {code_count} code blocks kept")
+    if template:                                  # the body follows V1.4: what this template has otherwise
+        from template_diff import differences
+        for x in differences(template, module_dir / ".template"):
+            print(f"  - {x}")
     return docx_path
 
 
@@ -508,7 +512,8 @@ def main():
     )
     parser.add_argument(
         "--template", default=None,
-        help="company template 软件详细设计规格说明书 V1.4 (.doc/.docx): its cover, revision pages, contents and styles are kept"
+        help="company template 软件详细设计规格说明书 (.doc/.docx): its cover, revision pages, contents and styles are kept, the body "
+             "follows V1.4 (where the template differs is printed)"
     )
     parser.add_argument(
         "--version", default="V0.1",

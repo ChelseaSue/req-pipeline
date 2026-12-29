@@ -204,6 +204,16 @@ def from_docx(path: str | Path, workdir: str | Path | None = None) -> dict:
 
 
 def from_document(doc, name: str = "") -> dict:
+    spec = {"source": name, "sections": assign_keys(read_sections(doc))}
+    why = problems(spec)
+    if why:
+        raise SpecError("；".join(why))
+    return spec
+
+
+def read_sections(doc) -> list[dict]:
+    """The chapter tree of a template with what each chapter asks for and its tables; the meaning (`key`) is left empty.
+    Also used by sad-generator (sad_spec.py), whose copy of this file must stay identical."""
     import docx
     from docx.oxml.ns import qn
     from docx.text.paragraph import Paragraph
@@ -234,11 +244,7 @@ def from_document(doc, name: str = "") -> dict:
                 prev["body_from"] = i                # a header drawn as a table of its own, then the rows
                 continue
             sections[-1]["tables"].append(spec)
-    spec = {"source": name, "sections": assign_keys(sections)}
-    why = problems(spec)
-    if why:
-        raise SpecError("；".join(why))
-    return spec
+    return sections
 
 
 def problems(spec: dict) -> list[str]:
@@ -484,7 +490,23 @@ class TableWriter:
 
     def __init__(self, spec: dict, body: list | None = None):
         self.spec, self.body, self.notes = spec, body, []
-        self.req = requirement_table(spec)
+        self.req = self.requirement_form()
+
+    def requirement_form(self) -> dict | None:
+        return requirement_table(self.spec)
+
+    def find(self, title: str, header: list[str]) -> tuple[dict, int] | None:
+        return find_table(self.spec, title, header)
+
+    def columns(self, header: list[str], target: list[str]) -> list[int | None]:
+        return column_map(header, target)
+
+    def refuse(self, title: str, lost: list[str], blank: list[str]) -> bool:
+        """Told before a table is written which of its columns the template lacks (`lost`) and which columns of the
+        template it does not fill (`blank`); True leaves the table to the default writer."""
+        if lost:
+            self.notes.append(f"「{title}」的表：模板没有列 {'、'.join(lost)}，没有写入 Word")
+        return False
 
     # -- helpers
     @staticmethod
@@ -495,6 +517,10 @@ class TableWriter:
         first = cell.paragraphs[0]
         for p in cell.paragraphs[1:]:
             p._p.getparent().remove(p._p)
+        ppr = first._p.pPr
+        if (text or "").strip() and ppr is not None:  # a cell the template numbers itself: not in front of our number
+            for el in ppr.findall(qn("w:numPr")):
+                ppr.remove(el)
         look = next((copy.deepcopy(r._r.rPr) for r in first.runs if r._r.rPr is not None), None)
         if look is not None and sample:              # the template marks its sample text (blue, shaded): not ours
             for tag in ("w:color", "w:highlight", "w:shd"):
@@ -607,11 +633,16 @@ class TableWriter:
             pairs = ([] if norm(header[0]) in ("字段", "field") else [header]) + rows
             self.requirement(doc, {r[0]: (r[1] if len(r) > 1 else "") for r in pairs})
             return True
-        found = find_table(self.spec, title, header)
+        found = self.find(title, header)
         if not found:
             return False
         spec, at = found
         if self.body is None:
+            return False
+        target = spec["rows"][at] if at >= 0 else header
+        cmap = self.columns(header, target) if at >= 0 else list(range(len(header)))
+        if self.refuse(title, [h for j, h in enumerate(header) if h.strip() and j not in cmap],
+                       [t for t, j in zip(target, cmap) if t.strip() and j is None]):
             return False
         tbl = copy.deepcopy(self.body[spec["body_index"]])
         t = self._place(doc, tbl)
@@ -622,12 +653,8 @@ class TableWriter:
             trs.append(extra)
         data = ([header] + rows) if at < 0 else rows
         first = at + 1
-        proto = copy.deepcopy(trs[first] if first < len(trs) else trs[-1])
-        target = spec["rows"][at] if at >= 0 else header
-        cmap = column_map(header, target) if at >= 0 else list(range(len(header)))
-        lost = [h for j, h in enumerate(header) if h.strip() and j not in cmap]
-        if lost:
-            self.notes.append(f"「{title}」的表：模板没有列 {'、'.join(lost)}，没有写入 Word")
+        # the sample row to copy: the fullest one (a template may have merged remark rows under the heading)
+        proto = copy.deepcopy(max(trs[first:], key=lambda tr: len(tr.tc_lst)) if first < len(trs) else trs[-1])
         for tr in trs[first:]:
             t._tbl.remove(tr)
         self._clean_row(proto)

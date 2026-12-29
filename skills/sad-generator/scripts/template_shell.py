@@ -2,11 +2,11 @@
 """Word output on a company template ("套壳", user decision 2026-12-19): the template's cover, revision pages, table of
 contents, header / footer and styles are kept, its example body is replaced by the generated document.
 
-Each skill is aligned with one version of its form — SRS with 软件需求规格说明书 V3.1, SAD with 软件架构设计规格说明书
-V2.1, SWDD with 软件详细设计规格说明书 V1.4 — and the template's chapters are checked against that before anything is
-written: another version gets a clear "not adapted yet" (exit code 3 from the build scripts) instead of a document whose
-chapters do not match the form. The SRS adapts to the template it is given (template_spec.py) and stops only when that
-is impossible. The forms are named by their documents, not by their company numbers (they change).
+The SRS and the SAD adapt to the template they are given (template_spec.py, sad_spec.py) and stop only when that is
+impossible. The SWDD has a fixed body, aligned with 软件详细设计规格说明书 V1.4: a template without its chapters gets a
+clear "not adapted yet" (exit code 3 from the build script), one that says more or something else is used and the
+differences are named (template_diff.py). The forms are named by their documents, not by their company numbers (they
+change).
 
 Shared by srs-generator, sad-generator and swdd-generator; the three copies must stay identical (a test checks it).
 The templates themselves are never shipped with the skills (company documents).
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import importlib
 import json
 import os
 import re
@@ -44,9 +45,9 @@ FORMS = {
 }
 # the documents whose header keeps the form's 文件编号 (user request 2026-12-25: the SRS); the others leave it empty
 KEEP_NUMBER = ("srs",)
-# the documents whose skill adapts to the template it is given instead of requiring the aligned form (user request
-# 2026-12-28); the SRS skill reads the template's structure with template_spec.py
-ADAPTIVE = ("srs",)
+# the documents whose skill adapts to the template it is given instead of requiring the aligned form (user requests
+# 2026-12-28 and 2026-12-29) -> the module beside this file that reads the template's structure
+ADAPTIVE = {"srs": "template_spec", "sad": "sad_spec"}
 # front-matter pages that are not chapters even though they sit at outline level 1
 NOT_CHAPTERS = ("目录", "contents", "说明页", "instructions")
 # the cover's title lines: "...规格说明书模板", "... Specification Template", "软件详细设计规格说明书Software ... Specification"
@@ -116,13 +117,13 @@ def check(doc: docx.Document, kind: str) -> list[str]:
     if kind in ADAPTIVE:                         # any template the skill can adapt to is accepted
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         try:
-            import template_spec
+            spec = importlib.import_module(ADAPTIVE[kind])
         except ImportError:                      # the other skills' copy of this file: chapters checked as below
-            template_spec = None
-        if template_spec:
+            spec = None
+        if spec:
             try:
-                template_spec.from_document(doc)
-            except template_spec.SpecError as e:
+                spec.from_document(doc)
+            except spec.SpecError as e:
                 return [str(e)]
             return []
     form = FORMS[kind]

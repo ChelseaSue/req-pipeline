@@ -7,7 +7,7 @@ description: >
   design specification from SRS"，还是问"做软件架构还缺哪些文档/输入/信息"，都应使用本 skill。即使用户没明说
   "用模板"或"按 SAD"，只要是从软件需求规范往下推导软件架构（分层架构、组件分解、状态机、时序图），或询问软件
   架构需要哪些输入，也要触发。本 skill 会先做缺失输入提示，自动发现同项目补充文档，全力起草 SAD（缺信息处用
-  【TBD】标注），先出 Markdown（图统一用 PlantUML 源码），最终把图渲染成 PNG 输出 docx（给了 032 V2.1 模板就套用它的封面和样式，不给按与 032 一致的内置版式）；并强制做
+  【TBD】标注），先出 Markdown（图统一用 PlantUML 源码），最终把图渲染成 PNG 输出 docx：用户给了模板，章节、标题、表头都自动适配该模板，适配不了才报告；没给就按 skill 默认结构。并强制做
   **双向追溯核验**（需求→架构、组件→需求，可按 044 模板出追溯矩阵 xlsx）与**分层自洽核验**（分层图/组件表/组件章节三处依赖交叉比对）。
   三类必含图：软件分层架构图、软件状态机图、各功能动态时序图（标注真实通信信号）。
   有 AUTOSAR 需求（需求/平台规划要求，或代码已有 ARXML/RTE/BSW）时按 AUTOSAR 合并模型分层（RTE 以上产品/平台
@@ -46,12 +46,39 @@ AUTOSAR 架构图需要 matplotlib 与中文字体。WSL2 可安装 `fonts-noto-
 在第 2 步向用户确认后记在缺口清单顶部，不写死在本文件里。
 
 ## 何时用、产出什么
-- 输入：一份 SRS（优先 Markdown，其次 docx，**主输入**）+ 软件架构模板（.doc/.docx）+
+- 输入：一份 SRS（优先 Markdown，其次 docx，**主输入**）+ 用户的软件架构模板（.doc/.docx，可选，见「模板优先」）+
   通信矩阵（CAN/LIN，供时序图标注真实信号）+ **已有代码根（若项目已有代码，见第 3.5 步架构对账）**
   + 同项目其它文档（本 skill 自动发现）。
 - 中间产物：**中文 Markdown 版 SAD**，所有图以 **PlantUML 源码**内嵌（```plantuml``` 代码块）。
-- 最终产物（按需）：把 PlantUML 图渲染成 PNG、按内置版式生成的 `.docx`。
-- 语言：**统一中文**。模板原文是中英双语，只借它的结构，不照抄英文。
+- 最终产物（按需）：渲染好图的 `.docx`（给了模板按模板，没给按内置版式）。
+- 语言：正文用中文；**标题、表头照模板原文**（模板是中英双语就写双语）。没给模板时标题按默认结构写。
+
+## 模板优先（先读这一节）
+
+SAD 的章节、标题、表头由**模板规格**决定，不由本 skill 的记忆决定：
+
+| 情况 | 用什么结构 |
+|---|---|
+| 用户给了模板（或项目里发现了软件架构模板并经用户确认） | 从该模板读出规格，**自动适配**：章节、标题、层级、顺序、表头、编写要求都跟它走 |
+| 没给模板 | skill 默认结构 `references/default-spec.json`，Word 用内置版式 |
+| 给了模板但适配不了 | **才报告**：说明卡在模板哪一处、为什么、有哪些做法。交互时问用户，工作台模式按失败返回 |
+
+```bash
+python3 scripts/sad_spec.py show [<模板.docx>]                                # 动笔前必看：章节树、每章编写要求、表头、题注
+python3 scripts/sad_spec.py adapt <sad.md> --template <模板> --out <新.md>        # 已有草稿改排成该模板的结构
+python3 scripts/check_sad_structure.py <sad.md> [--template <模板>]            # 写完后、出 Word 前必跑
+```
+
+- **本文和参考资料里的章节号（5.3、7.2.1、第 8 章……）都是默认结构的编号**。用户的模板不同时，按含义找到模板里对应的章节。
+- **架构内容一样不能少**：分层图和两张分层表、组件定义表、通信机制、状态机、各功能时序、组件章节、追溯矩阵，模板里没有专门章节时
+  写进最接近的章节（分层、组件定义、通信机制 → 静态架构或架构设计；时序 → 实时架构或架构设计），作为它的下级小节，并在交付说明里写明放在哪里。
+  没有「通信机制」小节而有「接口设计」时写进接口设计。文末的「附：需求追溯矩阵」不算多出的章节。
+- **表先写模板的列，再补追溯和分层要用的列**（组件ID、所属层、依赖、实现需求）：模板的列一个不少，后补的列放在后面，生成 Word 时按文档的列写入。
+- 模板每章的说明文字就是该章的编写要求，逐章照做，写完删掉说明文字；没有内容的章节写 NA 或 TBD，不删章节。
+- 模板里的示例标题（`<子系统名 #1>`、`<组件名 #1>`）只示范层级和写法，换成本项目的子系统、组件，按需要重复；组件下的小节照模板的写。
+  组件小节里保留一行「依赖：<组件ID>…」，`layer_check.py` 靠它核对。
+- 除此之外不加章节、不改标题。觉得缺内容时写进已有章节，或在交付说明里提建议。模板标题有明显笔误可以改正（检查脚本列为「笔误更正」）。
+- 已有 SAD 换模板时，先用 `sad_spec.py adapt` 改排再补内容：组件 ID、条目编号、组件小节编号的间隙都保持，正文里引用的章节号自动跟着改。
 
 ## 四条硬性要求（务必满足）
 1. **调用即先做缺口提示**（见第 2 步）——动手生成前先点出"SRS 之外还缺什么"（工作台调用模式下缺口已在工作台确认，不再提示）。
@@ -67,7 +94,7 @@ AUTOSAR 架构图需要 matplotlib 与中文字体。WSL2 可安装 `fonts-noto-
 ## 工作流（6 步，按顺序做，第 2 步不可跳过）
 
 ### 1. 定位输入
-确认 SRS（优先 `.md`）、软件架构模板、通信矩阵、**已有代码根**的路径。运行发现脚本扫描同项目补充文档：
+确认 SRS（优先 `.md`）、用户有没有软件架构模板（有就先跑 `sad_spec.py show`）、通信矩阵、**已有代码根**的路径。运行发现脚本扫描同项目补充文档：
 ```bash
 python3 scripts/discover_inputs.py <项目根目录>
 ```
@@ -112,8 +139,10 @@ NVM 数据字典、中断/任务划分、看门狗策略、组件 API 契约、�
   ② **引脚以 PINMUX 实配为准**（SRS 写的可能是未启用的备选功能脚）；③ **执行器类型误记**（步进电机被写成
   PWM 占空比驱动，或反之）；④ **通道数/采样点遗漏**（多相驱动的相电流、母线电流被略去）。
   **冲突时以 HSI 为准**，并在 §3.5 末尾注明"与 HSI 核对的更正"。
-- **模板骨架核对**：`python3 scripts/extract_docx.py <032模板.docx> --headings`（.doc 先 `soffice --headless
-  --convert-to docx` 转一次）。章节树与各表 schema 已整理在 `references/template-structure.md`。
+- **模板规格**：`python3 scripts/sad_spec.py show [<模板>]`（.doc 自动转换），照它输出的章节树、编写要求和表头写；
+  没给模板时输出默认结构。架构特有的几张表见 `references/template-structure.md`。
+- **芯片规格说明书**（数据手册、参考手册、安全手册）：内存大小与映射、时钟、中断与 DMA、看门狗、低功耗模式按它写，
+  手册覆盖多个型号时只取 SRS / HSI 指明的那个，指明不了写 TBD。
 - **复用源图**：SRS 已有的系统框图/产品外形图在其 `srs_images/` 里，可直接 `![](…)` 引用，不必重画。
 
 ### 4. 架构推导 + 建追溯底座
@@ -165,7 +194,7 @@ python3 scripts/trace_check.py --srs <srs.md> --sad <sad.md> --reverse \
 **不要自行判断"代码写错了"就按理想架构写文档**，也不要反过来把代码里的违规照抄成架构。
 
 ### 5. 生成 Markdown SAD
-严格按 032 九大章结构（见 `references/template-structure.md`）输出中文 Markdown，**所有图用 PlantUML 源码**
+按「模板优先」取得的规格逐章输出中文 Markdown，**所有图用 PlantUML 源码**
 （```plantuml``` 或 `@startuml`）。画法见 `references/diagram-guide.md`：
 - **软件分层架构图**（7.2.1）：按第 4 步定下的层模型分层，各 SWC 落层、画出结构边；
   AUTOSAR 项目的主图用 `scripts/draw_autosar_arch.py <arch.json> --out <png>` 出（先 `--example` 导出示例配置再
@@ -205,20 +234,24 @@ python3 scripts/trace_check.py --srs <srs.md> --sad <sad.md> --reverse \
 # 渲染图：rendered-md 要和 --outdir 在同一目录，否则图片相对路径对不上、贴不进 docx（踩过的坑）
 python3 scripts/render_diagrams.py <sad.md> --outdir 软件架构/sad_images \
     --rendered-md 软件架构/<同名>.rendered.md
-python3 scripts/build_sad_docx.py 软件架构/<同名>.rendered.md --out <输出.docx> [--template <032模板.doc/.docx>] [--project <项目>] [--version V0.1]
+python3 scripts/check_sad_structure.py <sad.md> [--template <模板>]                  # 必跑：章节、标题、表头
+python3 scripts/build_sad_docx.py 软件架构/<同名>.rendered.md --out <输出.docx> [--template <模板.doc/.docx>] [--project <项目>] [--version V0.1]
 soffice --headless --convert-to pdf <输出.docx>                                    # "能否打开"烟雾测试
 python3 scripts/trace_check.py --srs <srs.md> --sad <sad.md> --reverse              # 必跑：双向追溯
 python3 scripts/layer_check.py --sad <sad.md>                                       # 必跑：分层自洽
 python3 scripts/layer_check.py --sad <sad.md> --emit-layers <layers.json>            # 交接给 code-generator
 ```
 `build_sad_docx.py` 有两种出法：
-- **给了 `--template`（套壳）**：本 skill 对齐的是**软件架构设计规格说明书 V2.1**（公司 032 表单）。`discover_inputs.py` 按文档名称识别模板和追溯矩阵模板（`doc_names.py`，与 srs-generator、swit 的同名文件一致），不看公司文件编号。脚本先按 `template_shell.py` 核对模板的一级章节（引言、术语和缩写、系统描述…时序管理），对不上就报"这个版本的模板还没有适配"，退出码 3，不出文件。对得上时保留模板的封面（标题去掉"模板 / 模版"，加一行项目名）、修订页（文档修订历史第一行填本稿，示例行清空）、目录、页眉页脚、logo 和样式；删掉说明页和示例正文，正文用模板的标题样式写入（取消样式自带的自动编号）。页眉的「版本」写 `--version`（草稿 0.Y，默认 V0.1），「编制日期 / 日期」写生成当天，「文件编号」留空，封面的发布 / 实施日期写 XXXX-XX-XX，由发布的人填（`doc_fields.py`，与其他 skill 的同名文件一致）；.doc 模板先用 LibreOffice 或 Word 转成 .docx。
+- **给了 `--template`**：保留模板的封面（标题去掉"模板 / 模版"，加一行项目名）、修订页（文档修订历史第一行填本稿，示例行清空）、目录、页眉页脚、logo 和样式；删掉说明页和示例正文，正文用模板的标题样式写入（取消样式自带的自动编号），表格用模板自己的表填内容。页眉的「版本」写 `--version`（草稿 0.Y，默认 V0.1），「编制日期 / 日期」写生成当天，「文件编号」留空，封面的发布 / 实施日期写 XXXX-XX-XX，由发布的人填（`doc_fields.py`，与其他 skill 的同名文件一致）；.doc 模板先用 LibreOffice 或 Word 转成 .docx。
+  草稿结构与模板不一致时先自动适配（`sad_spec.py`）：章节按标题、再按含义对应；模板多出的章节补 TBD；模板没有的架构内容放到最接近的章节下，其余保留在文末，**内容和表格的列都不丢**；改了什么逐行打印（`  - …`），要逐条看。
+  模板识别不到标题层级、没有能写架构或组件的章节、或有几个章节都像组件章节时，报告原因，退出码 3，不出文件。`discover_inputs.py` 按文档名称识别模板和追溯矩阵模板（`doc_names.py`，与 srs-generator、swit 的同名文件一致），不看公司文件编号。
 - **不给模板**：按 `docx_builder.py` 里写定的 032 版式（A4、页边距、Arial / 宋体、各级标题字号和间距）从零生成——通用封面（不含公司名称和 logo）、文档修订历史、目录（Word 打开时按提示更新域）、页眉页脚和页码。
 
-正文照 Markdown 转换，标题编号沿用正文里手写的编号。`docx_builder.py` 与 srs-generator 的同名文件必须一致，`template_shell.py` 与 srs-generator、swdd-generator 的同名文件必须一致；公司模板本身不随 skill 发布。
+正文照 Markdown 转换，标题编号沿用正文里手写的编号。`docx_builder.py`、`template_spec.py` 与 srs-generator 的同名文件必须一致，`template_shell.py` 与 srs-generator、swdd-generator 的同名文件必须一致；公司模板本身不随 skill 发布。
 要修一份以前按模板生成的 docx 的编号，单独跑 `python3 scripts/fix_heading_numbering.py <file.docx>`。
 
-**两个门禁都必须跑通**（需求 ID 前缀随 SRS，脚本默认前缀无关，自动识别常见写法）：
+**三项检查都必须跑通**（需求 ID 前缀随 SRS，脚本默认前缀无关，自动识别常见写法）：
+- `check_sad_structure.py`：给了模板时差异为 0；没给模板时只列默认结构里缺的章节。确实不该改的在交付说明里写明理由。
 - `trace_check.py --reverse`：未覆盖需求为 0，且无"来历不明"的组件（实现需求列留空的）。
   标了 TBD 或写了服务对象的使能型组件不算失败，但 TBD 会以 warn 列出，是真实的需求缺口，要回写 SRS。
 - `layer_check.py`：违规为 0，且 7.2.1／7.2.3／第 8 章三处依赖表述一致、层名写法统一。
@@ -253,10 +286,11 @@ python3 scripts/build_trace_matrix.py --sad <sad.md> --srs <srs.md> --template <
   - `na`：本期不涉及，相关字段填 `NA（本期不涉及…）`，相关章节写一句说明，不再写 TBD；
   - `decision`：用户的决定写在 `text` 里（如"采用 AUTOSAR Classic"），照此设计，并记入范围决定。
 - `output`：`dir` 输出目录，`md` Markdown 文件名，`images_dir` 图片子目录名（相对 `dir`）。
+- `template`：用户选的软件架构模板（可能没有这个字段）。有就按「模板优先」从它读规格来写；没有就用默认结构。适配不了时停下，按失败返回并说明原因。
 - `ids`：ID 规则（公司配置管理指南）的两段项目设置：`product` 产品英文名缩写、`project` 平台/客户+项目名称。条目编号写成 `<product>-SWAD-<project>-<组件或 SYS>-00001`（见上文「条目编号」）。
 
 **与上面工作流的区别**（替代第 1、2 步，第 6 步由工作台完成）：
-- **不扫描目录、不另找输入、不替换输入**。只读 `inputs` 里列出的文件和目录；模板只用来读章节结构。需要的东西不在清单里，就按缺口处理。
+- **不扫描目录、不另找输入、不替换输入**。只读 `inputs` 里列出的文件和目录，以及 `template`。需要的东西不在清单里，就按缺口处理。
 - **不停下来提问**。缺口已由用户在工作台逐项确认，按 `decisions` 落实；第 2 步的缺口清单不再输出给用户。
 - **生成中发现的新缺口**（清单和决定都没覆盖到的）：写 `【TBD-待补充：…】` 继续，不中断；在结果的 `new_gaps` 里逐条列出（缺什么、影响哪一章）。
 - **只写 Markdown**：写到 `output.dir/output.md`；从源文档抽出的图放进 `output.dir/output.images_dir/`，在 Markdown 里用相对路径引用。不渲染图、不生成 docx：工作台随后用本 skill 的 `render_diagrams.py` 和 `build_*_docx.py` 完成。
@@ -265,10 +299,12 @@ python3 scripts/build_trace_matrix.py --sad <sad.md> --srs <srs.md> --template <
 **完成后**按调用方给的格式返回：输出文件路径、摘要、TBD 条数、`new_gaps`、`conflicts`（没有代码或没有不一致时为空）、门禁结果。
 
 **本模式下 SAD 特有的规则**：
+- **必有的输入**：`srs`、`chip_spec`（芯片规格说明书）、`hsi`、`comm_matrix`（2026-12-29 起工作台必选）。软件外部接口按 `hsi`，时序图的信号按 `comm_matrix`，内存、时钟、中断、看门狗按 `chip_spec` 写，不写成 TBD。
+- **输出文件已经存在时**在它的基础上更新：有 `template` 而原文档不是这个结构的，先用 `sad_spec.py adapt` 改排；没有 `template` 的保留原文档的结构。
 - **追溯矩阵由工作台生成**（用户勾选时，用本 skill 的 `build_trace_matrix.py`）：组件定义表的「实现需求」和文末追溯矩阵的
   「实现组件ID」要写完整的需求 ID / 组件 ID，文末矩阵里的组件必须是组件定义表里有的。
 - 四条硬性要求里的第 2～4 条照常：结束前必须跑 `trace_check.py --srs <srs> --sad <sad> --reverse` 和
-  `layer_check.py --sad <sad>`，不通过就修正后再跑；仍不通过的，把原因写进结果的门禁结果，不要谎报通过。
+  `layer_check.py --sad <sad>`，以及 `check_sad_structure.py <sad> [--template <template>]`，不通过就修正后再跑；工作台随后复查结构，剩下的差异会交回来改；仍不通过的，把原因写进结果的门禁结果，不要谎报通过。
 - **以代码为准**（`inputs` 里有 `key` 为 `code_root` 的已有代码根时，2026-12-25 用户确定，替代原来的"棕地重构边界"决定）：
   第 4.5 步架构对账照做，不逐项问用户。组件划分、接口、状态机、时序、周期、参数取值等**以代码当前的实现为准**；
   代码与 SRS、通信矩阵等其他输入文档不一致时按代码写。代码里找不到对应实现的部分，照 SRS 设计。
@@ -327,6 +363,7 @@ python3 scripts/build_trace_matrix.py --sad <sad.md> --srs <srs.md> --template <
 - `documents`：要修改的文档，每项 `doc / label / md`（`md` 是绝对路径）。原地修改这些文件。
 - `feedback.text`：这一轮的意见；`feedback.files`：附件（截图、批注过的文档、补充资料）的绝对路径，只读，图片直接查看。
 - `earlier_rounds`：之前几轮的意见和当时的修改摘要。它们已经处理过，不要重做，也不要撤销，除非这一轮意见明确要求。
+- `template`（有时叫 `sad_template`，与 SRS 一起修改时）：用户选的软件架构模板，章节、标题、表头仍按它。
 - `inputs` / `decisions`：生成时用的输入和范围决定，仍然有效；`ids`：ID 规则（有时才出现）。
 
 **修改规则**：
@@ -344,7 +381,7 @@ python3 scripts/build_trace_matrix.py --sad <sad.md> --srs <srs.md> --template <
 **本 skill 的补充**：
 - 组件 ID 冻结：已有组件改名、改职责时 ID 不变；新增组件的 ID 顺延。
 - 改了分层、组件或接口后，分层图、组件表和组件章节三处要一致；修改后照常跑 `trace_check.py --reverse` 和 `layer_check.py` 门禁，
-  不通过的在 `notes` 里写明原因。
+  不通过的在 `notes` 里写明原因。有模板时再跑 `check_sad_structure.py --template <模板>`，这一轮的修改不能带来新的差异，原有的差异不顺手改。
 
 ## 增量更新模式（按已批准的变更修改现有 SAD）
 
@@ -394,7 +431,8 @@ cross_cutting / architecture_edges）。有了它，代码生成阶段不必再�
 也不会各说各话。
 
 ## 参考资料（按需读）
-- `references/template-structure.md` — 032 九大章节树 + 组件定义表/组件 API 表/内存映射表/追溯矩阵的字段 schema。
+- `references/default-spec.json` — 没给模板时的默认结构（`sad_spec.py show` 可读形式）。
+- `references/template-structure.md` — 默认章节树、架构内容放在哪里 + 组件定义表/组件 API 表/内存映射表/追溯矩阵的字段 schema。
 - `references/diagram-guide.md` — 三类 PlantUML 图（分层架构/状态机/带 CAN 信号的时序图）的画法、骨架与约定。
 - `references/input-checklist.md` — 每章需要什么、为什么、从哪来、缺了如何提示、能否 TBD 兜底 + 提示输出范例。
 - `references/product-line-config.md` — **多项目产品线 / 可配置需求必读**：重构边界、差异归因、RTE 上下分界、客户适配层、
@@ -405,8 +443,10 @@ cross_cutting / architecture_edges）。有了它，代码生成阶段不必再�
 ## 脚本一览
 - `discover_inputs.py` — 扫项目根，分类 SRS/模板/通信矩阵/已有代码根等，报已找到 vs 缺失。
 - `extract_docx.py` / `parse_can_matrix.py` — 读 docx 结构、解析通信矩阵信号与收发方向。
+- `sad_spec.py` — 模板规格：`show` 看章节树、编写要求和表头，`adapt` 把已有 SAD 改排成模板的结构（`template_spec.py` 是与 srs-generator 共用的读取部分）。
+- `check_sad_structure.py` — 结构检查：章节、标题、顺序、表头与模板（或默认结构）对照；`--baseline` 只列这次改动新增的差异。
 - `layer_check.py` — 分层自洽门禁：解析 7.2.1／7.2.3／第 8 章三处依赖并交叉校验；`--emit-layers` 导出层模型。
 - `trace_check.py` — 追溯门禁：正向（需求→架构）、`--reverse`（组件→需求）、`--code-root`（文档↔代码漂移）。
 - `build_trace_matrix.py` — 按 AU-QR-R&D-044 模板输出追溯矩阵 xlsx（软件需求 ↔ 架构组件，正向 + 反向 + 覆盖率）。
-- `render_diagrams.py` / `build_sad_docx.py` / `fix_heading_numbering.py` — 渲图、按内置版式出 docx、修编号。
+- `render_diagrams.py` / `build_sad_docx.py` / `fix_heading_numbering.py` — 渲图、出 docx（按模板或内置版式）、修编号。
 - `draw_autosar_arch.py` — AUTOSAR 分层版面图（JSON 配置驱动；`--example` 导出示例配置）。

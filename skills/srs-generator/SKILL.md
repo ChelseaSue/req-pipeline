@@ -206,7 +206,7 @@ python3 scripts/build_srs_docx.py <srs.rendered.md> --out <输出.docx> [--templ
   页眉的「版本」写 `--version`（草稿 0.Y，默认 V0.1），日期写生成当天，「文件编号」保留模板里的编号，封面的发布 / 实施日期写 XXXX-XX-XX，由发布的人填。.doc 模板先用 LibreOffice 或 Word 转成 .docx。
 - **不给模板**：章节照 Markdown，按 `docx_builder.py` 里的内置版式从零生成——通用封面（不含公司名称和 logo）、文档修订历史、目录、页眉页脚和页码。
 
-`docx_builder.py`、`doc_names.py`、`doc_fields.py` 与 sad-generator 的同名文件必须一致，`template_shell.py` 与 sad-generator、swdd-generator 的必须一致；公司模板不随 skill 发布。
+`docx_builder.py`、`template_spec.py`、`doc_names.py`、`doc_fields.py` 与 sad-generator 的同名文件必须一致，`template_shell.py` 与 sad-generator、swdd-generator 的必须一致；公司模板不随 skill 发布。
 目标 Word 正被用户打开、写不进去时，另存为带版本号的新文件并告诉用户，不关闭用户的程序；用户关闭后再覆盖原文件、删掉自己另存的那份。
 完成后打开 Word（或 `soffice --headless --convert-to pdf`）更新目录域，**逐页看一遍**：标题编号、表头、合并单元格、空列、图是否清晰。脚本检查不出空列和残留底色。
 

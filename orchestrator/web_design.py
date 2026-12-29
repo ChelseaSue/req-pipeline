@@ -1149,7 +1149,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     for x in fixed["not_done"]:
                         ui.label(f"· {x}").classes("wb-small")
                 if res.get("docx_notes"):                # Word differs from the Markdown here: never silent
-                    ui.label(f"Word 按所选模板做了 {len(res['docx_notes'])} 处调整，请核对").classes("wb-label mt-2 wb-warn")
+                    n = len(res["docx_notes"])
+                    ui.label(f"所选模板与 SWDD 正文的结构有 {n} 处不同，请核对" if "deviations" in res
+                             else f"Word 按所选模板做了 {n} 处调整，请核对").classes("wb-label mt-2 wb-warn")
                     for x in res["docx_notes"]:
                         ui.label(f"· {x}").classes("wb-small")
                 if res.get("conflicts"):                 # confirmed in 需要确认的冲突 above (2026-12-25)

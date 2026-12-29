@@ -103,8 +103,14 @@ def two_branches(tmp_path: Path, runner=None):
 
 def sad_task(store, cfg, name):
     p = cfg["projects"][name]
+    found = scan("sad", p["repo"], p)["inputs"]
+    for key, f in (("chip_spec", "MCU 参考手册.pdf"), ("hsi", "HSI.xlsx"), ("comm_matrix", "CAN_Matrix.xlsx")):
+        out = Path(p["repo"]).parent / "customer" / f      # required inputs, kept outside the repository
+        out.parent.mkdir(exist_ok=True)
+        out.write_bytes(b"x")
+        found[key] = [out.as_posix()]
     t = store.create(kind="sad", title="诊断", project=name, root=p["repo"], word=False,
-                     inputs=merge_scan({}, scan("sad", p["repo"], p)["inputs"]), prefix="fw")
+                     inputs=merge_scan({}, found), prefix="fw")
     bind_project(t, p)
     store.save(t)
     return t

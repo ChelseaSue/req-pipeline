@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Build the final SAD .docx from the rendered Markdown, on the company template when one is given (套壳: its cover, revision pages, contents and styles; aligned with
-AU-QR-R&D-032 V2.1; another version stops with exit code 3), else in the built-in layout: the
-layout of AU-QR-R&D-032 (page, fonts, heading sizes and spacing) is written down in docx_builder.py, the document gets
+"""Build the final SAD .docx from the rendered Markdown. With --template the document adapts to that template
+(sad_spec.py): its chapters, titles and tables, its cover, revision pages, contents and styles; what was changed is
+printed line by line, and a template that cannot be adapted to stops with exit code 3. Without one the built-in layout:
+the layout of AU-QR-R&D-032 (page, fonts, heading sizes and spacing) is written down in docx_builder.py, the document gets
 a generic cover, the document revision history and a table of contents. Diagrams must already be PNGs referenced
 via ![](path) — run render_diagrams.py first.
 
@@ -27,16 +28,22 @@ def main() -> None:
     ap.add_argument("--date", default="")
     ap.add_argument("--author", default="")
     ap.add_argument("--template", default=None,
-                    help="公司模板（软件架构设计规格说明书 V2.1，.doc 或 .docx）：以它为壳；不给时用内置版式")
+                    help="软件架构设计规格说明书模板（.doc 或 .docx）：章节、标题、表头和版式都按它；不给时用内置版式")
     args = ap.parse_args()
+    from sad_spec import SpecError, adapter
     from template_shell import ShellError
+    notes: list[str] = []
     try:
         out = build("sad", args.md, args.out, img_base=args.img_base, project=args.project, version=args.version,
-                    date=args.date, author=args.author, template=args.template)
-    except ShellError as e:
+                    date=args.date, author=args.author, template=args.template, notes=notes,
+                    adapter=adapter(args.template, os.path.join(os.path.dirname(os.path.abspath(args.out)), ".template"))
+                    if args.template else None)
+    except (ShellError, SpecError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(3)
     print(f"已生成：{out}")
+    for x in notes:
+        print(f"  - {x}")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,8 @@ class FakeScripts:
         self.calls.append((skill, script, args, path_first))
         if script in ("trace_check.py", "layer_check.py"):
             return (0 if self.gates_ok else 1), ("PASS" if self.gates_ok else "未覆盖需求 2 条")
+        if script == "check_sad_structure.py":
+            return 0, json.dumps({"errors": [], "notes": [], "sections": 9})
         if script == "render_diagrams.py":
             Path(args[args.index("--rendered-md") + 1]).write_text("rendered", encoding="utf-8")
             if self.render_code:
@@ -120,27 +122,36 @@ def test_the_folder_a_project_lies_in_does_not_say_what_its_files_are(tmp_path):
         assert [Path(p).name for p in ins["hsi"]] == ["端口定义.xlsx"], kind
 
 
-def test_the_chip_specification_is_required_for_software_requirements_only(env):
-    """User request 2026-12-25: 芯片规格说明书 is a required input of the software requirements tasks."""
+def test_the_chip_specification_is_required_for_requirements_and_architecture(env):
+    """User requests: 芯片规格说明书 is a required input of the software requirements (2026-12-25) and the architecture
+    tasks (2026-12-29); matrix-only tasks and the detailed design do not have it."""
     h, root, store, flow, _ = env
-    assert scan("srs", root)["inputs"]["chip_spec"] == [(root / "芯片/MCU 参考手册.pdf").as_posix()]
-    for kind in ("srs", "joint"):
+    for kind in ("srs", "sad"):
+        assert scan(kind, root)["inputs"]["chip_spec"] == [(root / "芯片/MCU 参考手册.pdf").as_posix()]
+    for kind in ("srs", "sad", "joint"):
         assert "chip_spec" in required_inputs(kind, False)
-    for kind in ("sad", "swdd", dz.TRACE_ONLY):
+    for kind in ("swdd", dz.TRACE_ONLY, dz.SAD_TRACE):
         assert "chip_spec" not in input_keys(kind)
     task = make_task(store, root, kind="srs")
     task["inputs"]["chip_spec"] = {"paths": [], "candidates": [], "source": ""}
     assert "缺少必需输入：芯片规格说明书" in problems_before_start(task)
 
 
-def test_hsi_and_the_communication_matrix_are_required_for_software_requirements_only(env):
+def test_hsi_and_the_communication_matrix_are_required_for_requirements_and_architecture(env):
     """User request 2026-12-29. What must be there comes first; a document generated before the rule can still be
     revised and exported, not generated again."""
     h, root, store, flow, _ = env
     assert dz.shown_inputs("srs", True, True)[:4] == ["system_req", "chip_spec", "hsi", "comm_matrix"]
     assert dz.shown_inputs("srs", True, True)[-2:] == [k for k in input_keys("srs") if k.endswith("_template")]
-    for kind in ("sad", "swdd", dz.TRACE_ONLY):
+    assert dz.shown_inputs("sad", True, True)[:4] == ["srs", "chip_spec", "hsi", "comm_matrix"]
+    for kind in ("swdd", dz.TRACE_ONLY, dz.SAD_TRACE):
         assert not {"hsi", "comm_matrix"} & set(required_inputs(kind, True, True))
+    sad = make_task(store, root, kind="sad")
+    for key in ("chip_spec", "hsi", "comm_matrix"):
+        sad["inputs"][key] = {"paths": [], "candidates": [], "source": ""}
+    lost = [p for p in problems_before_start(sad) if p.startswith("缺少必需输入")]
+    assert lost == [f"缺少必需输入：{x}" for x in ("软件需求规范 SRS", "芯片规格说明书", "软硬件接口 HSI", "通信矩阵")]
+    assert not [p for p in dz.problems_before_resume(sad, "revise") if p.startswith("缺少必需输入")]
     task = make_task(store, root, kind="srs")
     assert problems_before_start(task) == []
     for key in ("hsi", "comm_matrix"):
@@ -185,7 +196,7 @@ def test_joint_design_runs_srs_then_sad_then_checks_and_remembers_decisions(env)
     assert job["inputs"][0] == {"key": "srs", "label": "软件需求规范 SRS", "path": srs.as_posix(), "source": "步骤传递"}
     assert {"key": "autosar", "label": "架构平台（是否采用 AUTOSAR）", "choice": "decision",
             "text": "采用 AUTOSAR Classic"} in job["decisions"]
-    assert [g["name"] for g in t["results"]["sad"]["gates"]] == ["双向追溯", "分层自洽"]
+    assert [g["name"] for g in t["results"]["sad"]["gates"]] == ["双向追溯", "分层自洽", "SAD 结构（所选模板）"]
     assert all(g["ok"] for g in t["results"]["sad"]["gates"])
     assert t["results"]["sad"]["tbd"] >= 1                     # counted from the document itself
     assert load_decisions(h, "dir:" + root.as_posix().lower())["autosar"]["text"] == "采用 AUTOSAR Classic"
@@ -292,6 +303,83 @@ def test_what_the_check_finds_goes_back_to_the_agent_before_a_person_sees_it(env
     run_all(flow, accept=False)
     t = store.load(task["id"])
     assert len(asked) == 1 and t["status"] == "review" and t["results"]["srs"]["gates"][0]["hints"] == ["图没有图源"]
+
+
+def sad_checks(flow, scripts, left):
+    """Scripts whose check_sad_structure.py finds what is in `left`, a runner that corrects one item a round, the
+    prompts it was asked."""
+    run, inner, asked = scripts.run, flow.runner, []
+
+    def fake(skill, script, args, **kw):
+        code, out = run(skill, script, args, **kw)
+        if script == "check_sad_structure.py":
+            return (1 if left else 0), json.dumps({"errors": left, "notes": [], "sections": 9})
+        if script == "build_sad_docx.py":
+            return 0, "已生成：a.docx\n  - 模板没有章节「法规要求」，也没有对应的位置，保留在文末"
+        return code, out
+
+    def runner(agent, spec, prompt, **kw):
+        if kw["schema"] is not dz.srs_check.FIX_SCHEMA:
+            return inner(agent, spec, prompt, **kw)
+        asked.append(prompt)
+        del left[:1]
+        return dz_result({"summary": "", "changes": [f"改动{len(asked)}"], "not_done": []})
+    scripts.run, flow.runner = fake, runner
+    return asked
+
+
+def test_the_architecture_follows_the_chosen_template_too(env):
+    """User request 2026-12-29: as the SRS -- the agent gets the template, what differs goes back to it, what adapting
+    the Word file changed is listed."""
+    h, root, store, flow, scripts = env
+    asked = sad_checks(flow, scripts, ["缺少模板章节「网络安全设计」", "章节顺序与模板不同：「2 架构」"])
+    task = make_task(store, root, kind="sad", word=True)
+    task["inputs"]["srs"] = {"paths": [str(root / "系统需求/SYS-001 系统功能需求.docx")]}
+    store.save(task)
+    tpl = task["inputs"]["sad_template"]["paths"][0]
+    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    run_all(flow, accept=False)
+    t = store.load(task["id"])
+    assert t["status"] == "review", t.get("fail_reason")
+    res = t["results"]["sad"]
+    assert json.loads((h.runs / t["id"] / "sad_job.json").read_text(encoding="utf-8"))["template"] == tpl
+    assert "check_sad_structure.py（带 `--template`" in dz.gen_prompt(t, "sad", Path("j.json"))
+    assert res["autofix"] == {"rounds": 2, "changes": ["改动1", "改动2"], "not_done": [], "left": []}
+    assert "缺少模板章节「网络安全设计」" in asked[0] and "网络安全设计" not in asked[1] and tpl in asked[0]
+    gate = res["gates"][2]
+    assert gate["name"] == "SAD 结构（所选模板）" and gate["ok"] is True and "差异 0 处" in gate["output"]
+    assert res["docx_notes"] == ["模板没有章节「法规要求」，也没有对应的位置，保留在文末"]
+    # a script that fails is not a document that fails
+    run = scripts.run
+    scripts.run = lambda *a, **k: (1, "Traceback (most recent call last):")
+    assert flow._sad_gate(t, Path(res["md"]))["ok"] is None
+    scripts.run = run
+    # changed after 验收不通过: only what the change brought in, compared with the version before it
+    calls = len(scripts.calls)
+    flow.feedback(t["id"], "补充一节")
+    run_all(flow, accept=False)
+    checks = [c[2] for c in scripts.calls[calls:] if c[1] == "check_sad_structure.py"]
+    before = Path(checks[0][checks[0].index("--baseline") + 1])
+    assert before.is_file() and "补充一节" not in before.read_text(encoding="utf-8") and "--baseline" not in checks[-1]
+    job = json.loads(next((h.runs / t["id"]).glob("revise*job*.json")).read_text(encoding="utf-8"))
+    assert job["template"] == tpl and not any(i["key"].endswith("_template") for i in job["inputs"])
+
+
+def test_an_architecture_without_a_template_is_compared_with_the_default_structure_only_when_it_is_new(env):
+    h, root, store, flow, scripts = env
+    asked = sad_checks(flow, scripts, [])
+    task = make_task(store, root, kind="sad", word=True)
+    task["inputs"].update(srs={"paths": [str(root / "系统需求/SYS-001 系统功能需求.docx")]}, sad_template={"paths": []})
+    store.save(task)
+    flow.confirm(task["id"], {"autosar": {"choice": "decision", "text": "不采用 AUTOSAR"}})
+    run_all(flow, accept=False)
+    t = store.load(task["id"])
+    assert t["status"] == "review", t.get("fail_reason")
+    assert t["results"]["sad"]["gates"][2]["name"] == "SAD 结构（默认结构）" and not asked
+    t["results"]["sad"]["updated_from"] = "旧架构.md"           # it was there before: its own structure stays
+    assert not dz.sad_structure_applies(t)
+    t["inputs"]["sad_template"]["paths"] = ["x.docx"]
+    assert dz.sad_structure_applies(t)
 
 
 def test_the_interface_figure_is_drawn_by_the_workbench_and_a_failure_is_shown(env, monkeypatch):
@@ -509,6 +597,7 @@ class SwddScripts(FakeScripts):
             folder = Path(args[args.index("--swdd-root") + 1]) / args[-1]
             for md in folder.glob("*.md"):
                 md.with_suffix(".docx").write_bytes(b"docx")
+            return 0, "已生成\n  - 模板比 V1.4 多出章节「配置说明」"
         return 0, ""
 
 
@@ -631,6 +720,7 @@ def test_swdd_retry_goes_on_with_the_modules_not_done_and_word_uses_the_skill_sc
     assert ("extract_diagrams.py", "ModA") in used and ("md_to_docx.py", "ModB") in used
     assert all(c[3] == "C:/shim" for c in scripts.calls if c[1] == "extract_diagrams.py")
     assert Path(t["results"]["swdd"]["modules"]["ModA"]["docx"]).is_file()
+    assert [m["docx_notes"] for m in t["results"]["swdd"]["modules"].values()] == [["模板比 V1.4 多出章节「配置说明」"], []]   # listed once
     again = flow.update_draft(task["id"])                                          # 重新生成 starts from scratch
     flow.confirm(again["id"], {})
     assert store.load(task["id"])["results"] == {}

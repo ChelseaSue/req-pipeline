@@ -1,10 +1,9 @@
 """Word output on a company template ("对齐定版模板 + 套壳", user decision 2026-12-19).
 
-Each design skill is aligned with one version of its form (SRS ↔ 软件需求规格说明书 V3.1, SAD ↔ 软件架构设计规格说明书
-V2.1, SWDD ↔ 软件详细设计规格说明书 V1.4). A chosen template is the shell: its cover, revision pages, contents and styles stay, its example body goes,
-the generated body comes in with its heading styles. Another version is refused with exit code 3, except by the SRS,
-which adapts to the template it is given (2026-12-28; tests/test_srs_template_spec.py). The templates
-here are synthetic (the real ones are company documents and never go into the repository)."""
+A chosen template is the shell: its cover, revision pages, contents and styles stay, its example body goes, the generated
+body comes in with its heading styles. The SRS and the SAD adapt to the template's structure (tests/test_srs_template_spec.py,
+tests/test_sad_template_spec.py); the SWDD keeps its own, aligned with 软件详细设计规格说明书 V1.4: a template without its
+chapters is refused with exit code 3, what differs otherwise is named. The templates here are synthetic (the real ones are company documents and never go into the repository)."""
 import subprocess
 import sys
 from pathlib import Path
@@ -104,8 +103,10 @@ def test_srs_and_sad_on_the_template_keep_its_front_matter_and_replace_its_body(
     assert [c.text for c in d.tables[0].rows[1].cells] == ["V0.1", "初稿 Initial draft", "", "2026-12-20"]
     heads = [(p.style.name, p.text) for p in d.paragraphs if p.style.name.startswith("Heading")]
     if kind == "sad":
-        assert heads == [("Heading 1", "1 引言 Introduction"), ("Heading 2", "1.1 目标 Purpose")]
-    else:                                                # the SRS takes the template's chapters and titles
+        # the template's chapters and titles; a section below one it does not divide stays
+        assert [t for s, t in heads if s == "Heading 1"] == [f"{n} {t}" for n, t in enumerate(CHAPTERS["sad"], 1)]
+        assert ("Heading 2", "1.1 目标 Purpose") in heads
+    else:
         assert [t.split(" ", 1)[1] for s, t in heads if s == "Heading 1"] == list(CHAPTERS["srs"])
     first = next(p for p in d.paragraphs if p.text.startswith("1 引言"))
     assert first._p.pPr.find(qn("w:numPr")).find(qn("w:numId")).get(qn("w:val")) == "0"   # no second number
@@ -144,6 +145,8 @@ def test_swdd_on_the_template_keeps_its_structure_and_takes_the_forms_own_headin
     chapter = next(p for p in d.paragraphs if p.style.name == "HR标题1")
     assert all(r.bold for r in chapter.runs if r.text.strip())   # the form's direct bold, not in its style
     assert not any("示例" in t for t in texts)
+    notes = [x for x in r.stdout.splitlines() if x.startswith("  - ")]
+    assert any("比 V1.4 多出小节「概述示例小节」" in x for x in notes) and any("没有小节「目的」" in x for x in notes)
     r = run(SKILLS / "swdd-generator" / "scripts" / "md_to_docx.py", "--swdd-root", tmp_path / "swdd",
             "--template", form(tmp_path / "srs.docx", "srs"), "SWC_X")
     assert r.returncode == 3 and "软件详细设计规格说明书 V1.4" in r.stderr

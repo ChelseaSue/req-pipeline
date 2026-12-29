@@ -58,17 +58,20 @@ NUMBERED = [("动态行为", re.compile(r"软件运行模式|软件功能模式|
                                 r"timing bases|^interrupts$|cyclic tasks|worst case cpu load|memory size", re.I))]
 
 
+SEQUENCES = re.compile(r"^(软件)?(时序(管理|设计|描述)|动态(行为|架构|视图|设计))|^sequence management|^dynamic (behaviou?r|architecture|view)", re.I)
+
+
 def check_numbering(text):
     """(missing, duplicated): items without their number, numbers used for two different items."""
     missing, seen, dup = [], {}, []
-    chapter9, table = False, None
+    seq_level, table = 0, None                       # inside 时序管理, whatever number the template gives it
     lines = text.splitlines()
     for k, line in enumerate(lines):
         m = re.match(r"^(#{1,6})\s+(\d+(?:\.\d+)*)?\s*(.*)$", line.strip())
         if m:
-            num, title = m.group(2) or "", m.group(3).strip()
-            if num and "." not in num:
-                chapter9 = num == "9"
+            level, num, title = len(m.group(1)), m.group(2) or "", m.group(3).strip()
+            if seq_level and level <= seq_level:
+                seq_level = 0
             ids = ITEM_ID.findall(title)
             plain = ITEM_ID.sub("", title).strip()
             for i in ids:
@@ -76,8 +79,10 @@ def check_numbering(text):
                     dup.append(f"{i}（{seen[i]} / {plain}）")
                 seen.setdefault(i, plain)
             want = next((kind for kind, rx in NUMBERED if rx.search(plain)), None)
-            if chapter9 and "." in num and not re.search(r"^时序图|sequence diagrams?$", plain, re.I):
-                want = "动态行为"                     # every sequence of chapter 9 (not the 9.4 container)
+            if seq_level and num and not re.search(r"^时序图|sequence diagrams?$", plain, re.I):
+                want = "动态行为"                     # every sequence (not the 时序图 container)
+            if not seq_level and SEQUENCES.search(plain):
+                seq_level = level
             if want and not ids:
                 missing.append(f"{num} {plain}（{want}，缺 SWAD 编号）")
             continue
@@ -94,7 +99,7 @@ def check_numbering(text):
         if table and line.strip().startswith("|") and not re.match(r"^\|[\s\-:|]+\|$", line.strip()):
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             iid = cells[table[0]] if table[0] < len(cells) else ""
-            if ITEM_ID.fullmatch(iid):               # the same interface may be listed in 7.2.4 and chapter 8
+            if ITEM_ID.fullmatch(iid):               # the same interface may be listed in 接口设计 and its component's section
                 name = re.sub(r"[`*\s]|\(.*", "", cells[table[1]]) if table[1] is not None and table[1] < len(cells) else ""
                 if iid in seen and name and seen[iid] and seen[iid] != name:
                     dup.append(f"{iid}（{seen[iid]} / {name}）")

@@ -6,9 +6,9 @@ Why this exists
 ---------------
 A SAD states dependencies three times over, in three different notations:
 
-  1. the layered-architecture diagram (7.2.1) — edges between layers;
-  2. the component table (7.2.3) — a "依赖 / depends-on" column per component;
-  3. the per-component sections (chapter 8) — an "外部接口(依赖) / 依赖" line per component.
+  1. the layered-architecture diagram (分层架构) — edges between layers;
+  2. the component table (组件定义) — a "依赖 / depends-on" column per component;
+  3. the per-component sections (软件组件, "chapter 8" below: 8 in the default structure) — an "外部接口(依赖) / 依赖" line per component.
 
 Nothing forces those three to agree, and nothing forces any of them to respect the layering the
 document itself declares. In practice they drift: a diagram says App must not reach the HAL while the
@@ -62,7 +62,7 @@ CH8_DEP = re.compile(
     r"(?:外部接口\s*\(?依赖\)?|依赖|depends?\s*on)(?:\*\*)?\s*[:：]?\s*([^。\n]+)",
     re.I)
 # a heading that introduces a component section, e.g. "### 8.2.7 设备能力门面 C-DEV"
-CH8_HEADING = re.compile(r"^#{2,4}\s*(\d+(?:\.\d+)+)\s+(.*)$", re.M)
+CH8_HEADING = re.compile(r"^(#{2,6})\s*(\d+(?:\.\d+)+)\s+(.*)$", re.M)
 
 CROSS_LAYER_WORDS = re.compile(r"横切|cross[-\s]?cut", re.I)
 NONE_TOKENS = {"—", "-", "–", "无", "none", "n/a", "na", ""}
@@ -234,14 +234,19 @@ def parse_chapter8_deps(text, known_components):
             out.setdefault(cid, []).extend(deps)
 
     # (a) heading-per-component
-    headings = [(m.start(), m.group(1), m.group(2)) for m in CH8_HEADING.finditer(text)]
-    for idx, (pos, _num, title) in enumerate(headings):
+    headings = [(m.start(), len(m.group(1)), [c for c in known_components if c and c in m.group(3)])
+                for m in CH8_HEADING.finditer(text)]
+    inside = 0                                       # up to here the text belongs to a component's own section
+    for idx, (pos, level, hits) in enumerate(headings):
         end = headings[idx + 1][0] if idx + 1 < len(headings) else len(text)
-        body = text[pos:end]
-        hits = [c for c in known_components if c and c in title]
         if hits:
-            add(max(hits, key=len), _deps_in(body))
+            # its subsections (外部接口（依赖关系）, API ... as the template divides a component) are part of it
+            inside = next((p for p, lv, h in headings[idx + 1:] if h or lv <= level), len(text))
+            add(max(hits, key=len), _deps_in(text[pos:inside]))
             continue
+        if pos < inside:
+            continue
+        body = text[pos:end]
         # (b) bullet-per-component, scoped to this section's body
         items = [(m.start(), m.group(1)) for m in
                  re.finditer(r"^\s*[-*]\s*\*\*\s*([^*]+?)\s*\*\*", body, re.M)]
@@ -271,7 +276,7 @@ def build_model(text, comps, cli_layers):
         edges = parse_plantuml_edges(text)
         if edges:
             notes.append("未找到「合法结构边」表，已退回从 plantuml 分层图推导边——"
-                         "建议在 7.2.1 增设合法结构边表，图与表才有单一事实源。")
+                         "建议在「分层架构」增设合法结构边表，图与表才有单一事实源。")
     # layer vocabulary: component table's layer column, plus anything named in the edges
     layers, cross = [], []
     for c in comps.values():
@@ -377,7 +382,7 @@ def main():
                 continue
             kind = classify(c["layer"], layer_of(d, comps), model, d)
             if kind:
-                violations.append({"source": "7.2.3 组件表", "component": cid, "from_layer": c["layer"],
+                violations.append({"source": "组件表", "component": cid, "from_layer": c["layer"],
                                    "depends_on": d, "to_layer": layer_of(d, comps), "kind": kind})
 
     # (2) chapter-8 dependency lines vs the declared layering
@@ -387,7 +392,7 @@ def main():
                 continue  # prose often names non-components ("NVM", "总线活动"); not an error here
             kind = classify(layer_of(cid, comps), layer_of(d, comps), model, d)
             if kind:
-                violations.append({"source": "第 8 章", "component": cid, "from_layer": layer_of(cid, comps),
+                violations.append({"source": "组件章节", "component": cid, "from_layer": layer_of(cid, comps),
                                    "depends_on": d, "to_layer": layer_of(d, comps), "kind": kind})
 
     # (3) do the two prose sources agree with each other?
@@ -458,16 +463,16 @@ def main():
             print(f"   [{v['kind']}] {v['component']}({v['from_layer']}) → "
                   f"{v['depends_on']}({v['to_layer']})    来源：{v['source']}")
     else:
-        print("\n✅ 组件表与第 8 章的依赖全部落在已声明的合法结构边上。")
+        print("\n✅ 组件表与组件章节的依赖全部落在已声明的合法结构边上。")
 
     if mismatch:
-        print(f"\n❌ 组件表与第 8 章依赖不一致（{len(mismatch)} 个组件）：")
+        print(f"\n❌ 组件表与组件章节依赖不一致（{len(mismatch)} 个组件）：")
         for m in mismatch:
             bits = []
             if m["only_in_table"]:
                 bits.append(f"仅表中有 {'、'.join(m['only_in_table'])}")
             if m["only_in_chapter8"]:
-                bits.append(f"仅第 8 章有 {'、'.join(m['only_in_chapter8'])}")
+                bits.append(f"仅组件章节有 {'、'.join(m['only_in_chapter8'])}")
             print(f"   {m['component']}：{'；'.join(bits)}")
 
     if unknown:
@@ -476,7 +481,7 @@ def main():
             print(f"   {a} → {b}")
 
     if no_section:
-        print(f"\n⚠️  {len(no_section)} 个组件在第 8 章没有对应小节：{'、'.join(no_section)}")
+        print(f"\n⚠️  {len(no_section)} 个组件在软件组件一章没有对应小节：{'、'.join(no_section)}")
 
     if args.emit_layers:
         print(f"\n已写出层模型：{args.emit_layers}（可直接交给 code-generator 作 layers.json 起点）")

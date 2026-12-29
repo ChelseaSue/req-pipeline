@@ -1,10 +1,14 @@
-# SAD 模板结构参考（AU-QR-R&D-032 V2.1）
+# SAD 结构与表格参考
 
-模板是中英双语 ASPICE 风格软件架构设计规格说明书。本 skill 只借它的**结构**，内容统一中文。模板里的
-`<子系统名 #1>`、`e.g. APP`、`<服务名>` 等是**占位/示例**，生成时按本项目实际替换，不要照抄。模板原文件是
-旧版二进制 `.doc`——读骨架/做最终 docx 前先 `soffice --headless --convert-to docx` 转一次。
+**章节、标题、表头由模板规格决定**：给了模板用 `python3 scripts/sad_spec.py show <模板>`，没给用
+`python3 scripts/sad_spec.py show`（默认结构 `default-spec.json`，与 AU-QR-R&D-032 V2.1 的主要章节一致）。写完用
+`python3 scripts/check_sad_structure.py <sad.md> [--template <模板>]` 核对。
 
-## 目录（章节树）
+本文件说明架构特有的内容写什么、放在哪里。章节号是默认结构的；用户的模板不同时按含义对应，对应不上的放法见 SKILL.md「模板优先」。
+下面各表的列是追溯和分层检查要用的列；模板的表有自己的列时，先写模板的列，再补这些列。
+`<子系统名 #1>`、`e.g. APP`、`<服务名>` 等是**占位/示例**，按本项目实际替换。
+
+## 默认目录（章节树）
 
 ```
 1 引言 Introduction

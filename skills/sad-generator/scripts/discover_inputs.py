@@ -35,6 +35,9 @@ from doc_names import kind_of  # noqa: E402  company documents by their name, no
 # are recognised by name before the categories (doc_names.py), so they are not in this list.
 CATEGORIES = [
     ("srs",          (["软件需求"], ["软件需求规范", "srs", "software requirement", "软件需求"])),
+    # the main controller's documents (as in srs-generator); before hsi ("pin" in a datasheet name)
+    ("chip_spec",    (["芯片"], ["芯片", "datasheet", "data sheet", "data_sheet", "reference manual", "reference_manual",
+                               "参考手册", "数据手册", "safety manual", "safety_manual", "安全手册"])),
     ("comm_matrix",  (["通信矩阵", "通讯矩阵"], ["通信矩阵", "通讯矩阵", "can_matrix", "canmatrix", "matrix", "dbc", "ldf"])),
     ("system_req",   (["系统需求"], ["系统需求", "system requirement"])),
     ("product_req",  (["产品需求"], ["产品需求", "product requirement"])),
@@ -55,12 +58,13 @@ EXPECTED = {
     "code_root":    ("已有代码根（棕地项目）",
                      "找到即说明这是棕地项目：第 4.5 步架构对账必做，否则文档从第一版起就与代码漂移；"
                      "找不到则按绿地项目从 SRS 正向推导"),
-    "sad_template": ("软件架构设计规格说明书模板", "可选：出 Word 时套用它的封面和样式（适配 V2.1 版，.doc 会自动转 .docx），不给按内置版式"),
+    "chip_spec":    ("芯片规格说明书", "必需：主控芯片的数据手册 / 参考手册 / 安全手册，补主频、Flash / RAM 容量与地址、内存映射、中断与看门狗、外设能力与限制"),
+    "sad_template": ("软件架构设计规格说明书模板", "可选：给了就按它的章节、标题和表头写，出 Word 时用它的封面和样式（.doc 会自动转 .docx）；不给按默认结构和内置版式"),
     "sad_trace_template": ("软件架构追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
-    "comm_matrix":  ("通信矩阵 (CAN/LIN)", "强烈建议：时序图标注真实信号名/报文ID/收发方向（第 9 章）"),
+    "comm_matrix":  ("通信矩阵 (CAN/LIN)", "必需：时序图标注真实信号名/报文ID/收发方向（时序管理一章）"),
     "system_req":   ("系统需求文档", "可选：追溯链上游参考、术语/参考文献核对"),
     "product_req":  ("产品需求文档", "可选：系统简介、软件特性核对"),
-    "hsi":          ("HSI 端口/管脚定义", "可选：硬件约束/IO 约束、软件外部接口（第 3/4 章）"),
+    "hsi":          ("HSI 端口/管脚定义", "必需：软件外部接口、硬件约束/IO 约束"),
     "peripheral":   ("外设参数/硬件需求规格", "可选：IO 约束、负载与驱动约束"),
     "hw_arch":      ("硬件架构框图", "可选：部署视图/软件上下文图参考（vsdx 可转 PNG）"),
 }
