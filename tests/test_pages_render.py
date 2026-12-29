@@ -5,6 +5,7 @@ Twice a page broke only when it was opened: a function the page used was defined
 starts a real server with items in all states and opens every page; NiceGUI builds a page while answering the request,
 so an error shows up as a non-200 answer or a traceback in the server log."""
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -78,7 +79,13 @@ def design_items(h: Home, repo: Path) -> list[str]:
     ids = []
     for kind, status, extra in (
             # the SRS draft has a 功能安全设计要求 (2026-12-25): its HARA / ASIL decision shows as provided
-            ("srs", "draft", {"inputs": {"safety_req": {"paths": [md.as_posix()], "candidates": [], "source": "手动选择"}}}),
+            ("srs", "draft", {"inputs": {"safety_req": {"paths": [md.as_posix()], "candidates": [], "source": "手动选择"},
+                                         # two versions of one HSI, a copy of the first, a checklist left out (2026-12-29)
+                                         "hsi": {"paths": [f"{repo.as_posix()}/HSI/HSI_V1.{n}.xlsx" for n in (0, 1)],
+                                                 "candidates": [], "source": "脚本匹配",
+                                                 "copies": {f"{repo.as_posix()}/HSI/HSI_V1.0.xlsx": ["D:/old/HSI_V1.0.xlsx"]},
+                                                 "groups": {"hsi": [f"{repo.as_posix()}/HSI/HSI_V1.{n}.xlsx" for n in (0, 1)]},
+                                                 "left_out": [f"{repo.as_posix()}/HSI/HSI_评审检查单.xlsx"]}}}),
             ("sad", "draft", {}), ("joint", "queued", {}), ("joint", "gen_sad", {}),
             ("srs", "done", {"trace": True, "results": {"srs": {
                 "trace": {"xlsx": md.with_suffix(".xlsx").as_posix(), "lines": ["系统需求 3 条，已追溯 2，覆盖率 66.7%"],
@@ -423,6 +430,38 @@ def test_the_submit_button_is_at_the_bottom_right(server):
     assert "保存并入队" in get(base + f"/design/new/srs?from={draft}&edit=1")[1]
 
 
+def test_new_task_pages_are_roomy_and_the_lists_stay_dense(server):
+    """User decision 2026-12-29: numbered cards, long explanations behind ?, the submit button in a bar that stays in
+    view; task details and 项目信息 with the same spacing; the task list and the statistics as dense as before."""
+    base, ids, _ = server
+
+    def look(body: str) -> str:
+        """The page's own look, from its element (the names are in the stylesheet of every page too)."""
+        cls = next(c for c in re.findall(r'"class":\[([^\]]*)\]', body) if '"wb-page"' in c)
+        return "form" if '"wb-form"' in cls else "loose" if '"wb-loose"' in cls else ""
+    for path, steps in (("/new", 4), ("/new?tab=batch", 3), ("/design/new/srs", 4), ("/design/new/swdd", 3),
+                        ("/design/new/srs_trace", 3), ("/verify/new/ut", 5), ("/verify/new/it", 6)):
+        body = get(base + path)[1]
+        assert look(body) == "form" and body.count('"wb-step-no"') == steps, (path, body.count('"wb-step-no"'))
+        assert body.count("wb-actionbar") >= 1, path
+    assert look(get(base + "/integrate/new")[1]) == "form"           # its cards come after the branches are read
+    for path in ("/project", "/req/REQ-003", *(f"/{b}/{next(i for i in ids if i.startswith(p))}" for b, p in (
+            ("design", "DS-"), ("verify", "UT-"), ("integrate", "IN-")))):
+        assert look(get(base + path)[1]) == "loose", path
+    for path in ("/", "/stats"):
+        assert look(get(base + path)[1]) == "", path
+
+
+def test_several_versions_of_one_document_are_chosen_on_the_page(server):
+    """User request 2026-12-29: copies count once, a review checklist is left out, versions of one document wait for a
+    choice and the task cannot be submitted before."""
+    base, ids, _ = server
+    body = get(base + f"/design/new/srs?from={next(i for i in ids if i.startswith('DS-'))}&edit=1")[1]
+    for text in ("同一份文档有两个版本，请选一份", "两份都用", "1 处待确认", "另有 1 份相同副本，已合并", "没有采用：HSI_评审检查单.xlsx",
+                 "仍要采用", "必选资料", "可选资料", "项需要你处理"):
+        assert text in body, text
+
+
 def test_what_the_template_changed_and_the_structure_check_are_on_the_task_page(server):
     base, ids, _ = server
     body = get(base + "/design/DS-005")[1]                  # the finished SRS task of design_items
@@ -482,7 +521,7 @@ def test_scope_decisions_and_missing_files_are_decided_on_the_tab(server):
     open; a missing optional file is handled per row of the input table (TBD or 本期不涉及)."""
     base, _, _ = server
     body = get(base + "/design/new/sad")[1]
-    assert "范围决定（" in body and "项待确认" in body                     # AUTOSAR has no default
+    assert "范围决定" in body and "项待确认" in body and '"展开"' in body                     # AUTOSAR has no default
     assert "架构平台（是否采用 AUTOSAR）" in body
     assert "未找到 · 标 TBD（相关内容待补充）" in body and "未找到 · 本期不涉及" in body
     body = get(base + "/design/new/swdd")[1]
@@ -621,7 +660,7 @@ def test_project_documents_are_named_plainly_and_the_boards_read_them_from_proje
     assert [label for label, _ in projects.output_dirs({})] == ["软件详细设计", "软件单元测试", "软件集成测试"]
     sad = get(base + "/design/new/sad")[1]
     # the demo project is written in projects.yaml: committed, not registered by itself
-    for text in ("所属工程", "项目信息里没有登记", "去项目信息登记", "生成后不自动登记", "完成后提交到开发分支"):
+    for text in ("所属工程", "项目信息里没有登记", "去项目信息登记", "生成后不自动登记", "验收通过后提交到开发分支"):
         assert text in sad, text
     swdd = get(base + "/design/new/swdd")[1]
     assert "项目信息的软件详细设计目录" in swdd and "选择目录" not in swdd.split("项目根目录")[1].split("任务名称")[0]

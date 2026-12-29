@@ -396,7 +396,9 @@ def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: st
                 try:
                     doc.add_picture(path, width=picture_width(doc, path))
                     doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    if is_caption(mi.group(1)):
+                    below = next((x.strip() for x in lines[i + 1:] if x.strip()), "")
+                    own = CAPTION.match(below)           # the `Figure:` line under it is its caption: not a second one
+                    if is_caption(mi.group(1)) and not (own and own.group(1) == "Figure"):
                         cap = doc.add_paragraph(strip_inline(mi.group(1)), style=_named(doc, "Caption"))
                         cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 except Exception as e:

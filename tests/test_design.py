@@ -112,6 +112,14 @@ def test_scan_finds_inputs_with_the_skills_scripts_and_keeps_hand_picked_files(e
     assert "目录不存在" in scan("srs", tmp_path / "nope")["error"]
 
 
+def test_the_folder_a_project_lies_in_does_not_say_what_its_files_are(tmp_path):
+    root = project_dir(tmp_path / ".cache" / "HSI 架构计划")
+    for kind in ("srs", "sad"):
+        ins = scan(kind, root)["inputs"]
+        assert [Path(p).name for p in ins["comm_matrix"]] == ["CAN_Matrix.xlsx"], kind
+        assert [Path(p).name for p in ins["hsi"]] == ["端口定义.xlsx"], kind
+
+
 def test_the_chip_specification_is_required_for_software_requirements_only(env):
     """User request 2026-12-25: 芯片规格说明书 is a required input of the software requirements tasks."""
     h, root, store, flow, _ = env
@@ -123,6 +131,23 @@ def test_the_chip_specification_is_required_for_software_requirements_only(env):
     task = make_task(store, root, kind="srs")
     task["inputs"]["chip_spec"] = {"paths": [], "candidates": [], "source": ""}
     assert "缺少必需输入：芯片规格说明书" in problems_before_start(task)
+
+
+def test_hsi_and_the_communication_matrix_are_required_for_software_requirements_only(env):
+    """User request 2026-12-29. What must be there comes first; a document generated before the rule can still be
+    revised and exported, not generated again."""
+    h, root, store, flow, _ = env
+    assert dz.shown_inputs("srs", True, True)[:4] == ["system_req", "chip_spec", "hsi", "comm_matrix"]
+    assert dz.shown_inputs("srs", True, True)[-2:] == [k for k in input_keys("srs") if k.endswith("_template")]
+    for kind in ("sad", "swdd", dz.TRACE_ONLY):
+        assert not {"hsi", "comm_matrix"} & set(required_inputs(kind, True, True))
+    task = make_task(store, root, kind="srs")
+    assert problems_before_start(task) == []
+    for key in ("hsi", "comm_matrix"):
+        task["inputs"][key] = {"paths": [], "candidates": [], "source": ""}
+    missing = ["缺少必需输入：软硬件接口 HSI", "缺少必需输入：通信矩阵"]
+    assert problems_before_start(task) == dz.problems_before_resume(task, "gen_srs") == missing
+    assert dz.problems_before_resume(task, "revise") == dz.problems_before_resume(task, "export") == []
 
 
 def test_gaps_block_start_until_required_inputs_and_decisions_are_there(env):

@@ -73,3 +73,24 @@ def test_word_output_has_cover_revision_history_contents_and_the_forms_layout(tm
     assert captions == ["系统框图"]                                      # a generated name (diagram_01) is not a caption
     assert len(d.inline_shapes) == 2
     assert not any(w in xml for w in ("Ownership", "所有权", "有限公司"))   # no company identity in the output
+
+
+@pytest.mark.parametrize("skill", ["srs-generator", "sad-generator"])
+def test_a_picture_with_a_caption_line_gets_one_caption(tmp_path, skill):
+    import base64
+    import subprocess
+    import sys
+    import docx
+    from orchestrator.config import CODE_ROOT
+    (tmp_path / "a.png").write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+    md = tmp_path / "a.md"
+    md.write_text("# 文档\n\n# 1 引言\n\n![甲说明](a.png)\n\nFigure: 甲图 / Picture A\n\n![乙说明](a.png)\n\n正文。\n\n"
+                  "![丙说明](a.png)\n\nTable: 丙表 / Table C\n\n![丁说明](a.png)\n", encoding="utf-8")
+    script = next((CODE_ROOT / "skills" / skill / "scripts").glob("build_s*_docx.py"))
+    subprocess.run([sys.executable, str(script), str(md), "--out", str(tmp_path / "a.docx")], check=True, capture_output=True)
+    doc = docx.Document(str(tmp_path / "a.docx"))
+    said = [p.text for p in doc.paragraphs if p.style.name == "Caption"]
+    assert "甲说明" not in said and any("甲图" in x for x in said)
+    assert [x for x in said if "说明" in x] == ["乙说明", "丙说明", "丁说明"]      # no `Figure:` line under them: still their caption
+    assert len(doc.inline_shapes) == 4

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -341,61 +342,34 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                      missing: str = "未找到", hint: str = "") -> None:
             r = st["inputs"].get(key) or {}
             paths, cands = r.get("paths") or [], r.get("candidates") or []
-            with ui.element("tr"):
-                with ui.element("td"):
-                    ui.label(label + (" *" if required else "")).classes("font-bold wb-nowrap")
-                with ui.element("td"):
-                    if paths:
-                        ui.label(rel(paths[0])).classes("wb-small").style("color:var(--text);overflow-wrap:anywhere"
-                                                                           ).tooltip(paths[0])
-                    elif len(cands) > 1:
-                        async def chose(e: Any, k: str = key) -> None:
-                            rr = row(k)
-                            rr["paths"], rr["source"] = ([e.value] if e.value else []), ("脚本匹配" if e.value else "")
-                            if k == "sad":
-                                st["inputs"]["components"] = []
-                                await refresh_components()
-                            body.refresh()
-                        ui.select({"": f"{len(cands)} 个候选，请选择", **{c: rel(c) for c in cands}}, value="",
-                                  on_change=chose).props("outlined dense").classes("w-full")
-                    else:
-                        ui.label(missing).classes("wb-muted")
-                    if hint:
-                        ui.label(hint).classes("wb-small")
-                with ui.element("td"):
-                    if paths:
-                        src_ = r.get("source") or "手动选择"
-                        w.chip(src_, SOURCE_TONE.get(src_, "blue"))
-                    elif len(cands) > 1:
-                        w.chip("多个候选", "amber")
-                    else:
-                        w.chip("缺少必需" if required else "可选", "red" if required else "grey")
-                with ui.element("td"):
-                    with ui.row().classes("gap-1 no-wrap wb-actions"):
-                        w.btn("选择目录" if folder else ("更换文件" if paths else "选择文件"),
-                              lambda _=None, k=key, t=label, f=folder, ty=types: pick_into(k, f"选择{t}", f, ty), "link")
-                        if paths and not required:
-                            w.btn("不用", lambda _=None, k=key: (row(k).update(paths=[], source=""), body.refresh()), "link")
+
+            async def chose(e: Any) -> None:
+                rr = row(key)
+                rr["paths"], rr["source"] = ([e.value] if e.value else []), ("脚本匹配" if e.value else "")
+                body.refresh()
+            if paths:
+                src_ = r.get("source") or "手动选择"
+                summary, state = (lambda: w.file_text(rel(paths[0]), paths[0])), (src_, SOURCE_TONE.get(src_, "blue"))
+            elif len(cands) > 1:
+                summary = lambda: ui.select({"": f"{len(cands)} 个候选，请选择", **{c: rel(c) for c in cands}}, value="",
+                                            on_change=chose).props("outlined dense").classes("w-full")
+                state = ("待选择", "amber") if required else ("多个候选", "grey")
+            else:
+                summary, state = missing, ("缺少必需", "red") if required else ("可选", "grey")
+            actions = [("选择目录" if folder else ("替换所有" if paths else "选择文件"),
+                        lambda _=None: pick_into(key, f"选择{label}", folder, types))]
+            if paths and not required:
+                actions.append(("不用", lambda _=None: (row(key).update(paths=[], source=""), body.refresh())))
+            w.item(label, required=required, summary=summary, chip_=state, actions=actions, hint=hint,
+                   todo=required and not paths)
 
         def project_row(key: str, label: str, hint: str = "") -> None:
             """An input taken from 项目信息 (the registered SAD): shown, changed only there (user request 2026-12-23)."""
             paths = row(key).get("paths") or []
-            with ui.element("tr"):
-                with ui.element("td"):
-                    ui.label(label + " *").classes("font-bold wb-nowrap")
-                with ui.element("td"):
-                    if paths:
-                        ui.label(rel(paths[0])).classes("wb-small").style("color:var(--text);overflow-wrap:anywhere"
-                                                                           ).tooltip(paths[0])
-                    else:
-                        ui.label("项目信息里没有登记").classes("wb-warn")
-                    if hint:
-                        ui.label(hint).classes("wb-small")
-                with ui.element("td"):
-                    w.chip("项目信息" if paths else "缺少必需", "blue" if paths else "red")
-                with ui.element("td"):
-                    with ui.row().classes("gap-1 no-wrap wb-actions"):
-                        w.btn("在项目信息里修改" if paths else "去项目信息登记", lambda: ui.navigate.to("/project"), "link")
+            w.item(label, required=True, hint=hint, todo=not paths,
+                   summary=(lambda: w.file_text(rel(paths[0]), paths[0])) if paths else "项目信息里没有登记",
+                   chip_=("项目信息", "blue") if paths else ("缺少必需", "red"),
+                   actions=[("在项目信息里修改" if paths else "去项目信息登记", lambda _=None: ui.navigate.to("/project"))])
 
         def template_choices() -> None:
             """Several templates of one kind in the SWE.5 folder (two versions side by side): a person picks the one
@@ -411,17 +385,13 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     else:
                         chosen.pop(k, None)
                     body.refresh()
-                with ui.element("tr"):
-                    with ui.element("td"):
-                        ui.label(f"{vz.IT_DOC[key]}模板").classes("font-bold wb-nowrap")
-                    with ui.element("td"):
-                        ui.select({"": f"{len(files)} 份，请选择", **{f: Path(f).name for f in files}},
-                                  value=chosen.get(key) if chosen.get(key) in files else "",
-                                  on_change=pick).props("outlined dense").classes("w-full")
-                        ui.label("模板目录里同一类模板有多份").classes("wb-small")
-                    with ui.element("td"):
-                        w.chip("手动选择", "blue") if chosen.get(key) in files else w.chip("多个候选", "amber")
-                    ui.element("td")
+                now = chosen.get(key) if chosen.get(key) in files else ""
+
+                def choose(files: list[str] = files, now: str = now, pick: Any = pick) -> None:
+                    ui.select({"": f"{len(files)} 份，请选择", **{f: Path(f).name for f in files}}, value=now, on_change=pick
+                              ).props("outlined dense").classes("w-full")
+                w.item(f"{vz.IT_DOC[key]}模板", summary=choose, hint="模板目录里同一类模板有多份", todo=not now,
+                       chip_=("手动选择", "blue") if now else ("待选择", "amber"))
 
         def table(headers: tuple[str, ...]) -> Any:
             wrap = ui.element("div").classes("w-full overflow-auto")
@@ -434,11 +404,19 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                 ui.label(x)
             return t
 
+        @contextmanager
+        def scan_step(title: str, help_: str):
+            """The card of the inputs, with the scan button in its title row."""
+            with w.step(title, help=help_) as part:
+                with part.head:
+                    w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
+                yield part
+
         def ut_body() -> None:
             mods = row("modules")
             chosen = set(mods.get("paths") or [])
             cands = list(dict.fromkeys((mods.get("candidates") or []) + list(chosen)))
-            with w.section("模块与详细设计", "SWDD 取自项目信息的软件详细设计目录（"
+            with scan_step("模块与详细设计", "SWDD 取自项目信息的软件详细设计目录（"
                            + (rel(projects.abs_dir(cur, projects.swdd_dir(cur, st["root"], cur.get("target_branch") or "")))
                               if cur else "未设置") + "/<模块>/），没有的先到「设计 → 软件详细设计」生成；每个模块单独跑一次 agent"):
                 if cands:
@@ -455,8 +433,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                     ui.label(rel(p)).classes("wb-small").tooltip(p)
                                 with ui.element("td"):
                                     if sw.get("path"):
-                                        ui.label(rel(sw["path"])).classes("wb-small").style(
-                                            "color:var(--text);overflow-wrap:anywhere").tooltip(sw["path"])
+                                        w.file_text(rel(sw["path"]), sw["path"])
                                     elif len(sw.get("candidates") or []) > 1:
                                         ui.select({"": f"{len(sw['candidates'])} 份，请选择",
                                                    **{c: rel(c) for c in sw["candidates"]}},
@@ -480,7 +457,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     w.btn("添加模块目录", add_module, "outline", icon="add")
                     ui.label(f"已选 {len(chosen)} 个模块").classes("wb-small")
             s = st["settings"]
-            with w.section("覆盖目标", "模块已有 ut_spec.json 时沿用其中的安全等级和覆盖目标；这里的值用于新建的 ut_spec.json"):
+            with w.step("覆盖目标", help="模块已有 ut_spec.json 时沿用其中的安全等级和覆盖目标；这里的值用于新建的 ut_spec.json"):
                 with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
                     with w.labeled("安全等级", hint="决定是否做 MC/DC"):
                         ui.select({a: a if a == "QM" else f"ASIL {a}" for a in vz.ASIL}, value=s.get("asil", "QM"),
@@ -491,12 +468,12 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     with w.labeled("分支覆盖目标（%）"):
                         ui.number(value=s.get("branch", 100), min=0, max=100, step=5, format="%.0f",
                                   on_change=lambda e: s.update(branch=e.value or 0)).props("outlined dense").classes("w-full")
-            with w.section("策略与交付物", "HTML 报告总会生成；勾选 Excel 交付物时需要三份模板"):
-                with ui.row().classes("items-center gap-6"):
-                    ui.checkbox("HTML 报告（单元验证、静态验证）", value=True).props("disable")
-                    ui.checkbox("Excel 交付物（测试用例 / 测试报告 / 追溯矩阵）", value=bool(s.get("deliverables")),
-                                on_change=lambda e: (s.update(deliverables=bool(e.value)), body.refresh()))
-                with table(("资料名称", "文件", "来源 / 状态", "操作")):
+            with w.step("策略与交付物", help="HTML 报告总会生成；勾选 Excel 交付物时需要三份模板"):
+                with ui.element("div").classes("wb-tiles"):
+                    w.tile("HTML 报告", "单元验证、静态验证，总会生成", True).props("disable")
+                    w.tile("Excel 交付物", "测试用例、测试报告、追溯矩阵，需要三份模板", bool(s.get("deliverables"))
+                           ).on_value_change(lambda e: (s.update(deliverables=bool(e.value)), body.refresh()))
+                with ui.element("div").classes("wb-items"):
                     file_row("strategy", "软件单元验证策略", required=False, types=(("Word", "*.doc *.docx"),),
                              missing="未找到：按上面的安全等级和覆盖目标", hint="有策略文档时 agent 从中读取安全等级和覆盖目标")
                     if s.get("deliverables"):
@@ -504,8 +481,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                             file_row(f"tpl_{key}", label, required=True, types=(("Excel", "*.xls *.xlsx"),))
 
         def it_body() -> None:
-            with w.section("输入", "自动识别只用本地脚本，也可以直接选择"):
-                with table(("资料名称", "文件或目录", "来源 / 状态", "操作")):
+            with scan_step("输入", "自动识别只用本地脚本，也可以直接选择"):
+                with ui.element("div").classes("wb-items"):
                     project_row("sad", "软件架构设计", hint="swit 从中识别组件、接口、时序和状态机")
                     file_row("templates_dir", "SWE.5 模板目录", required=True, folder=True,
                              hint="放测试策略、用例、追溯矩阵、测试记录、回归测试记录、测试报告等模板的目录（按文档名称识别）")
@@ -514,7 +491,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                              missing="未选：资源类用例（ROM / RAM）标 TBD", hint="被测软件版本的目标机构建产物")
             comps_view()
             s = st["settings"]
-            with w.section("测试模式", "回归测试只输出回归测试记录和测试报告；检测到架构锚点变化时，agent 会提示改走架构变更"):
+            with w.step("测试模式", help="回归测试只输出回归测试记录和测试报告；检测到架构锚点变化时，agent 会提示改走架构变更"):
                 with ui.row().classes("w-full items-center gap-4"):
                     if row("sad").get("paths"):
                         w.chip(vz.MODE_TEXT.get(_mode(draft()), ""), "blue")
@@ -560,7 +537,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                         reg["defects"] = Path(c).as_posix()
                                         body.refresh()
                                 w.btn("选择文件", pick_defects, "link")
-            with w.section("文档信息", "作者、测试人员、评审人、批准人按项目根目录记住，下次预填"):
+            with w.step("文档信息", help="作者、测试人员、评审人、批准人按项目根目录记住，下次预填"):
                 with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
                     with w.labeled("被测软件版本 *"):
                         ui.input(placeholder="例如 V1.4.2", value=s.get("version", ""),
@@ -574,7 +551,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                         ui.select(vz.LANGUAGES, value=s.get("language", "zh"), on_change=lambda e: s.update(language=e.value)
                                   ).props("outlined dense").classes("w-full")
                 people = s.setdefault("people", {})
-                with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(4,1fr)"):
+                with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(2,1fr)"):
                     for k, label in vz.PEOPLE.items():
                         with w.labeled(label):
                             ui.input(placeholder="不填时文档里写【TBD】", value=people.get(k, ""),
@@ -586,7 +563,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             comps = st["inputs"].get("components") or []
             matched = sum(1 for c in comps if c.get("source") == "脚本匹配")
             left = sum(1 for c in comps if not c.get("dir") and c.get("source") != "不在范围")
-            with w.section("组件与源码目录",
+            with w.step("组件与源码目录", help=
                            "脚本按名字匹配（忽略大小写和 SWC_ 这类前缀）；匹配不上的选择源码目录，没有源码的组件（如供应商 MCAL）"
                            "选「不在本次范围」，测试时在边界打桩"):
                 if comps:
@@ -639,12 +616,12 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 return
             if st["error"]:
                 w.banner("脚本识别失败", st["error"] + "。可以重试，或逐项手动选择。", "red")
-            with ui.column().classes("w-full gap-5"):     # the refreshable's own container has no gap of its own
+            with ui.column().classes("w-full wb-steps"):     # the refreshable's own container has no gap of its own
                 ut_body() if kind == "ut" else it_body()
             actions.refresh()
 
         # ---------------------------------------------------------- the page
-        with w.page():
+        with w.page("form"):
             with ui.row().classes("w-full items-center gap-4 wb-taskbar"):
                 if base:
                     w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(f"/verify/{base['id']}"), icon="chevron_left")
@@ -656,52 +633,43 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                             "wb-tabs wb-kind-tabs").props("align=left no-caps inline-label"):
                         for k in ("ut", "it", "qt"):
                             ui.tab(k, vz.KIND_TITLE[k])
-                ui.space()
-                if kind != "qt":
-                    w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
             if kind == "qt":
                 qt_page()
                 return
-            with w.card("gap-5"):
-                with w.section("任务", first=True):
-                    with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
-                        with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
-                            w.project_picker(pname, locked=bool(editing))
-                        with w.labeled("项目根目录", "w-full col-span-2",
-                                       hint="所属工程的仓库，" + ("脚本从这里识别模块和模板" if kind == "ut"
-                                                                  else "脚本从这里识别模板、map 和源码目录")):
-                            w.readonly_box(st["root"] or "未设置工程")
-                        with w.labeled("任务名称"):
-                            title_in = ui.input(placeholder="例如：诊断模块", value=st["title"],
-                                                on_change=lambda e: st.update(title=e.value or "")).props(
-                                "outlined dense").classes("w-full")
-                    if kind in ("ut", "it"):
-                        ids = st["settings"].get("ids") or {}
-                        ok = projects.id_ready({"ids": ids})
-                        with w.labeled("ID 规则"):
-                            ui.label(f"{ids['product']} / {ids['project']}，新用例的编号如 {ids['product']}-"
-                                     f"{'SWUT' if kind == 'ut' else 'SWIT'}-{ids['project']}-"
-                                     f"{'<模块>' if kind == 'ut' else '<组件>'}-00001；已有用例保持原编号；在「项目信息」里修改" if ok else
-                                     "所属工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写"
-                                     ).classes("wb-small" if ok else "wb-small wb-warn")
-                body()
-                where = ("项目信息的软件单元测试目录；每个模块一个子目录：ut_spec.json、测试代码、报告和交付物都在里面，不会提交"
-                         if kind == "ut" else "项目信息的软件集成测试目录；swit_project.json、工作区 swit_ws/ 和交付物都在这里，不会提交")
-                with w.section("输出", "路径要改请到「项目信息」"):
-                    with w.labeled("输出目录", hint=where):
-                        w.readonly_box(st["out"] or "未设置工程")
-                    missing = tool_problems(kind)
-                    if missing:
-                        w.banner("缺少测试工具", "、".join(missing) + "。agent 运行时会失败，请先安装。", "amber")
-                ui.separator()
-                ui.label(("提交后按顺序给每个模块跑一次 agent；判定按整个模块。测试失败不算任务失败，结论记「未通过」并列出缺陷。")
-                         if kind == "ut" else
-                         "提交后 agent 按 swit 的流程跑到出交付物和发布门禁；转 SWE.6 的用例判 NA，不计入通过率。"
-                         ).classes("wb-muted")
-                with ui.row().classes("w-full justify-end items-center gap-3"):      # like the development pages
-                    if base:
-                        w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(f"/verify/{base['id']}"))
-                    actions()
+            with w.step("任务"):
+                with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(2,1fr)"):
+                    with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
+                        w.project_picker(pname, locked=bool(editing))
+                    with w.labeled("项目根目录",
+                                   hint="所属工程的仓库，" + ("脚本从这里识别模块和模板" if kind == "ut"
+                                                              else "脚本从这里识别模板、map 和源码目录")):
+                        w.readonly_box(st["root"] or "未设置工程")
+                    with w.labeled("任务名称"):
+                        title_in = ui.input(placeholder="例如：诊断模块", value=st["title"],
+                                            on_change=lambda e: st.update(title=e.value or "")).props(
+                            "outlined dense").classes("w-full")
+                    ids = st["settings"].get("ids") or {}
+                    with w.labeled("ID 规则", hint="新用例的编号格式，在「项目信息」里设置；已有用例保持原编号"):
+                        w.id_line(f"{ids.get('product')}-{'SWUT' if kind == 'ut' else 'SWIT'}-{ids.get('project')}-"
+                                  f"{'<模块>' if kind == 'ut' else '<组件>'}-00001", projects.id_ready({"ids": ids}),
+                                  lambda _=None: ui.navigate.to("/project"))
+            body()
+            where = ("项目信息的软件单元测试目录；每个模块一个子目录：ut_spec.json、测试代码、报告和交付物都在里面，不会提交"
+                     if kind == "ut" else "项目信息的软件集成测试目录；swit_project.json、工作区 swit_ws/ 和交付物都在这里，不会提交")
+            with w.step("输出"):
+                with w.labeled("输出目录", hint=where + "。路径要改请到「项目信息」"):
+                    w.readonly_box(st["out"] or "未设置工程")
+                missing = tool_problems(kind)
+                if missing:
+                    w.banner("缺少测试工具", "、".join(missing) + "。agent 运行时会失败，请先安装。", "amber")
+            ui.label(("提交后按顺序给每个模块跑一次 agent；判定按整个模块。测试失败不算任务失败，结论记「未通过」并列出缺陷。")
+                     if kind == "ut" else
+                     "提交后 agent 按 swit 的流程跑到出交付物和发布门禁；转 SWE.6 的用例判 NA，不计入通过率。"
+                     ).classes("wb-muted")
+            with w.action_bar():
+                if base:
+                    w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(f"/verify/{base['id']}"))
+                actions()
         if st["root"] and not base:
             ui.timer(0.1, do_scan, once=True)
 
@@ -883,7 +851,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         try:
             store().load(vid)
         except KeyError:
-            with w.page():
+            with w.page("loose"):
                 w.error_box(f"没有这个验证任务：{vid}")
             return
 
@@ -1002,7 +970,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                 ui.label(str(v)).classes("font-bold").style("overflow-wrap:anywhere")
                         work_open_button(w, t)
 
-        with w.page():
+        with w.page("loose"):
             body()
 
         def tick() -> None:

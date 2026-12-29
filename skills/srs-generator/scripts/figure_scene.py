@@ -225,6 +225,17 @@ def read_lines(path: Path) -> tuple[list[str], str]:
     return raw.replace("\r\n", "\n").split("\n"), "\r\n" if "\r\n" in raw else "\n"
 
 
+CAPTION_LINE = re.compile(r"\s*(Figure|图)\b")
+
+
+def picture_link(lines: list[str], after: int, end: int, name: str, path: str) -> str:
+    """The Markdown of the picture. Its alt text stays empty when a caption line follows: Word prints both, so the
+    figure would have two captions; without a caption line the name is the caption."""
+    following = next((x for x in lines[after:end] if x.strip()), "")
+    alt = "" if CAPTION_LINE.match(following) else name
+    return f"![{alt}]({path})"
+
+
 def place(srs: Path, name: str, section: re.Pattern, caption: str, suffix: str, source: str, mark: str,
           layout: Callable[[], tuple[Scene, float, float]], images: str = "", keep: bool = False) -> str:
     """Draw the figure `name` (PNG and .vsdx) unless the SRS shows the one of this very data (`mark`), and show it in the
@@ -236,6 +247,11 @@ def place(srs: Path, name: str, section: re.Pattern, caption: str, suffix: str, 
     old = srs.parent / shown[2] if shown and shown[2] else None
     ours = drawn_from(old) if old else ""
     if ours == mark and old.with_suffix(".vsdx").is_file():
+        link = picture_link(lines, shown[1], span[1], name, shown[2])
+        if lines[shown[0]].strip() == f"![{name}]({shown[2]})" != link:      # written before the alt text was left out
+            lines[shown[0]] = link
+            srs.write_bytes("\n".join(lines).replace("\n", eol).encode("utf-8"))
+            return f"{name}和{source}一致，不用重画；去掉了图片上和题注重复的文字"
         return f"{name}和{source}一致，不用重画"
     if not ours and shown and keep:
         return f"{source}没有变化，保留原来的{name}"
@@ -251,15 +267,16 @@ def place(srs: Path, name: str, section: re.Pattern, caption: str, suffix: str, 
     png.parent.mkdir(parents=True, exist_ok=True)
     draw_vsdx(scene, w, h, png.with_suffix(".vsdx"), name)
     draw_png(scene, w, h, png, mark)
-    link = f"![{name}]({png.relative_to(srs.parent).as_posix()})"
+    path = png.relative_to(srs.parent).as_posix()
     if shown:
-        lines[shown[0]:shown[1]] = [link]
+        lines[shown[0]:shown[1]] = [picture_link(lines, shown[1], span[1], name, path)]
     else:
         a, b = span
-        cap = next((i for i in range(a, b) if re.match(r"\s*(Figure|图)\b", lines[i])), None)
+        cap = next((i for i in range(a, b) if CAPTION_LINE.match(lines[i])), None)
         while cap is None and b > a and not lines[b - 1].strip():
             b -= 1
         at = b if cap is None else cap
+        link = f"![]({path})"
         lines[at:at] = [link, ""] if cap is not None else ["", link, "", f"Figure: {caption}"]
     srs.write_bytes("\n".join(lines).replace("\n", eol).encode("utf-8"))
     return f"已按{source}生成{name}：{png.as_posix()}（可编辑：{png.with_suffix('.vsdx').name}）"

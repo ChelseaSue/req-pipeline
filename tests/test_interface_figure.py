@@ -73,7 +73,7 @@ def test_the_figure_says_what_the_tables_say(tmp_path, mods):
     md = srs(tmp_path / "a.md")
     assert "已按输入输出表生成" in draw(md, "--images", "img")
     text = md.read_text(encoding="utf-8")
-    assert re.search(r"见下图。\n\n!\[功能间接口图\]\(img/功能间接口图\.png\)\n\nFigure: .*\n\n## 1\.2", text), text[:400]
+    assert re.search(r"见下图。\n\n!\[\]\(img/功能间接口图\.png\)\n\nFigure: .*\n\n## 1\.2", text), text[:400]
     vsdx = tmp_path / "img" / "功能间接口图.vsdx"
     texts, boxes, lines = visio.read(vsdx)
     pairs, _ = visio.connections(boxes, lines, list(FEATURES))
@@ -141,9 +141,29 @@ def test_a_drawing_made_by_hand_is_never_overwritten(tmp_path):
     md.write_bytes(md.read_bytes().replace(b"PIN_PWM", b"PIN_NEW"))
     draw(md, "--baseline", before)
     raw = md.read_bytes().decode("utf-8")
-    assert "![功能间接口图](pics/功能间接口图_按表生成.png)\r\n\r\nFigure: 功能间接口" in raw and "![图]" not in raw
+    assert "![](pics/功能间接口图_按表生成.png)\r\n\r\nFigure: 功能间接口" in raw and "![图]" not in raw
     assert "\n" not in raw.replace("\r\n", "")
     assert (img / "功能间接口图.png").read_bytes() == (img / "功能间接口图.vsdx").read_bytes() == b"by hand"
+
+
+def test_word_shows_one_caption_under_the_figure(tmp_path):
+    md = srs(tmp_path / "a.md")
+    draw(md)
+    new = md.read_text(encoding="utf-8")
+    assert "![](srs_images/功能间接口图.png)\n\nFigure:" in new
+    md.write_text(new.replace("![](srs", "![功能间接口图](srs"), encoding="utf-8")       # written by an earlier version
+    said = draw(md)
+    assert "不用重画" in said and "重复" in said and md.read_text(encoding="utf-8") == new
+    assert "重复" not in draw(md)
+    build = Path(srs_check.__file__).resolve().parents[1] / "skills" / "srs-generator" / "scripts" / "build_srs_docx.py"
+    out = tmp_path / "a.docx"
+    subprocess.run([sys.executable, str(build), str(md), "--out", str(out)], check=True, capture_output=True)
+    import docx
+    captions = [p.text for p in docx.Document(str(out)).paragraphs if p.style.name == "Caption" and "接口" in p.text]
+    assert len(captions) == 1 and captions[0].startswith("图"), captions
+    bare = srs(tmp_path / "b.md", section="![x](srs_images/x.png)\n\n说明文字\n")      # no caption line: the name is the caption
+    draw(bare)
+    assert "![功能间接口图](srs_images/" in bare.read_text(encoding="utf-8")
 
 
 def test_what_the_section_may_look_like(tmp_path):

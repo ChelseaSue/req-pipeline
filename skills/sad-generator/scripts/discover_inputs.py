@@ -109,7 +109,8 @@ def autosar_hints(root):
     """
     arxml, rte, bsw_dirs = [], [], set()
     for dirpath, dirnames, files in os.walk(root):
-        if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
+        # only the folders inside the project say what a file is, not the ones the project lies in
+        if any(seg.startswith(".") and seg != "." for seg in os.path.relpath(dirpath, root).split(os.sep)):
             continue
         for d in dirnames:
             if d.lower() in AUTOSAR_DIRS:
@@ -143,7 +144,8 @@ def main():
     found["sad_template"] = []
     found["sad_trace_template"] = []
     for dirpath, _, files in os.walk(root):
-        if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
+        # only the folders inside the project say what a file is, not the ones the project lies in
+        if any(seg.startswith(".") and seg != "." for seg in os.path.relpath(dirpath, root).split(os.sep)):
             continue
         for f in files:
             if f.startswith("~$") or f.endswith("_追溯清单.md"):   # an SRS's 追溯清单 is not a second SRS
@@ -151,7 +153,7 @@ def main():
             if os.path.splitext(f)[1].lower() not in DOC_EXTS and not is_code_marker(f):
                 continue
             full = os.path.join(dirpath, f)
-            cat = classify(full)
+            cat = classify(os.path.relpath(full, root))
             if cat:
                 found[cat].append(os.path.relpath(full, root))
 

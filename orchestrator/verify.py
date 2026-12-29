@@ -173,7 +173,7 @@ def find_templates(roots: list[Path], kinds: tuple[str, ...]) -> dict[str, list[
         if not r.is_dir():
             continue
         for p in _walk(r, (".xls", ".xlsx", ".doc", ".docx")):
-            if is_output(p):
+            if is_output(p, r):
                 continue
             k = dn.kind_of(p.name)
             if k in out and p.as_posix() not in out[k]:

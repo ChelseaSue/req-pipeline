@@ -91,13 +91,14 @@ def main():
     found["srs_template"] = []
     found["srs_trace_template"] = []
     for dirpath, _, files in os.walk(root):
-        if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
+        # only the folders inside the project say what a file is, not the ones the project lies in
+        if any(seg.startswith(".") and seg != "." for seg in os.path.relpath(dirpath, root).split(os.sep)):
             continue
         for f in files:
             if f.startswith("~$") or f.endswith("_追溯清单.md") or os.path.splitext(f)[1].lower() not in DOC_EXTS:
                 continue
             full = os.path.join(dirpath, f)
-            cat = classify(full)
+            cat = classify(os.path.relpath(full, root))
             if cat:
                 found[cat].append(os.path.relpath(full, root))
 

@@ -78,15 +78,14 @@ a{color:var(--primary)}
 
 /* side-by-side fields: a label that wraps to two lines must not push its box below the others' (user 2026-12-23) */
 .wb-fields{display:grid;gap:16px 24px;align-items:end}
-/* each field takes three rows of the grid (label / control / hint), shared across the columns: the boxes line up
-   whether or not a label wraps or a field has a hint */
-.wb-fields>.wb-field{display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:4px;align-content:start}
-.wb-fields>.wb-field>.wb-label{align-self:end}
-.wb-hint{line-height:1.4}
+/* each field takes two rows of the grid (label / control), shared across the columns: the boxes line up whether or
+   not a label wraps */
+.wb-fields>.wb-field{display:grid;grid-row:span 2;grid-template-rows:subgrid;row-gap:4px;align-content:start}
+.wb-fields>.wb-field>.wb-label-row{align-self:end}
+.wb-label-row{display:flex;align-items:center;gap:6px;margin-bottom:6px} .wb-label-row .wb-label{margin-bottom:0}
 /* parts of a card (wb.section) and an empty list */
 .wb-section-title{font-weight:700;font-size:16px;color:var(--primary);border-left:3px solid var(--primary);
   padding-left:8px;line-height:1.2}       /* one step above the field labels (14px, dark) */
-.wb-section-title+.wb-small{padding-left:11px;margin-top:4px}
 .wb-section-line{border-top:1px solid var(--line);padding-top:18px;margin-top:4px}
 .wb-empty{width:100%;border:1px dashed var(--line);border-radius:10px;padding:18px 20px;color:var(--muted);
   font-size:14px;text-align:center;background:var(--bg)}
@@ -230,4 +229,104 @@ a{color:var(--primary)}
 }
 .wb-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;width:100%}
 .wb-grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:16px 24px;width:100%}
+
+/* ---- roomy pages (user request 2026-12-29: the pages read crowded): new tasks, task details, 项目信息. The task list and
+   the statistics keep the dense look. What belongs together is close, parts are far apart; long explanations are behind
+   ?; building blocks in web_layout.py */
+.nicegui-content{overflow-x:clip}
+.wb-loose{gap:28px;font-size:16px;line-height:1.6;counter-reset:wb-step}
+.wb-loose.wb-form{max-width:1304px;padding-bottom:0}
+.wb-loose .wb-card{padding:32px 36px}
+.wb-loose .wb-card.gap-2{gap:14px} .wb-loose .wb-card.gap-3{gap:18px} .wb-loose .wb-card.gap-4{gap:24px}
+.wb-loose .wb-card.gap-5{gap:28px}
+.wb-loose .wb-label{font-size:15px} .wb-loose .wb-label-row{margin-bottom:8px;gap:8px}
+.wb-loose .wb-small{font-size:14px} .wb-loose .wb-help{font-size:19px}
+.wb-loose .wb-fields,.wb-loose .wb-grid-2,.wb-loose .wb-grid-4{gap:28px 40px}
+.wb-loose .q-field--outlined .q-field__control{min-height:50px;border-radius:10px;padding:0 18px}
+.wb-loose .q-field--dense .q-field__marginal{min-height:50px}
+.wb-loose .q-field__native,.wb-loose .q-field__input{font-size:16px}
+.wb-loose .q-textarea .q-field__native{padding-top:13px;padding-bottom:13px;min-height:96px}
+.wb-loose .wb-readonly{min-height:50px;border-radius:10px;padding:8px 18px;font-size:16px;overflow-wrap:anywhere}
+.wb-loose .wb-frow-label,.wb-loose .wb-frow-tag{min-height:50px} .wb-loose .wb-frow-label{font-size:15px}
+.wb-loose .wb-frow{margin-bottom:4px}
+.wb-loose .wb-taskbar .wb-tabs{border-bottom:0}                       /* the bar has its own line */
+.wb-loose .gap-5{gap:28px}                                             /* the two columns of a task page */
+.wb-loose .wb-frow .q-btn.wb-outline,.wb-loose .wb-field .q-btn.wb-soft,.wb-loose .wb-field .q-btn.wb-outline{min-height:50px;border-radius:10px}
+.wb-loose .wb-table td{padding:20px 16px} .wb-loose .wb-section-title{font-size:17px;color:var(--text)}
+.wb-loose .wb-section{gap:20px} .wb-loose .wb-section-line{padding-top:28px;margin-top:8px}
+
+/* a numbered card */
+.wb-loose .wb-step.wb-card{gap:26px}
+.wb-step-head{gap:14px;min-height:42px} .wb-step-title{font-size:20px;font-weight:700;line-height:1.3;white-space:nowrap}
+.wb-steps{gap:28px}                                  /* the cards of a refreshable */
+.wb-step-no{counter-increment:wb-step;width:30px;height:30px;border-radius:50%;background:var(--primary-soft);color:var(--primary);
+  font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;flex:none}
+.wb-step-no:before{content:counter(wb-step)}
+.wb-step-note{font-size:14px;color:var(--muted);min-width:0} .wb-step-note.wb-warn{color:#C2410C}
+.wb-step-body{gap:28px} .wb-step-body:not(:has(>*)){display:none}
+
+/* input items */
+.wb-inputs{display:flex;flex-direction:column;gap:34px;width:100%} .wb-group{width:100%}
+.wb-group-head{display:flex;align-items:center;gap:8px;width:100%;padding:0 0 14px;background:none;border:0;cursor:pointer;
+  color:var(--text);font:inherit;text-align:left}
+.wb-group-title{font-size:17px;font-weight:700} .wb-group-note{font-size:14px;color:var(--muted);margin-left:4px}
+.wb-arrow{width:24px;flex:none;color:var(--muted);transition:transform .15s} .wb-group-head .wb-arrow{font-size:24px}
+.q-btn.wb-arrow{min-height:24px!important;height:24px;padding:0!important}
+.wb-arrow.open{transform:rotate(90deg)}
+.wb-items{display:flex;flex-direction:column;gap:14px;width:100%}
+.wb-item{border:1px solid var(--line);border-radius:12px;background:#fff;width:100%} .wb-item.todo{border-color:#E9B95C}
+.wb-item-head{display:grid;grid-template-columns:24px 190px minmax(0,1fr) 122px minmax(140px,auto);column-gap:14px;align-items:center;
+  min-height:70px;padding:12px 22px 12px 16px}
+.wb-item-name{font-weight:700;display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
+.wb-item-sum{color:var(--muted);font-size:15px;min-width:0;overflow-wrap:anywhere}
+.wb-item-sum .chip{margin-top:8px}
+.wb-item-acts{display:flex;gap:14px;justify-content:flex-end}
+.wb-loose .wb-item .q-field--outlined .q-field__control{min-height:44px;padding:0 14px}
+.wb-loose .wb-item .q-field--dense .q-field__marginal{min-height:44px} .wb-loose .wb-item .q-field__native{font-size:15px}
+.wb-item-body{border-top:1px solid var(--line);padding:10px 22px 16px 54px}
+
+/* a file on two lines */
+.wb-file{display:flex;align-items:center;gap:14px;padding:14px 4px;border-bottom:1px solid var(--head);width:100%;text-align:left}
+.wb-item-body>.wb-file:last-child,.wb-ask>.wb-file:last-child{border-bottom:0}
+.wb-file-icon{color:#8FA0B8;font-size:22px;flex:none} .wb-file-text{flex:1;min-width:0}
+.wb-file-name{font-size:15px;line-height:1.5;color:var(--text);overflow-wrap:anywhere}
+.wb-file-dir{font-size:13.5px;line-height:1.5;color:var(--muted);margin-top:2px;display:flex;flex-wrap:wrap;gap:4px 10px;overflow-wrap:anywhere}
+.wb-copies{background:var(--head);border-radius:5px;padding:0 8px;font-size:12.5px;cursor:help}
+.wb-left-out{font-size:14px;color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:14px 4px 2px;
+  border-top:1px solid var(--head)}
+
+/* several versions of one document: a person chooses */
+.wb-ask{background:#FFFAF0;border:1px solid #F3D9A4;border-radius:10px;padding:4px 18px;margin:10px 0}
+.wb-ask-head{display:flex;align-items:center;gap:8px;color:var(--amber);font-weight:700;font-size:15px;padding:10px 0;
+  border-bottom:1px solid #F6E6C6}
+.wb-pick{background:none;border:0;border-bottom:1px solid #F6E6C6;cursor:pointer;font:inherit}
+.wb-pick:hover .wb-pick-dot,.wb-pick:focus-visible .wb-pick-dot{color:var(--primary)} .wb-pick-dot{font-size:22px;color:var(--muted);flex:none}
+.wb-pick:hover .wb-file-name{color:var(--primary)}
+
+/* a tick box as a card */
+.wb-tiles{display:grid;grid-template-columns:1fr 1fr;gap:20px 40px;width:100%}
+.wb-tile{border:1px solid var(--line);border-radius:12px;padding:14px 18px;width:100%}
+.wb-tile[aria-checked="true"]{border-color:var(--primary);background:#F5F8FF}
+.wb-tile .q-checkbox__label{font-weight:700;padding-left:10px;line-height:1.5} .wb-tile-note{font-weight:400;font-size:14px;color:var(--muted)}
+
+/* the files a task writes */
+.wb-outs{display:flex;flex-direction:column;gap:14px;width:100%}
+.wb-out{display:flex;align-items:center;gap:18px;border:1px solid var(--line);border-radius:12px;padding:16px 22px;width:100%}
+.wb-out-mark{width:42px;height:42px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;
+  flex:none;background:var(--grey-bg);color:var(--grey)}
+.wb-out-mark.word{background:var(--blue-bg);color:var(--blue)} .wb-out-mark.excel{background:var(--green-bg);color:var(--green)}
+.wb-out-mark.pdf{background:var(--red-bg);color:var(--red)}
+.wb-code{font-family:Consolas,"Courier New",monospace;font-size:15px;background:var(--head);border-radius:8px;padding:8px 16px;overflow-wrap:anywhere}
+
+/* what is left and the submit button, always in view; the white band runs across the page */
+.wb-actionbar{position:sticky;bottom:0;z-index:40;width:100%;display:flex;justify-content:flex-end;align-items:center;gap:20px;padding:16px 0;margin-top:4px}
+.wb-actionbar:before{content:"";position:absolute;top:0;bottom:0;left:-100vw;right:-100vw;background:#fff;border-top:1px solid var(--line);z-index:-1}
+.wb-actionbar .wb-warn{font-size:15px} .wb-actionbar .q-btn{min-height:46px;padding:0 26px}
+@media (max-width: 900px){
+  .wb-loose{gap:18px} .wb-loose .wb-card{padding:20px 18px}
+  .wb-loose .wb-fields,.wb-tiles{grid-template-columns:1fr!important} .wb-loose .wb-fields>.wb-field{grid-column:1/-1}
+  .wb-step-head{flex-wrap:wrap} .wb-item-head{grid-template-columns:24px minmax(0,1fr) auto;row-gap:10px}
+  .wb-item-sum,.wb-item-acts{grid-column:2/-1;grid-row:auto} .wb-item-state{grid-row:1;grid-column:3} .wb-item-acts{justify-content:flex-start}
+  .wb-item-body{padding-left:18px} .wb-out{flex-wrap:wrap}
+}
 """

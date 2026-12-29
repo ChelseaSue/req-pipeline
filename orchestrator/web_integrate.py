@@ -270,169 +270,131 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         def sad_row() -> None:
             """The SAD: 项目信息's, read-only (user request 2026-12-23)."""
             paths = row("sad").get("paths") or []
-            with ui.element("tr"):
-                with ui.element("td"):
-                    ui.label("软件架构设计 *").classes("font-bold wb-nowrap")
-                with ui.element("td"):
-                    if paths:
-                        ui.label(rel(paths[0])).classes("wb-small").style("color:var(--text);overflow-wrap:anywhere"
-                                                                           ).tooltip(paths[0])
-                    else:
-                        ui.label("项目信息里没有登记").classes("wb-warn")
-                    ui.label("按集成分支上的版本读取").classes("wb-small")
-                with ui.element("td"):
-                    w.chip("项目信息" if paths else "缺少必需", "blue" if paths else "red")
-                with ui.element("td"):
-                    with ui.row().classes("gap-1 no-wrap wb-actions"):
-                        w.btn("在项目信息里修改" if paths else "去项目信息登记", lambda: ui.navigate.to("/project"), "link")
+            w.item("软件架构设计", required=True, hint="按集成分支上的版本读取", todo=not paths,
+                   summary=(lambda: w.file_text(rel(paths[0]), paths[0])) if paths else "项目信息里没有登记",
+                   chip_=("项目信息", "blue") if paths else ("缺少必需", "red"),
+                   actions=[("在项目信息里修改" if paths else "去项目信息登记", lambda _=None: ui.navigate.to("/project"))])
 
         def file_row(key: str, label: str, *, required: bool, folder: bool = False, types: tuple = (),
                      missing: str = "未找到", hint: str = "") -> None:
             r = inp.get(key) or {}
             paths, cands = r.get("paths") or [], r.get("candidates") or []
-            with ui.element("tr"):
-                with ui.element("td"):
-                    ui.label(label + (" *" if required else "")).classes("font-bold wb-nowrap")
-                with ui.element("td"):
-                    if paths:
-                        ui.label(rel(paths[0])).classes("wb-small").style("color:var(--text);overflow-wrap:anywhere"
-                                                                           ).tooltip(paths[0])
-                    elif len(cands) > 1:
-                        async def chose(e: Any, k: str = key) -> None:
-                            rr = row(k)
-                            rr["paths"], rr["source"] = ([e.value] if e.value else []), ("脚本匹配" if e.value else "")
-                            if k == "sad":
-                                inp["components"] = []
-                                await refresh_components()
-                            body.refresh()
-                        ui.select({"": f"{len(cands)} 个候选，请选择", **{c: rel(c) for c in cands}}, value="",
-                                  on_change=chose).props("outlined dense").classes("w-full")
-                    else:
-                        ui.label(missing).classes("wb-muted")
-                    if hint:
-                        ui.label(hint).classes("wb-small")
-                with ui.element("td"):
-                    if paths:
-                        src_ = r.get("source") or "手动选择"
-                        w.chip(src_, SOURCE_TONE.get(src_, "blue"))
-                    else:
-                        w.chip("缺少必需" if required else "可选", "red" if required else "grey")
-                with ui.element("td"):
-                    with ui.row().classes("gap-1 no-wrap wb-actions"):
-                        w.btn("选择目录" if folder else ("更换文件" if paths else "选择文件"),
-                              lambda _=None, k=key, t=label, f=folder, ty=types: pick_into(k, f"选择{t}", f, ty), "link")
-                        if paths and not required:
-                            w.btn("不用", lambda _=None, k=key: (row(k).update(paths=[], source=""), body.refresh()), "link")
+
+            async def chose(e: Any) -> None:
+                rr = row(key)
+                rr["paths"], rr["source"] = ([e.value] if e.value else []), ("脚本匹配" if e.value else "")
+                body.refresh()
+            if paths:
+                src_ = r.get("source") or "手动选择"
+                summary, state = (lambda: w.file_text(rel(paths[0]), paths[0])), (src_, SOURCE_TONE.get(src_, "blue"))
+            elif len(cands) > 1:
+                summary = lambda: ui.select({"": f"{len(cands)} 个候选，请选择", **{c: rel(c) for c in cands}}, value="",
+                                            on_change=chose).props("outlined dense").classes("w-full")
+                state = ("待选择", "amber") if required else ("多个候选", "grey")
+            else:
+                summary, state = missing, ("缺少必需", "red") if required else ("可选", "grey")
+            actions = [("选择目录" if folder else ("替换所有" if paths else "选择文件"),
+                        lambda _=None: pick_into(key, f"选择{label}", folder, types))]
+            if paths and not required:
+                actions.append(("不用", lambda _=None: (row(key).update(paths=[], source=""), body.refresh())))
+            w.item(label, required=required, summary=summary, chip_=state, actions=actions, hint=hint,
+                   todo=required and not paths)
 
         def plain_row(key: str, label: str, folder: bool, missing: str, hint: str, types: tuple = ()) -> None:
             v = inp.get(key) or ""
-            with ui.element("tr"):
-                with ui.element("td"):
-                    ui.label(label).classes("font-bold wb-nowrap")
-                with ui.element("td"):
-                    ui.label(v or missing).classes("wb-small" if v else "wb-muted").tooltip(v)
-                    ui.label(hint).classes("wb-small")
-                with ui.element("td"):
-                    w.chip("手动选择" if v else "可选", "blue" if v else "grey")
-                with ui.element("td"):
-                    with ui.row().classes("gap-1 no-wrap wb-actions"):
-                        w.btn("选择目录" if folder else "选择文件",
-                              lambda _=None: pick_plain(key, f"选择{label}", folder, types), "link")
-                        if v:
-                            w.btn("不用", lambda _=None: (inp.update({key: ""}), body.refresh()), "link")
+            actions = [("选择目录" if folder else "选择文件", lambda _=None: pick_plain(key, f"选择{label}", folder, types))]
+            if v:
+                actions.append(("不用", lambda _=None: (inp.update({key: ""}), body.refresh())))
+            w.item(label, summary=(lambda: w.file_text(rel(v), v)) if v else missing, hint=hint, actions=actions,
+                   chip_=("手动选择", "blue") if v else ("可选", "grey"))
 
         def merge_card() -> None:
             refs_ = st["refs"]
             target = inp.get("target") or ""
-            with w.card("gap-4"):
-                with ui.row().classes("w-full items-center"):
-                    ui.label("合并").classes("wb-h2")
-                    ui.space()
+            with w.step("本次版本"):
+                with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(2,1fr)"):
+                    with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
+                        w.project_picker(name, locked=bool(editing))
+                    with w.labeled("工程仓库", hint="SAD 和集成测试目录取自这个工程的项目信息"):
+                        w.readonly_box(repo or "未设置工程")
+                    with w.labeled("目标分支", hint="合并进所属工程的开发分支；要合进别的分支，请把那个分支登记为工程"):
+                        w.readonly_box(target or "所属工程没有设置开发分支")
+                    with w.labeled("本次版本号 *", hint="合入后打成标签"):
+                        ui.input(placeholder="例如 V1.2.0", value=s.get("version", ""),
+                                 on_change=lambda e: (s.update(version=(e.value or "").strip()), actions.refresh())
+                                 ).props("outlined dense").classes("w-full")
+                    with w.labeled("文档版本", hint="写进页眉和修订记录"):
+                        ui.input(placeholder="V0.1", value=s.get("doc_version", "V0.1"),
+                                 on_change=lambda e: (s.update(doc_version=(e.value or "").strip()), actions.refresh())
+                                 ).props("outlined dense").classes("w-full")
+            with w.step("上个版本", help="变更范围、回归测试和交付文件都从这里算起"):
+                # the same columns as 本次版本, so the two parts line up
+                with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(2,1fr)"):
+                    with w.labeled("标签或分支 *"):
+                        async def set_base_ref(e: Any) -> None:
+                            inp["base_ref"] = e.value or ""
+                            inp["base_commit"] = ""
+                            await load_commits()
+                            body.refresh()
+                        cur = [inp["base_ref"]] if inp.get("base_ref") else []
+                        ui.select({r: r for r in cur + refs_["tags"] + refs_["local"] + refs_["remote"]},
+                                  value=inp.get("base_ref") or None, with_input=True, on_change=set_base_ref
+                                  ).props("outlined dense").classes("w-full")
+                    with w.labeled("提交 *"):
+                        opts_c = {c["sha"]: f"{c['short']} {c['date']} {c['subject'][:50]}" for c in st["commits"]}
+                        if inp.get("base_commit") and inp["base_commit"] not in opts_c:
+                            opts_c = {inp["base_commit"]: inp["base_commit"][:10], **opts_c}
+                        ui.select(opts_c,
+                                  value=inp.get("base_commit") or None,
+                                  on_change=lambda e: (inp.update(base_commit=e.value or ""), actions.refresh())
+                                  ).props("outlined dense").classes("w-full")
+            reqs = backend.store().all()
+            with w.step("要合并的分支", help="按顺序合并；预检逐个和目标分支试合并，不改动任何分支，分支之间的冲突在合并时由 agent 自动解决") as part:
+                with part.head:
                     w.btn("预检", do_preview, icon="fact_check")
-                with w.section("本次版本", first=True):
-                    with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
-                        with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
-                            w.project_picker(name, locked=bool(editing))
-                        with w.labeled("工程仓库", "w-full col-span-2", hint="SAD 和集成测试目录取自这个工程的项目信息"):
-                            w.readonly_box(repo or "未设置工程")
-                        with w.labeled("目标分支", hint="合并进所属工程的开发分支；要合进别的分支，请把那个分支登记为工程"):
-                            w.readonly_box(target or "所属工程没有设置开发分支")
-                        with w.labeled("本次版本号 *", hint="合入后打成标签"):
-                            ui.input(placeholder="例如 V1.2.0", value=s.get("version", ""),
-                                     on_change=lambda e: (s.update(version=(e.value or "").strip()), actions.refresh())
-                                     ).props("outlined dense").classes("w-full")
-                        with w.labeled("文档版本", hint="写进页眉和修订记录"):
-                            ui.input(placeholder="V0.1", value=s.get("doc_version", "V0.1"),
-                                     on_change=lambda e: (s.update(doc_version=(e.value or "").strip()), actions.refresh())
-                                     ).props("outlined dense").classes("w-full")
-                with w.section("上个版本", "变更范围、回归测试和交付文件都从这里算起"):
-                    # the same three columns as 本次版本, so the two parts line up
-                    with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
-                        with w.labeled("标签或分支 *"):
-                            async def set_base_ref(e: Any) -> None:
-                                inp["base_ref"] = e.value or ""
-                                inp["base_commit"] = ""
-                                await load_commits()
-                                body.refresh()
-                            cur = [inp["base_ref"]] if inp.get("base_ref") else []
-                            ui.select({r: r for r in cur + refs_["tags"] + refs_["local"] + refs_["remote"]},
-                                      value=inp.get("base_ref") or None, with_input=True, on_change=set_base_ref
-                                      ).props("outlined dense").classes("w-full")
-                        with w.labeled("提交 *", "w-full col-span-2"):
-                            opts_c = {c["sha"]: f"{c['short']} {c['date']} {c['subject'][:50]}" for c in st["commits"]}
-                            if inp.get("base_commit") and inp["base_commit"] not in opts_c:
-                                opts_c = {inp["base_commit"]: inp["base_commit"][:10], **opts_c}
-                            ui.select(opts_c,
-                                      value=inp.get("base_commit") or None,
-                                      on_change=lambda e: (inp.update(base_commit=e.value or ""), actions.refresh())
-                                      ).props("outlined dense").classes("w-full")
-                reqs = backend.store().all()
-                with w.section("要合并的分支", "按顺序合并；预检逐个和目标分支试合并，不改动任何分支，分支之间的冲突在合并时由 agent 自动解决"):
-                    if inp["branches"]:
-                        pv = {r["ref"]: r for r in st["preview"] or []}
-                        with table(("顺序", "分支", "关联任务", "预检", "操作")):
-                            for i, ref in enumerate(inp["branches"]):
-                                it = iz.linked_items(reqs, ref)
-                                p = pv.get(ref)
-                                with ui.element("tr"):
-                                    with ui.element("td"):
-                                        ui.label(str(i + 1))
-                                    with ui.element("td"):
-                                        ui.label(ref).classes("font-bold wb-nowrap")
-                                    with ui.element("td"):
-                                        ui.label(f"{it['id']} {it['title']}" if it else "—").classes("wb-small")
-                                    with ui.element("td"):
-                                        if p is None:
-                                            ui.label("点「预检」查看").classes("wb-muted")
-                                        elif not p["ok"]:
-                                            w.chip("分支不存在", "red")
+                if inp["branches"]:
+                    pv = {r["ref"]: r for r in st["preview"] or []}
+                    with table(("顺序", "分支", "关联任务", "预检", "操作")):
+                        for i, ref in enumerate(inp["branches"]):
+                            it = iz.linked_items(reqs, ref)
+                            p = pv.get(ref)
+                            with ui.element("tr"):
+                                with ui.element("td"):
+                                    ui.label(str(i + 1))
+                                with ui.element("td"):
+                                    ui.label(ref).classes("font-bold wb-nowrap")
+                                with ui.element("td"):
+                                    ui.label(f"{it['id']} {it['title']}" if it else "—").classes("wb-small")
+                                with ui.element("td"):
+                                    if p is None:
+                                        ui.label("点「预检」查看").classes("wb-muted")
+                                    elif not p["ok"]:
+                                        w.chip("分支不存在", "red")
+                                    else:
+                                        ui.label(f"比目标多 {p['ahead']} 个提交，上个版本以来 {p['since_base']} 个"
+                                                 ).classes("wb-small")
+                                        if p["conflicts"]:
+                                            w.chip(f"与目标冲突 {len(p['conflicts'])} 个文件", "amber")
+                                            ui.label("、".join(p["conflicts"][:5])).classes("wb-small")
                                         else:
-                                            ui.label(f"比目标多 {p['ahead']} 个提交，上个版本以来 {p['since_base']} 个"
-                                                     ).classes("wb-small")
-                                            if p["conflicts"]:
-                                                w.chip(f"与目标冲突 {len(p['conflicts'])} 个文件", "amber")
-                                                ui.label("、".join(p["conflicts"][:5])).classes("wb-small")
-                                            else:
-                                                w.chip("与目标无冲突", "green")
-                                    with ui.element("td"):
-                                        with ui.row().classes("gap-1 no-wrap wb-actions"):
-                                            w.btn("上移", lambda _=None, r=ref: move(r, -1), "link")
-                                            w.btn("下移", lambda _=None, r=ref: move(r, 1), "link")
-                                            w.btn("移除", lambda _=None, r=ref: remove_branch(r), "link")
-                    else:
-                        ui.label("还没有选择分支。工作台开发任务留下的临时分支会标出对应的需求 / 问题。").classes("wb-empty")
-                    opts = {r: r + (f"（{it['id']} {it['title'][:20]}）" if (it := iz.linked_items(reqs, r)) else "")
-                            for r in refs_["local"] + refs_["remote"] if r != target and r not in inp["branches"]}
-                    with ui.select({"": "添加分支…", **opts}, value="", with_input=True,
-                                   on_change=lambda e: add_branch(e.value)).props("outlined dense").classes("w-full"
-                                                                                                         ).add_slot("prepend"):
-                        ui.icon("add").classes("text-primary")
+                                            w.chip("与目标无冲突", "green")
+                                with ui.element("td"):
+                                    with ui.row().classes("gap-1 no-wrap wb-actions"):
+                                        w.btn("上移", lambda _=None, r=ref: move(r, -1), "link")
+                                        w.btn("下移", lambda _=None, r=ref: move(r, 1), "link")
+                                        w.btn("移除", lambda _=None, r=ref: remove_branch(r), "link")
+                else:
+                    ui.label("还没有选择分支。工作台开发任务留下的临时分支会标出对应的需求 / 问题。").classes("wb-empty")
+                opts = {r: r + (f"（{it['id']} {it['title'][:20]}）" if (it := iz.linked_items(reqs, r)) else "")
+                        for r in refs_["local"] + refs_["remote"] if r != target and r not in inp["branches"]}
+                with ui.select({"": "添加分支…", **opts}, value="", with_input=True,
+                               on_change=lambda e: add_branch(e.value)).props("outlined dense").classes("w-full"
+                                                                                                     ).add_slot("prepend"):
+                    ui.icon("add").classes("text-primary")
 
         def it_card() -> None:
-            with w.card("gap-4"):
-                with ui.row().classes("w-full items-center no-wrap"):
-                    ui.label("集成测试（swit）").classes("wb-h2")
-                    ui.space()
+            with w.step("集成测试（swit）") as part:
+                with part.head:
                     # 跳过集成测试 (user request 2026-12-23): the step passes without running swit
                     ui.switch(iz.FLOW_OPTIONS["skip_it"], value=bool(s.get("skip_it")),
                               on_change=lambda e: (s.update(skip_it=bool(e.value)), body.refresh()))
@@ -441,7 +403,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                              + iz.IT_SKIPPED + "」。").classes("wb-muted")
                     return
                 with w.section("输入资料", "有上个版本的测试记录：只对变更点做回归（SAD 有变化时走架构变更）；没有：全部用例都跑", first=True):
-                    with table(("资料名称", "文件或目录", "来源 / 状态", "操作")):
+                    with ui.element("div").classes("wb-items"):
                         sad_row()
                         file_row("templates_dir", "SWE.5 模板目录", required=True, folder=True,
                                  hint="测试策略、用例、追溯矩阵、测试记录、回归测试记录、测试报告等模板（按文档名称识别）")
@@ -490,7 +452,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 note = (f"新的集成测试用例按 ID 规则编号，如 {ids['product']}-SWIT-{ids['project']}-<组件>-00001"
                         if projects.id_ready({"ids": ids}) else "")
                 with w.section("文档信息", note):
-                    with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(5,1fr)"):
+                    with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(2,1fr)"):
                         with w.labeled("交付语言"):
                             ui.select(vz.LANGUAGES, value=s.get("language", "zh"), on_change=lambda e: s.update(language=e.value)
                                       ).props("outlined dense").classes("w-full")
@@ -502,10 +464,9 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
 
         def deliver_card() -> None:
             folder = inp.get("deliver_templates") or ""
-            with w.card("gap-4"):
-                ui.label("发布与交付").classes("wb-h2")
+            with w.step("发布与交付"):
                 with w.section("交付文件", first=True):
-                    with table(("资料名称", "文件或目录", "来源 / 状态", "操作")):
+                    with ui.element("div").classes("wb-items"):
                         plain_row("deliver_templates", "交付文件模板目录", True, "未选：用内置的版本发布说明和软件移交单（Markdown）",
                                   "含「大版本」「小版本」两个子目录，各放一套交付文件（软件移交单、提测检查单、版本发布管理表……），"
                                   "由 swit 的交付模式填写")
@@ -533,7 +494,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                                     ui.label(f"{Path(x['file']).name}（{x['why']}）").classes("wb-small wb-muted")
                     rv = inp.setdefault("release_versions", {})
                     with w.section("版本信息", "只填有变化的项，空着的沿用上个版本交付文件里的值（列进待确认）"):
-                        with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
+                        with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(2,1fr)"):
                             for k, label in iz.VERSION_FIELDS:
                                 with w.labeled(label):
                                     ui.input(placeholder=(f"默认等于版本号 {s.get('version') or ''}" if k == "software"
@@ -562,12 +523,13 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                     ui.spinner()
                     ui.label("正在读取分支和扫描集成测试输入…").classes("wb-muted")
                 return
-            merge_card()
-            it_card()
-            deliver_card()
+            with ui.column().classes("w-full wb-steps"):     # the refreshable has no gap of its own
+                merge_card()
+                it_card()
+                deliver_card()
             actions.refresh()
 
-        with w.page():
+        with w.page("form"):
             if base:                    # no page title: the tab above says it (user request 2026-12-23)
                 with ui.row().classes("w-full items-center gap-4 wb-taskbar"):
                     w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(f"/integrate/{base['id']}"), icon="chevron_left")
@@ -575,7 +537,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             ui.label("提交后自动按顺序合并（冲突由 agent 解决）→ 编译 → 合并后代码变了的模块重跑单元测试 → 集成测试 → "
                      "编译发布文件 → 整理交付文件，然后等你确认；确认后才合入目标分支、打版本标签并推送。目标分支在确认前不受影响。"
                      ).classes("wb-muted")
-            with ui.row().classes("w-full justify-end items-center gap-3"):
+            with w.action_bar():
                 actions()
         ui.timer(0.1, load, once=True)
 
@@ -605,7 +567,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         try:
             store().load(iid)
         except KeyError:
-            with w.page():
+            with w.page("loose"):
                 w.error_box(f"没有这个集成任务：{iid}")
             return
 
@@ -867,7 +829,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                     for n in docs.get("notes") or []:
                         ui.label(n).classes("wb-small wb-muted")
 
-        with w.page():
+        with w.page("loose"):
             body()
 
         def tick() -> None:

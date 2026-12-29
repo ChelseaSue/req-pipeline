@@ -31,7 +31,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects, srs_check
+from orchestrator import control, gitops, input_files, projects, srs_check
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.models import run_fields
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
@@ -115,8 +115,9 @@ INPUTS: dict[str, dict[str, Any]] = {
                   "hint": "项目里有代码时自动识别。SRS：以系统需求、TSR、安全机制表为准，代码只补充它们没写明的内容；SAD：逻辑、参数以代码为准。不一致的地方列在任务页"},
     "product_req": {"label": "产品需求", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "product_req", "sad": "product_req"},
                     "multi": True},
-    "hsi": {"label": "软硬件接口 HSI", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "hsi", "sad": "hsi"}, "multi": True},
-    "comm_matrix": {"label": "通信矩阵", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "comm_matrix", "sad": "comm_matrix"},
+    # HSI and the communication matrix: required for software requirements (user request 2026-12-29), optional for the SAD
+    "hsi": {"label": "软硬件接口 HSI", "docs": ("srs", "sad"), "required": ("srs",), "cats": {"srs": "hsi", "sad": "hsi"}, "multi": True},
+    "comm_matrix": {"label": "通信矩阵", "docs": ("srs", "sad"), "required": ("srs",), "cats": {"srs": "comm_matrix", "sad": "comm_matrix"},
                     "multi": True, "hint": "支持 CAN、LIN 及 Excel 矩阵"},
     "peripheral": {"label": "外设参数", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "peripheral", "sad": "peripheral"},
                    "multi": True},
@@ -333,8 +334,10 @@ def shown_inputs(kind: str, trace: bool, word: bool = False) -> list[str]:
     Word is."""
     if is_trace(kind):
         return input_keys(kind)
-    return [k for k in input_keys(kind) if (trace or not INPUTS[k].get("trace_only"))
+    keys = [k for k in input_keys(kind) if (trace or not INPUTS[k].get("trace_only"))
             and (word or not INPUTS[k].get("word_only"))]
+    first = required_inputs(kind, word)              # what must be there comes first (templates keep their place)
+    return sorted(keys, key=lambda k: k not in first)
 
 
 def doc_names():
@@ -423,17 +426,24 @@ def _skipped(rel: str) -> bool:
 CHAINED = ("srs", "sad_doc")        # a design step's input that an earlier design step writes into aspice/swe.N
 
 
-def is_output(path: str | Path) -> bool:
+def is_output(path: str | Path, root: str | Path | None = None) -> bool:
     """A file the workbench wrote (aspice/swe.N/..., the 集成 board's aspice/release/<版本>/...) or one of the
     skills' caches (.template/ ...). Their names look like inputs (a deliverable "...-Trace the matrix-SWE.5.xlsx" was
     taken for a communication matrix, the converted template copies under aspice/swe.3/<module>/.template/ for the 037
     form; demo-fw run, 2026-12-20; the integration test deliverables copied into aspice/release/V1.0.0/集成测试/ for
-    the SWE.5 template folder, integration demo, 2026-12-21)."""
+    the SWE.5 template folder, integration demo, 2026-12-21). A dot folder counts only below `root`: the project itself
+    may lie in one (2026-12-29)."""
     p = Path(path).as_posix().lower()
-    return bool(re.search(r"(^|/)aspice/(swe\.\d|release)(/|$)", p) or re.search(r"(^|/)\.[^/]+/", p))
+    return bool(re.search(r"(^|/)aspice/(swe\.\d|release)(/|$)", p) or re.search(r"(^|/)\.[^/]+/", _below(p, root)))
 
 
-def drop_outputs(found: dict[str, list[str]]) -> dict[str, list[str]]:
+def _below(path: str, root: str | Path | None) -> str:
+    """The part of a path below `root` (the whole path when it is not in there)."""
+    r = Path(root).as_posix().lower().rstrip("/") + "/" if root else ""
+    return path[len(r):] if r and path.lower().startswith(r) else path
+
+
+def drop_outputs(found: dict[str, list[str]], root: str | Path | None = None) -> dict[str, list[str]]:
     """The scan's candidates without the workbench's own files; the inputs one design step hands to the next (an SRS
     for the SAD, a SAD for the SWDD) keep their Markdown source, not the rendered copy or the Word file made
     from it."""
@@ -441,10 +451,10 @@ def drop_outputs(found: dict[str, list[str]]) -> dict[str, list[str]]:
     for key, paths in found.items():
         keep = []
         for p in paths:
-            if not is_output(p):
+            if not is_output(p, root):
                 keep.append(p)
             elif key in CHAINED and p.lower().endswith(".md") and not p.lower().endswith(".rendered.md") \
-                    and "/." not in Path(p).as_posix():
+                    and "/." not in "/" + _below(Path(p).as_posix(), root):
                 keep.append(p)
         out[key] = keep
     return out
@@ -485,6 +495,20 @@ def find_modules(root: str | Path, roots: list[str] | None = None) -> list[str]:
     return [(root / m).as_posix() for m in mods]
 
 
+def _found(out: dict[str, list[str]], root: Path, autosar: str = "") -> dict[str, Any]:
+    """The result of a scan: the workbench's own files dropped, one file per document content (input_files.py).
+    "notes" says per row which copies, versions and check lists there were."""
+    out, notes = drop_outputs(out, root), {}
+    for key, paths in out.items():
+        spec = INPUTS[key]
+        if spec.get("dir") or len(paths) < 1:
+            continue
+        t = input_files.tidy(paths, checklists=not (spec.get("trace_only") or spec.get("word_only")))
+        out[key] = t["keep"]
+        notes[key] = {k: t[k] for k in ("copies", "left_out") + (("groups",) if spec.get("multi") else ()) if t[k]}
+    return {"inputs": pick_forms(out), "notes": {k: v for k, v in notes.items() if v}, "autosar": autosar, "error": ""}
+
+
 def _scan_swdd(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
     """软件详细设计: the modules and the SAD to check against. The module roots and the SAD of the project are used
     when the root is the project's own folder."""
@@ -509,7 +533,7 @@ def _scan_swdd(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
         out["swdd_template"] = [(root / f).as_posix() for f in files if dn.kind_of(f) == "swdd_form"]
     except OSError:
         pass
-    return {"inputs": pick_forms(drop_outputs(out)), "autosar": "", "error": ""}
+    return _found(out, root)
 
 
 def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -560,7 +584,7 @@ def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> 
         if INPUTS[key].get("dir"):
             dirs = sorted(out[key], key=len)
             out[key] = [d for d in dirs if not any(d != o and d.startswith(o.rstrip("/") + "/") for o in dirs)]
-    return {"inputs": pick_forms(drop_outputs(out)), "autosar": autosar, "error": ""}
+    return _found(out, root, autosar)
 
 
 def find_code_root(root: Path, kind: str, found: list[str]) -> list[str]:
@@ -592,12 +616,20 @@ def _scan_swdd_trace(root: Path, project: dict[str, Any] | None) -> dict[str, An
                             and not dn.kinds_of(f) == ["swdd_trace"] and "/." not in f"/{f}"]
     except OSError as e:
         return {"inputs": out, "autosar": "", "error": f"识别详细设计文档失败：{e}"}
-    return {"inputs": out, "autosar": "", "error": base.get("error", "")}
+    if base.get("error"):
+        return {"inputs": out, "autosar": "", "error": base["error"]}
+    # the other rows were tidied in _scan_swdd; the workbench's own SWDDs (aspice/swe.3) stay: here they are the input
+    t = input_files.tidy(out["swdd_docs"])
+    out["swdd_docs"] = t["keep"]
+    notes = {k: t[k] for k in ("copies", "left_out", "groups") if t[k]}
+    return {"inputs": out, "notes": {**(base.get("notes") or {}), **({"swdd_docs": notes} if notes else {})},
+            "autosar": "", "error": ""}
 
 
-def merge_scan(old: dict[str, Any], found: dict[str, list[str]]) -> dict[str, Any]:
+def merge_scan(old: dict[str, Any], found: dict[str, list[str]], notes: dict[str, Any] | None = None) -> dict[str, Any]:
     """New input rows from a scan, keeping hand-picked files (rule: a rescan keeps manual choices). A row with one
-    candidate selects it; with several, a person picks (no guessing between versions)."""
+    candidate selects it; with several, a person picks (no guessing between versions). `notes`: the scan's copies,
+    versions and check lists per row."""
     rows = {}
     for key, cands in found.items():
         prev = (old or {}).get(key) or {}
@@ -605,10 +637,18 @@ def merge_scan(old: dict[str, Any], found: dict[str, list[str]]) -> dict[str, An
         if prev.get("source") in ("手动选择", "工程引用") and prev.get("paths"):
             rows[key] = {**prev, "candidates": cands}
             continue
+        extra = dict((notes or {}).get(key) or {})
+        taken = [p for p in prev.get("taken") or [] if p in extra.get("left_out", [])]     # 仍要采用: still taken
+        if taken:
+            extra["left_out"] = [p for p in extra["left_out"] if p not in taken]
+            extra["taken"] = taken
+        if prev.get("both"):
+            extra["both"] = prev["both"]
         multi = INPUTS[key].get("multi") and not INPUTS[key].get("pick")     # modules: one by default, never all
         left = [c for c in cands if c not in removed]
-        paths = list(left) if (multi and left) else (left[:1] if len(left) == 1 else [])
-        rows[key] = {"paths": paths, "candidates": cands, "source": "脚本匹配" if paths else "", "removed": removed}
+        paths = (list(left) if (multi and left) else (left[:1] if len(left) == 1 else [])) + taken
+        rows[key] = {"paths": paths, "candidates": cands, "source": "脚本匹配" if paths else "", "removed": removed,
+                     **extra}
     return rows
 
 
@@ -703,11 +743,21 @@ def problems_before_start(task: dict[str, Any]) -> list[str]:
             out.append(f"请确认：{r['label']}")
         elif r["kind"] == "decision" and r["choice"] == "decision" and not r["text"].strip():
             out.append(f"请填写决策：{r['label']}")
+        if r["kind"] == "input":                       # which version: a person decides (2026-12-29)
+            for files in input_files.open_groups((task.get("inputs") or {}).get(r["key"]) or {}).values():
+                out.append(f"{r['label']}：{input_files.group_text(files)}（{Path(files[0]).name}）")
     for key, row in (task.get("inputs") or {}).items():
         for p in row.get("paths") or []:
             if not Path(p).exists():
                 out.append(f"{INPUTS.get(key, {}).get('label', key)} 的文件已不存在，请重新选择：{p}")
     return out
+
+
+def problems_before_resume(task: dict[str, Any], step: str) -> list[str]:
+    """The same for a run that goes on at `step`. 按意见修改 and 校验与输出 work on a document already generated: an input
+    that became required after it was generated does not stop them (HSI and 通信矩阵, 2026-12-29)."""
+    out = problems_before_start(task)
+    return [x for x in out if not x.startswith("缺少必需输入")] if step in ("revise", "export") else out
 
 
 # ------------------------------------------------------------------ remembered scope decisions
@@ -1412,7 +1462,7 @@ class DesignFlow:
                 self._fail(task, to, problem)
                 return f"{task['id']}: queued -> failed"
             bind_project(task, p)
-            problems = [x for x in problems_before_start(task) if "多个候选" not in x]
+            problems = [x for x in problems_before_resume(task, to) if "多个候选" not in x]
             if problems:
                 self._fail(task, to, f"项目信息不满足这个设计任务（以分支 {p.get('target_branch')} 的内容为准）："
                            + "；".join(problems))
@@ -2247,7 +2297,7 @@ class DesignFlow:
         if task["status"] != "failed":
             raise ActionError(f"{did} 不是生成失败状态")
         step = task.get("failed_step") or first_step(task["kind"])
-        problems = problems_before_start(task)
+        problems = problems_before_resume(task, step)
         if problems:
             raise ActionError("；".join(problems))
         self._go(task, step, f"重试：从「{STATUS_LABEL.get(step, step)}」开始")

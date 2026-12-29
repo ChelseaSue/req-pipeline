@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestrator import design as dz
-from orchestrator import folder_picker, projects
+from orchestrator import folder_picker, input_files, projects
 from orchestrator import webdata as wd
 
 SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "工程引用": "green", "步骤传递": "blue", "上次使用": "blue"}
@@ -214,7 +214,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             # no 交付格式 choice any more
             "word": not dz.is_trace(kind), "trace": bool(base.get("trace")) if base else bool(trace),
             "inputs": dict(base.get("inputs") or {}) if base else {}, "error": "", "autosar": "", "busy": False,
-            "prefix": base.get("prefix", "") if base else "", "remember": True, "scope_box": None,
+            "prefix": base.get("prefix", "") if base else "", "remember": True, "scope_box": None, "fold": {},
             "ids": projects.id_scheme(base) if base else {},
             "version": (base.get("version") or "V0.1") if base else "V0.1",
             "targets": {}, "auto": {"title": "", "prefix": ""}}   # what the page filled in itself
@@ -268,7 +268,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             inputs_table.refresh()
             res = await run.io_bound(dz.scan, kind, st["root"], cur)
             st["busy"], st["error"], st["autosar"] = False, res["error"], res["autosar"]
-            st["inputs"] = dz.merge_scan(st["inputs"], res["inputs"])
+            st["inputs"] = dz.merge_scan(st["inputs"], res["inputs"], res.get("notes"))
             bind()                                    # the SRS / SAD rows: 项目信息's, not what the scan found
             for key, path in dz.remembered_templates(backend.home).items():   # company forms live outside the project
                 row = st["inputs"].get(key)
@@ -306,8 +306,16 @@ def register_design_pages(backend: Any, w: Any) -> None:
             if spec.get("pick"):                      # a module folder the scan did not find: add it to the choices
                 row["candidates"] = list(dict.fromkeys((row.get("candidates") or []) + [p]))
                 row["paths"] = list(dict.fromkeys((row.get("paths") or []) + [p]))
-            else:
-                row["paths"] = (row.get("paths") or []) + [p] if add and spec.get("multi") else [p]
+            elif add and spec.get("multi"):
+                st["inputs"][key], said = await run.io_bound(input_files.add, row, p)
+                if said:
+                    ui.notify(said, type="info")
+                st["fold"][key] = True
+                inputs_table.refresh()
+                return
+            else:                                     # 替换所有: this one file, nothing left of the scan's versions
+                row = st["inputs"][key] = {"paths": [p], "candidates": row.get("candidates") or [],
+                                                 "removed": row.get("removed") or []}
             row["source"] = "手动选择"
             inputs_table.refresh()
 
@@ -316,6 +324,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
             row = st["inputs"].setdefault(key, {"paths": [], "candidates": [], "source": ""})
             row["paths"], row["source"] = list(value or []), "手动选择"
             pick_chip.refresh()
+            required = set(dz.required_inputs(kind, st["word"], st["trace"]))
+            input_note(sum(left_in(k, required) for _, _, keys in input_groups() for k in keys))
             actions.refresh()
 
         def choose_candidate(key: str, value: str) -> None:
@@ -407,9 +417,105 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     if probs:
                         ui.tooltip(tip).classes("wb-pre text-sm")
 
+        def go_project() -> None:
+            ui.navigate.to("/project")
+
+        def update(key: str, new_row: dict[str, Any], keep_open: bool = True) -> None:
+            st["inputs"][key] = new_row
+            if keep_open:
+                st["fold"][key] = True
+            inputs_table.refresh()
+
+        def row_files(key: str, row: dict[str, Any]) -> None:
+            """The files of a row: what still has to be chosen first, then what is used, then what was left out."""
+            left = input_files.open_groups(row)
+            copies = row.get("copies") or {}
+            for g, files in left.items():
+                w.ask_version(input_files.group_text(files), [(rel(p), p, [rel(c) for c in copies.get(p, [])]) for p in files],
+                              lambda p, k=key, g=g: update(k, input_files.choose(st["inputs"][k], g, p)),
+                              lambda k=key, g=g: update(k, input_files.use_all(st["inputs"][k], g)))
+            waiting = {p for files in left.values() for p in files}
+            for p in row.get("paths") or []:
+                if p in waiting:
+                    continue
+                g, files = input_files.group_of(row, p)
+
+                def again(g: str = g, n: int = len(files)) -> None:
+                    w.btn("改选版本", lambda _=None: update(key, input_files.reopen(st["inputs"][key], g)), "link").tooltip(
+                        f"这份文档有 {n} 个版本")
+                w.file_line(rel(p), p, [rel(c) for c in copies.get(p, [])], lambda k=key, q=p: remove_input(k, q),
+                            again if g else None)
+            for p in row.get("left_out") or []:
+                with ui.element("div").classes("wb-left-out"):
+                    ui.label(f"没有采用：{Path(p).name}（评审检查单）").tooltip(p)
+                    w.btn("仍要采用", lambda _=None, k=key, q=p: update(k, input_files.take(st["inputs"][k], q)), "link")
+
+        def input_item(key: str, required: set[str]) -> None:
+            spec, row = dz.INPUTS[key], st["inputs"].get(key) or {}
+            paths, cands = row.get("paths") or [], row.get("candidates") or []
+            needed = key in required
+            if spec.get("pick"):
+                pick_row(key, spec, row, paths, cands, needed)
+                return
+            # read-only: 项目信息's (user request 2026-12-23); 只生成追溯矩阵 starts from it, may change it
+            if key in dz.PROJECT_INPUTS and not trace_only:
+                project_row(key, spec, paths, needed)
+                return
+            # optional, nothing found, no fixed consequence: TBD or 本期不涉及, chosen per row (user decision 2026-12-19)
+            choosable = (not paths and len(cands) <= 1 and not needed and not dz.missing_text(kind, key) and kind != "swdd")
+            choice = dz.input_choice(st["decisions"], key)       # 功能安全设计要求: HARA decided here
+            left = input_files.open_groups(row)
+            hint, summary, state = spec.get("hint", "") if not trace_only else "", "", None
+            if paths:
+                src_ = row.get("source") or "手动选择"
+                state = ((f"{len(left)} 处待确认", "amber") if left else
+                         (src_ if len(paths) == 1 else f"已选 {len(paths)} 份", SOURCE_TONE.get(src_, "blue")))
+                asked = sum(len(v) for v in left.values())
+                summary = (f"找到 {len(paths)} 份不同的文件，其中 {asked} 份需要选版本" if left else
+                           Path(paths[0]).name if len(paths) == 1 else f"采用 {len(paths)} 份")
+            elif len(cands) > 1:
+                summary = lambda: ui.select(
+                    {"": f"{len(cands)} 个候选，请选择", **{c: rel(c) for c in cands}}, value="",
+                    on_change=lambda e: choose_candidate(key, e.value)).props("outlined dense").classes("w-full")
+                state = ("待选择", "amber") if needed else ("多个候选", "grey")
+            elif choosable:
+                summary = lambda: ui.select(
+                    {"tbd": "未找到 · 标 TBD（相关内容待补充）", "na": "未找到 · 本期不涉及"}, value=choice,
+                    on_change=lambda e: set_choice(key, e.value, table=True)).props("outlined dense").classes("w-full")
+                state = ("标 TBD", "amber") if choice == "tbd" else ("本期不涉及", "grey")
+            elif dz.missing_text(kind, key) and not needed:
+                summary, state = f"未找到：{dz.missing_text(kind, key)}", ("可选", "grey")
+            else:
+                summary = "项目信息里没有登记，请选择文件" if key in dz.PROJECT_INPUTS and trace_only else "未找到"
+                state = ("缺少必需", "red") if needed else ("可选", "grey")
+            multi = bool(spec.get("multi"))
+            what = "选择目录" if spec.get("dir") else ("替换所有" if paths else "选择文件")
+            actions = ([("添加", lambda _=None: pick_input(key, add=True))] if multi and paths else []) + [
+                (what, lambda _=None: pick_input(key),
+                 "清空这一行，换成新选的一份；只加一份请点「添加」" if multi and paths else "")]
+            has_files = bool(paths or row.get("left_out"))
+            w.item(spec["label"], required=needed, summary=summary, chip_=state, actions=actions, hint=hint,
+                   body=(lambda: row_files(key, row)) if has_files else None, open_=bool(left),
+                   todo=bool(left) or (needed and not paths), fold=st["fold"], key=key)
+
+        def input_groups() -> list[tuple[str, str, list[str]]]:
+            """(key, title, rows): what must be there, what may be, and the company forms."""
+            shown = dz.shown_inputs(kind, st["trace"], st["word"])
+            required = set(dz.required_inputs(kind, st["word"], st["trace"]))
+            forms = [k for k in shown if dz.INPUTS[k].get("word_only") or dz.INPUTS[k].get("trace_only")]
+            rest = [k for k in shown if k not in forms]
+            return [("must", "必选资料", [k for k in rest if k in required]),
+                    ("may", "可选资料", [k for k in rest if k not in required]), ("forms", "模板", forms)]
+
+        def left_in(key: str, required: set[str]) -> bool:
+            """Something in this row is still up to the person before the task can be submitted."""
+            row = st["inputs"].get(key) or {}
+            return bool(input_files.open_groups(row)) or (key in required and not row.get("paths"))
+
         @ui.refreshable
         def inputs_table() -> None:
             if st["busy"]:
+                input_note("")
                 with ui.row().classes("items-center gap-3"):
                     ui.spinner()
                     ui.label("正在用脚本扫描目录…").classes("wb-muted")
@@ -417,111 +523,43 @@ def register_design_pages(backend: Any, w: Any) -> None:
             if st["error"]:
                 w.banner("脚本识别失败", st["error"] + "。可以重试，或逐项手动选择文件。", "red")
             required = set(dz.required_inputs(kind, st["word"], st["trace"]))
-            with ui.element("div").classes("w-full overflow-auto"):
-                with ui.element("table").classes("wb-table"):
-                    with ui.element("tr"):
-                        for h in ("资料名称", "文件或目录", "来源 / 状态", "操作"):
-                            with ui.element("th"):
-                                ui.label(h)
-                    if kind == "joint":
-                        with ui.element("tr"):
-                            with ui.element("td"):
-                                ui.label("软件需求规范 SRS *").classes("font-bold")
-                            with ui.element("td"):
-                                ui.label("自动引用本次生成的 SRS")
-                            with ui.element("td"):
-                                w.chip("步骤传递", "blue")
-                            with ui.element("td"):
-                                ui.label("—")
-                    for key in dz.shown_inputs(kind, st["trace"], st["word"]):
-                        spec, row = dz.INPUTS[key], st["inputs"].get(key) or {}
-                        paths, cands = row.get("paths") or [], row.get("candidates") or []
-                        if spec.get("pick"):
-                            pick_row(key, spec, row, paths, cands, key in required)
-                            continue
-                        # read-only: 项目信息's (user request 2026-12-23); 只生成追溯矩阵 starts from it, may change it
-                        if key in dz.PROJECT_INPUTS and not trace_only:
-                            project_row(key, spec, paths, key in required)
-                            continue
-                        # optional, nothing found, no fixed consequence: TBD or 本期不涉及, chosen per row (user
-                        # decision 2026-12-19)
-                        choosable = (not paths and len(cands) <= 1 and key not in required
-                                     and not dz.missing_text(kind, key) and kind != "swdd")
-                        choice = dz.input_choice(st["decisions"], key)   # 功能安全设计要求: HARA decided here
-                        with ui.element("tr"):
-                            with ui.element("td"):
-                                ui.label(spec["label"] + (" *" if key in required else "")).classes("font-bold wb-nowrap")
-                            with ui.element("td"):
-                                if paths:
-                                    for p in paths:
-                                        with ui.row().classes("items-center gap-1 no-wrap"):
-                                            ui.label(rel(p)).classes("wb-small").style(
-                                                "color:var(--text);overflow-wrap:anywhere").tooltip(p)
-                                            ui.button(icon="close", on_click=lambda _=None, k=key, q=p: remove_input(k, q)
-                                                      ).props("flat round dense size=xs").classes("wb-remove").tooltip("移除这个文件")
-                                elif len(cands) > 1:
-                                    ui.select({"": f"{len(cands)} 个候选，请选择", **{c: c for c in cands}}, value="",
-                                              on_change=lambda e, k=key: choose_candidate(k, e.value)).props(
-                                        "outlined dense").classes("w-full")
-                                elif choosable:
-                                    ui.select({"tbd": "未找到 · 标 TBD（相关内容待补充）", "na": "未找到 · 本期不涉及"},
-                                              value=choice, on_change=lambda e, k=key: set_choice(k, e.value, table=True)
-                                              ).props("outlined dense").classes("w-full").style("min-width:260px")
-                                    if spec.get("hint"):
-                                        ui.label(spec["hint"]).classes("wb-small")
-                                elif dz.missing_text(kind, key) and key not in required:
-                                    ui.label(f"未找到：{dz.missing_text(kind, key)}").classes("wb-muted")
-                                    if spec.get("hint") and not trace_only:   # the text above says it
-                                        ui.label(spec["hint"]).classes("wb-small")
-                                elif trace_only:      # the hints are about generating (the SAD of an SWDD: a deviation check)
-                                    ui.label("项目信息里没有登记，请选择文件" if key in dz.PROJECT_INPUTS else "未找到"
-                                             ).classes("wb-muted")
-                                else:
-                                    ui.label(spec.get("hint") or "未找到").classes("wb-muted")
-                            with ui.element("td"):
-                                if paths:
-                                    src_ = row.get("source") or "手动选择"
-                                    w.chip(src_ if not spec.get("multi") or len(paths) == 1 else f"已选 {len(paths)} 份",
-                                           SOURCE_TONE.get(src_, "blue"))
-                                elif len(cands) > 1:
-                                    w.chip("多个候选", "amber")
-                                elif choosable:
-                                    w.chip("标 TBD" if choice == "tbd" else "本期不涉及",
-                                           "amber" if choice == "tbd" else "grey")
-                                elif key not in required:
-                                    w.chip("可选", "grey")
-                                else:
-                                    w.chip("缺少必需", "red")
-                            with ui.element("td"):
-                                with ui.row().classes("gap-1 no-wrap wb-actions"):
-                                    what = "选择目录" if spec.get("dir") else ("更换文件" if paths else "选择文件")
-                                    w.btn(what, lambda _=None, k=key: pick_input(k), "link")
-                                    if spec.get("multi") and paths:
-                                        w.btn("添加", lambda _=None, k=key: pick_input(k, add=True), "link")
+            groups = input_groups()
+            input_note(sum(left_in(k, required) for _, _, keys in groups for k in keys))
+            with ui.element("div").classes("wb-inputs"):
+                for gkey, title, keys in groups:
+                    if not keys and not (gkey == "must" and kind == "joint"):
+                        continue
+                    n = sum(left_in(k, required) for k in keys)
+                    without = sum(1 for k in keys if not (st["inputs"].get(k) or {}).get("paths"))
+                    note = f"{len(keys)} 项 · " + (f"{n} 项需要你处理" if n else "已就绪" if not without else
+                                                  f"{without} 项按内置版式生成" if gkey == "forms" else f"{without} 项没有选择文件")
+                    # forms are folded while nothing is left to do there
+                    with w.group(title, note, st["fold"], f"group-{gkey}" + ("-todo" if n else ""), bool(n) or gkey != "forms"):
+                        if gkey == "must" and kind == "joint":
+                            w.item("软件需求规范 SRS", required=True, summary="自动引用本次生成的 SRS", chip_=("步骤传递", "blue"))
+                        for key in keys:
+                            input_item(key, required)
             if st["autosar"]:
                 ui.label(f"脚本发现 AUTOSAR 迹象：{st['autosar']}（在下方「范围决定」里确认是否采用 AUTOSAR）"
                          ).classes("wb-small")
             scope.refresh()
             actions.refresh()
 
+        def input_note(n: Any) -> None:
+            """What is left to do, beside the title 输入文档."""
+            label = st.get("input_note")
+            if label is None:
+                return
+            label.text = "" if n == "" else f"{n} 项需要你处理" if n else "已就绪"
+            label.classes(add="wb-warn") if n else label.classes(remove="wb-warn")
+
         def project_row(key: str, spec: dict[str, Any], paths: list[str], required_: bool) -> None:
             """An input taken from 项目信息 (the registered SRS / SAD): shown, changed only there."""
-            with ui.element("tr"):
-                with ui.element("td"):
-                    ui.label(spec["label"] + (" *" if required_ else "")).classes("font-bold wb-nowrap")
-                with ui.element("td"):
-                    if paths:
-                        ui.label(rel(paths[0])).classes("wb-small").style("color:var(--text);overflow-wrap:anywhere"
-                                                                           ).tooltip(paths[0])
-                    else:
-                        ui.label("项目信息里没有登记" + ("" if required_ else "：不核对")).classes(
-                            "wb-warn" if required_ else "wb-muted")
-                with ui.element("td"):
-                    w.chip("项目信息" if paths else ("缺少必需" if required_ else "可选"),
-                           "blue" if paths else ("red" if required_ else "grey"))
-                with ui.element("td"):
-                    with ui.row().classes("gap-1 no-wrap wb-actions"):
-                        w.btn("在项目信息里修改" if paths else "去项目信息登记", lambda: ui.navigate.to("/project"), "link")
+            w.item(spec["label"], required=required_, todo=required_ and not paths, hint=spec.get("hint", ""),
+                   summary=(lambda: w.file_text(rel(paths[0]), paths[0])) if paths else
+                   "项目信息里没有登记" + ("" if required_ else "：不核对"),
+                   chip_=("项目信息", "blue") if paths else ("缺少必需", "red") if required_ else ("可选", "grey"),
+                   actions=[("在项目信息里修改" if paths else "去项目信息登记", lambda _=None: go_project())])
 
         def on_branch(path: str) -> bool:
             """A file of the project as the development branch has it (the repository folder may be elsewhere)."""
@@ -536,34 +574,48 @@ def register_design_pages(backend: Any, w: Any) -> None:
 
         @ui.refreshable
         def outputs() -> None:
-            """Where the documents go: 项目信息's (read-only, user decisions 2026-12-23)."""
+            """The files the task writes (user decision 2026-12-29: one line each); where they go is 项目信息's
+            (read-only, user decisions 2026-12-23)."""
             branch = cur.get("target_branch") or ""
-            if trace_only:
-                xlsx = dz.trace_path({**draft(), "title": st["title"] or dz.KIND_TITLE[kind]}, base_doc).as_posix()
-                named = {"srs": "文件名跟随所选的软件需求文档", "sad": "文件名跟随所选的软件架构文档",
-                         "swdd": "放在项目信息的软件详细设计目录，文件名用文档前缀"}[base_doc]
-                with w.labeled(dz.KIND_TITLE[kind]):
-                    w.readonly_box(f"{rel(xlsx)}：按追溯矩阵模板生成，{named}；已有的改前备份")
-            for d in () if trace_only else dz.docs_of(kind):
-                out = st["output"].get(d) or ""
-                if d == "swdd":
-                    text = f"{rel(out) or out}/<模块>/：项目信息的软件详细设计目录；已有的原地更新，改前备份"
-                elif st["targets"].get(d):
-                    text = f"{rel(st['targets'][d])}：更新项目信息登记的这份文档，改前备份；同名 Word 覆盖"
-                else:
-                    names = dz.out_names({'title': st['title'] or dz.KIND_TITLE[kind]}, d)
+            d_ = {**draft(), "title": st["title"] or dz.KIND_TITLE[kind]}
+
+            def xlsx() -> None:
+                p = dz.trace_path(d_, base_doc).as_posix()
+                named = {"srs": "文件名跟随软件需求文档", "sad": "文件名跟随软件架构文档", "swdd": "文件名用文档前缀"}[base_doc]
+                w.out_file(rel(p), f"追溯矩阵，按模板生成，{named}", *state(on_branch(p)))
+
+            def state(there: bool) -> tuple[str, str]:
+                return ("更新已有文件，改前备份", "blue") if there else ("新建", "grey")
+            with ui.element("div").classes("wb-outs"):
+                for d in () if trace_only else dz.docs_of(kind):
+                    out = st["output"].get(d) or ""
+                    target = st["targets"].get(d)
+                    if d == "swdd":
+                        base_ = rel(out) or out
+                        prefix = st["prefix"] or pname or "<前缀>"
+                        name = f"{base_}/<模块>/{prefix}_<模块>_Software_Detailed_Design_Document_EN"
+                        w.out_file(f"{name}.docx", "每个模块一份，项目信息的软件详细设计目录", "已有的更新，改前备份", "blue")
+                        w.out_file(f"{name}.md", "Word 由它生成，改文档改它", "已有的更新，改前备份", "blue")
+                        continue
+                    names = dz.out_names(d_, d)
+                    folder = Path(target).parent.as_posix() if target else out
+                    md, docx = (f"{folder}/{names[x]}" for x in ("md", "docx"))
                     # a document already there is updated, a Word file converted first (user decision 2026-12-26);
                     # judged on the development branch, which the task checks out
-                    there = ("已有这份文档：在它的基础上更新，改前备份；" if on_branch(f"{out}/{names['md']}") else
-                             "已有同名 Word 文档：先转成 Markdown，再在它的基础上更新，Word 重新生成（改前备份）；"
-                             if on_branch(f"{out}/{names['docx']}") else "")
-                    text = (f"{rel(out) or out}/{names['md']}（和同名 .docx）：" + there
-                            + ("项目信息里还没有登记；工程写在 projects.yaml 里，生成后不自动登记，请手动更新"
-                               if pname in backend.handwritten() else "项目信息里还没有登记，生成后自动登记"))
-                with w.labeled(dz.DOC_NAME[d]):
-                    w.readonly_box(text)
-            ui.label(f"完成后提交到开发分支 {branch}，工程有远程时推送；备份在任务的运行目录。路径要改请到「项目信息」。"
-                     if branch else "路径要改请到「项目信息」。").classes("wb-small")
+                    has_md, has_docx = bool(target) or on_branch(md), on_branch(docx)
+                    w.out_file(rel(docx), dz.DOC_NAME[d], *(("由 Markdown 重新生成，改前备份", "blue") if has_docx else state(False)))
+                    w.out_file(rel(md), "Word 由它生成，改文档改它", *(
+                        state(True) if has_md else ("由已有 Word 转换后更新", "blue") if has_docx else state(False)))
+                    if not target:
+                        ui.label("项目信息里还没有登记；工程写在 projects.yaml 里，生成后不自动登记，请手动更新"
+                                 if pname in backend.handwritten() else "项目信息里还没有登记，生成后自动登记").classes("wb-small")
+                if st["trace"]:
+                    xlsx()
+            with ui.row().classes("items-center gap-1"):
+                ui.label((f"验收通过后提交到开发分支 {branch}，工程有远程时推送；备份在任务的运行目录。" if branch else "")
+                         + "输出位置在").classes("wb-small")
+                w.btn("项目信息", lambda _=None: go_project(), "link")
+                ui.label("里修改。").classes("wb-small")
 
         @ui.refreshable
         def pick_chip(key: str = "modules") -> None:
@@ -577,35 +629,27 @@ def register_design_pages(backend: Any, w: Any) -> None:
         def pick_row(key: str, spec: dict[str, Any], row: dict[str, Any], paths: list[str], cands: list[str],
                      required_: bool) -> None:
             """软件详细设计's modules: a multiple choice of the module folders found, plus 添加目录."""
-            with ui.element("tr"):
-                with ui.element("td"):
-                    ui.label(spec["label"] + (" *" if required_ else "")).classes("font-bold wb-nowrap")
-                with ui.element("td").style("min-width:360px"):
-                    opts = {c: rel(c) for c in dict.fromkeys(cands + paths)}
-                    if opts:
-                        ui.select(opts, multiple=True, value=paths, with_input=True,
-                                  on_change=lambda e, k=key: set_picked(k, e.value)).props(
-                            'outlined dense use-chips placeholder="选择模块"').classes("w-full")
-                    else:
-                        ui.label("没有识别到模块，可以手动添加模块目录").classes("wb-muted")
-                with ui.element("td"):
-                    pick_chip(key)
-                with ui.element("td"):
-                    with ui.row().classes("gap-1 no-wrap wb-actions"):
-                        w.btn("添加目录", lambda _=None, k=key: pick_input(k, add=True), "link")
+            opts = {c: rel(c) for c in dict.fromkeys(cands + paths)}
+            w.item(spec["label"], required=required_, hint=spec.get("hint", ""), chip_=None,
+                   summary=(lambda: (ui.select(opts, multiple=True, value=paths, with_input=True,
+                                               on_change=lambda e, k=key: set_picked(k, e.value)).props(
+                       'outlined dense use-chips placeholder="选择模块"').classes("w-full").on("popup-hide", lambda: inputs_table.refresh()),
+                                     pick_chip(key))) if opts else
+                   "没有识别到模块，可以手动添加模块目录", todo=not paths,
+                   actions=[("添加目录", lambda _=None, k=key: pick_input(k, add=True))])
 
         def scope_rows() -> list[dict[str, Any]]:
             return [r for r in dz.gap_rows(draft()) if r["kind"] == "decision"]
 
         def scope_head() -> None:
-            """The folded section's title: how many decisions, how many still to settle."""
+            """Beside the card's title: how many decisions, how many still to settle."""
             box = st["scope_box"]
             if box is None:
                 return
             rows = scope_rows()
             left = [r for r in rows if not r["choice"] or (r["choice"] == "decision" and not (r["text"] or "").strip())]
-            box.text = f"范围决定（{len(rows)} 项" + (f"，{len(left)} 项待确认）" if left else "，已全部指定）")
-            box.props(f'header-class="{"wb-warn font-bold" if left else "font-bold"}"')
+            box.text = f"{len(rows)} 项，" + (f"{len(left)} 项待确认" if left else "已全部指定")
+            box.classes(add="wb-warn") if left else box.classes(remove="wb-warn")
 
         @ui.refreshable
         def scope() -> None:
@@ -614,29 +658,21 @@ def register_design_pages(backend: Any, w: Any) -> None:
             if not has_scope:
                 return
             scope_head()
-            ui.label("标 TBD 的内容会在文档里注明待补充，选「本期不涉及」的记为 NA，决策写进架构决策记录。"
-                     "预填的是这个根目录上次的选择。").classes("wb-small")
-            with ui.element("div").classes("w-full overflow-auto"):
-                with ui.element("table").classes("wb-table"):
-                    with ui.element("tr"):
-                        for h in ("决策项", "处理方式", "说明"):
-                            with ui.element("th"):
-                                ui.label(h)
-                    for r in scope_rows():
-                        with ui.element("tr"):
-                            with ui.element("td"):
-                                ui.label(r["label"]).classes("font-bold wb-nowrap")
-                            with ui.element("td").style("min-width:300px"):
-                                opts = {"tbd": "标 TBD", "na": "本期不涉及", "decision": "填写决策"}
-                                ui.select({"": "请选择", **opts} if not r["choice"] else opts, value=r["choice"],
-                                          on_change=lambda e, k=r["key"]: set_choice(k, e.value)).props(
-                                    "outlined dense").classes("w-full")
-                                if r["choice"] == "decision":
-                                    ui.input(placeholder="、".join(r.get("examples") or ()) or "写下决定",
-                                             value=r["text"], on_change=lambda e, k=r["key"]: set_text(k, e.value or "")
-                                             ).props("outlined dense").classes("w-full mt-1")
-                            with ui.element("td"):
-                                ui.label(r.get("hint") or "").classes("wb-small")
+            opts = {"tbd": "标 TBD", "na": "本期不涉及", "decision": "填写决策"}
+            with ui.element("div").classes("wb-items"):
+                for r in scope_rows():
+                    def control(r: dict[str, Any] = r) -> None:
+                        ui.select({"": "请选择", **opts} if not r["choice"] else opts, value=r["choice"],
+                                  on_change=lambda e, k=r["key"]: set_choice(k, e.value)).props(
+                            "outlined dense").classes("w-full")
+                        if r["choice"] == "decision":
+                            ui.input(placeholder="、".join(r.get("examples") or ()) or "写下决定", value=r["text"],
+                                     on_change=lambda e, k=r["key"]: set_text(k, e.value or "")
+                                     ).props("outlined dense").classes("w-full mt-2")
+                    open_ = not r["choice"] or (r["choice"] == "decision" and not (r["text"] or "").strip())
+                    w.item(r["label"], summary=control, hint=r.get("hint") or "", todo=open_,
+                           chip_=("待确认", "amber") if open_ else
+                           {"tbd": ("标 TBD", "amber"), "na": ("本期不涉及", "grey")}.get(r["choice"], ("已决策", "green")))
             ui.checkbox("记录本次范围决定，在同一根目录的后续设计中复用", value=st["remember"],
                         on_change=lambda e: st.update(remember=bool(e.value)))
             actions.refresh()
@@ -645,7 +681,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
         bind()
         skills = " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(kind))
         back_to = f"/design/{base['id']}" if base else ""
-        with w.page():
+        with w.page("form"):
             with ui.row().classes("w-full items-center gap-4 wb-taskbar"):     # stays in view (position: sticky)
                 if base:                              # a task's configuration: back to it, no switching kinds
                     w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(back_to), icon="chevron_left")
@@ -658,103 +694,105 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             "wb-tabs wb-kind-tabs").props("align=left no-caps inline-label"):
                         for k in dz.CREATABLE:
                             ui.tab(k, dz.KIND_TITLE[k])     # no "SWE.x · /skill" beside them (user request 2026-12-19)
-                ui.space()
-                w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
-            with w.card("gap-5"):
-                prefix_in = None
-                with w.section("任务", first=True):
-                    with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
-                        with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
-                            w.project_picker(pname, locked=bool(editing))
-                        with w.labeled("项目根目录", "w-full col-span-2",
-                                       hint="所属工程的仓库，" + ("从这里识别模块" if kind == "swdd" else "脚本从这里开始识别输入文件")):
-                            w.readonly_box(st["root"] or "未设置工程")
-                        with w.labeled("任务名称", hint="用作文档标题和文件名"):
-                            title_in = ui.input(placeholder="例如：诊断服务", value=st["title"],
-                                                on_change=lambda e: st.update(title=e.value or "")).props(
-                                "outlined dense").classes("w-full")
-                        # the 追溯矩阵 gets no document version (only its revision history line)
-                        with w.labeled("文档版本", "w-full hidden" if trace_only else "w-full",
-                                       hint="写进 Word 的页眉和修订记录；草稿用 0.Y，如 V0.1"):
-                            ui.input(placeholder="V0.1", value=st["version"],
-                                     on_change=lambda e: (st.update(version=(e.value or "").strip()), actions.refresh())
-                                     ).props("outlined dense").classes("w-full")
-                        if kind in ("swdd", dz.SWDD_TRACE):
-                            with w.labeled("文档前缀", "w-full col-span-2",
-                                           hint="文件名：前缀_模块_Software_Detailed_Design_Document_EN.md" if kind == "swdd"
-                                           else "追溯矩阵的文件名：前缀_SWDD_追溯矩阵.xlsx"):
-                                prefix_in = ui.input(placeholder="默认用工程名", value=st["prefix"],
-                                                     on_change=lambda e: st.update(prefix=e.value or "")).props(
-                                    "outlined dense").classes("w-full")
-                    if base_doc in ("srs", "sad", "swdd"):
-                        # 生成内容 (user request 2026-12-25): the document, the 追溯矩阵 or both, at least one. Only
-                        # the matrix is its own kind (<doc>_trace, from the existing document); both is the document
-                        # with trace=True
-                        what = {"srs": "只勾追溯矩阵时，用已有的软件需求文档生成它与系统需求、系统架构的追溯矩阵",
-                                "sad": "只勾追溯矩阵时，用已有的软件架构文档生成它与软件需求的追溯矩阵",
-                                "swdd": "只勾追溯矩阵时，用已有的详细设计文档生成它们与软件架构的追溯矩阵"}[base_doc]
-                        with w.labeled("生成内容", hint="至少选一项；两项都勾时先生成文档，再按它生成追溯矩阵。" + what):
-                            with ui.row().classes("items-center gap-6"):
-                                doc_box = ui.checkbox(dz.DOC_NAME[base_doc], value=not trace_only)
-                                trace_box = ui.checkbox("追溯矩阵（.xlsx）", value=trace_only or st["trace"])
+            prefix_in = None
+            with w.step("任务"):
+                with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(2,1fr)"):
+                    with w.labeled("所属工程", hint="默认上次使用的工程；换工程会按它的项目信息重新加载"):
+                        w.project_picker(pname, locked=bool(editing))
+                    with w.labeled("项目根目录",
+                                   hint="所属工程的仓库，" + ("从这里识别模块" if kind == "swdd" else "脚本从这里开始识别输入文件")):
+                        w.readonly_box(st["root"] or "未设置工程")
+                    with w.labeled("任务名称", hint="用作文档标题和文件名"):
+                        title_in = ui.input(placeholder="例如：诊断服务", value=st["title"],
+                                            on_change=lambda e: st.update(title=e.value or "")).props(
+                            "outlined dense").classes("w-full").on("blur", lambda: outputs.refresh())
+                    # the 追溯矩阵 gets no document version (only its revision history line)
+                    with w.labeled("文档版本", "w-full hidden" if trace_only else "w-full",
+                                   hint="写进 Word 的页眉和修订记录；草稿用 0.Y，如 V0.1"):
+                        ui.input(placeholder="V0.1", value=st["version"],
+                                 on_change=lambda e: (st.update(version=(e.value or "").strip()), actions.refresh())
+                                 ).props("outlined dense").classes("w-full")
+                    if kind in ("swdd", dz.SWDD_TRACE):
+                        with w.labeled("文档前缀",
+                                       hint="文件名：前缀_模块_Software_Detailed_Design_Document_EN.md" if kind == "swdd"
+                                       else "追溯矩阵的文件名：前缀_SWDD_追溯矩阵.xlsx"):
+                            prefix_in = ui.input(placeholder="默认用工程名", value=st["prefix"],
+                                                 on_change=lambda e: st.update(prefix=e.value or "")).props(
+                                "outlined dense").classes("w-full").on("blur", lambda: outputs.refresh())
+                if base_doc in ("srs", "sad", "swdd"):
+                    # 生成内容 (user request 2026-12-25): the document, the 追溯矩阵 or both, at least one. Only
+                    # the matrix is its own kind (<doc>_trace, from the existing document); both is the document
+                    # with trace=True
+                    what = {"srs": "只勾追溯矩阵时，用已有的软件需求文档生成它与系统需求、系统架构的追溯矩阵",
+                            "sad": "只勾追溯矩阵时，用已有的软件架构文档生成它与软件需求的追溯矩阵",
+                            "swdd": "只勾追溯矩阵时，用已有的详细设计文档生成它们与软件架构的追溯矩阵"}[base_doc]
+                    with w.labeled("生成内容", hint="至少选一项；两项都勾时先生成文档，再按它生成追溯矩阵。" + what):
+                        with ui.element("div").classes("wb-tiles"):
+                            doc_box = w.tile(dz.DOC_NAME[base_doc], "Word 文档，附 Markdown 源文件", not trace_only)
+                            trace_box = w.tile("追溯矩阵（.xlsx）", {
+                                "srs": "Excel，与系统需求、系统架构双向追溯", "sad": "Excel，与软件需求双向追溯",
+                                "swdd": "Excel，与软件架构双向追溯"}[base_doc], trace_only or st["trace"])
 
-                            def pick_content(_=None) -> None:
-                                d, tr = bool(doc_box.value), bool(trace_box.value)
-                                if not d and not tr:          # at least one: undo the untick
-                                    ui.notify("生成内容至少选一项", type="warning")
-                                    (trace_box if trace_only else doc_box).set_value(True)
-                                    return
-                                if d and not trace_only:      # the same kind: the matrix on or off
-                                    st["trace"] = tr
-                                    inputs_table.refresh()
-                                    return
-                                to = base_doc if d else f"{base_doc}_trace"
-                                if to == kind:                # the box ticked back above: nothing changes
-                                    return
-                                ui.navigate.to(f"/design/new/{to}" + ("?trace=1" if d and tr else ""))
-                            doc_box.on_value_change(pick_content)
-                            trace_box.on_value_change(pick_content)
-                            if editing or base:              # a task's configuration keeps its kind
-                                doc_box.disable()
-                                if trace_only:
-                                    trace_box.disable()
-                    with w.labeled("ID 规则", "w-full hidden" if trace_only else "w-full"):   # no new IDs
-                        ids_text = (f"{st['ids']['product']} / {st['ids']['project']}，新文档的编号如 "
-                                    f"{st['ids']['product']}-{dz.ID_AREA[kind]}-{st['ids']['project']}-"
-                                    f"{'<组件>' if kind == 'sad' else '<模块>'}-00001；在「项目信息」里修改"
-                                    if projects.id_ready({"ids": st["ids"]}) else
-                                    "所属工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称），请先到「项目信息」填写")
-                        ui.label(ids_text).classes("wb-small" if projects.id_ready({"ids": st["ids"]}) else "wb-small wb-warn")
-                with w.section("模块与资料" if kind == "swdd" else "输入文档",
-                               "模块按模块根目录识别（项目信息里设置，没设置时自动识别），每个模块单独生成一份 SWDD"
-                               if kind == "swdd" else "自动识别仅用本地脚本，也可以直接选择文件；没找到的可选资料逐行选择处理方式"):
-                    inputs_table()
-                    if has_scope:
-                        st["scope_box"] = ui.expansion("范围决定").classes("w-full wb-scope")
-                        with st["scope_box"]:
-                            scope()
-                with w.section("输出", "追溯矩阵以 Excel 交付，按追溯矩阵模板生成" if trace_only else
-                               "文档以 Word 交付，同时生成 Markdown 源文件（Word 由它生成，改文档改它）；选了公司模板时套用"
-                               "模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵以 Excel 交付，需要对应的追溯矩阵模板"):
-                    outputs()
-                    if not trace_only:
-                        tools = [x for x in dz.tools_status(backend.home, backend.cfg(), kind) if not x[1]]
-                        if tools:
-                            w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
-                    for t_, ok_, n_ in dz.gen_tools_status(kind):
-                        if not ok_:
-                            w.banner(f"缺少 {t_}", n_, "amber")
-                ui.separator()
-                ui.label(("追溯矩阵覆盖输出目录下的全部模块。提交后按顺序为每个模块生成一份 SWDD，已有的原地更新。")
-                         if kind == "swdd" else
-                         (f"提交后 agent 只整理{dz.TRACE_SKILL_TEXT.get(kind, '')}里已经写明的追溯关系（不推断、不改文档），"
-                          "工作台再到原文核对编号、按模板生成追溯矩阵；没有写追溯关系的条目在矩阵里列为未追溯。") if trace_only
-                         else "提交前核对 Word 模板的版本。提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
-                         ).classes("wb-muted")
-                with ui.row().classes("w-full justify-end items-center gap-3"):      # like the development pages
-                    if base:
-                        w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(back_to))
-                    actions()
+                        def pick_content(_=None) -> None:
+                            d, tr = bool(doc_box.value), bool(trace_box.value)
+                            if not d and not tr:          # at least one: undo the untick
+                                ui.notify("生成内容至少选一项", type="warning")
+                                (trace_box if trace_only else doc_box).set_value(True)
+                                return
+                            if d and not trace_only:      # the same kind: the matrix on or off
+                                st["trace"] = tr
+                                inputs_table.refresh()
+                                outputs.refresh()
+                                return
+                            to = base_doc if d else f"{base_doc}_trace"
+                            if to == kind:                # the box ticked back above: nothing changes
+                                return
+                            ui.navigate.to(f"/design/new/{to}" + ("?trace=1" if d and tr else ""))
+                        doc_box.on_value_change(pick_content)
+                        trace_box.on_value_change(pick_content)
+                        if editing or base:              # a task's configuration keeps its kind
+                            doc_box.disable()
+                            if trace_only:
+                                trace_box.disable()
+                if not trace_only:                       # a matrix gets no new IDs
+                    with w.labeled("ID 规则", hint="新文档里的编号格式，在「项目信息」里设置"):
+                        ids = st["ids"]
+                        w.id_line(f"{ids.get('product')}-{dz.ID_AREA[kind]}-{ids.get('project')}-"
+                                  f"{'<组件>' if kind == 'sad' else '<模块>'}-00001", projects.id_ready({"ids": ids}), go_project)
+            with w.step("模块与资料" if kind == "swdd" else "输入文档", help=(
+                    "模块按模块根目录识别（项目信息里设置，没设置时自动识别），每个模块单独生成一份 SWDD" if kind == "swdd" else
+                    "自动识别仅用本地脚本，也可以直接选择文件；没找到的可选资料逐行选择处理方式。内容相同的副本只算一份，"
+                    "评审检查单不采用；同一份文档有几个版本时由你选")) as part:
+                st["input_note"] = part.note
+                with part.head:
+                    w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
+                inputs_table()
+            if has_scope:
+                with w.step("范围决定", fold=False, help="标 TBD 的内容会在文档里注明待补充，选「本期不涉及」的记为 NA，"
+                                                       "决策写进架构决策记录。预填的是这个根目录上次的选择。") as part:
+                    st["scope_box"] = part.note
+                    scope()
+            with w.step("输出", help="追溯矩阵以 Excel 交付，按追溯矩阵模板生成" if trace_only else
+                        "文档以 Word 交付，同时生成 Markdown 源文件（Word 由它生成，改文档改它）；选了公司模板时套用"
+                        "模板的封面、修订页和样式，不选按内置版式生成。追溯矩阵以 Excel 交付，需要对应的追溯矩阵模板"):
+                outputs()
+                if not trace_only:
+                    tools = [x for x in dz.tools_status(backend.home, backend.cfg(), kind) if not x[1]]
+                    if tools:
+                        w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
+                for t_, ok_, n_ in dz.gen_tools_status(kind):
+                    if not ok_:
+                        w.banner(f"缺少 {t_}", n_, "amber")
+            ui.label(("追溯矩阵覆盖输出目录下的全部模块。提交后按顺序为每个模块生成一份 SWDD，已有的原地更新。")
+                     if kind == "swdd" else
+                     (f"提交后 agent 只整理{dz.TRACE_SKILL_TEXT.get(kind, '')}里已经写明的追溯关系（不推断、不改文档），"
+                      "工作台再到原文核对编号、按模板生成追溯矩阵；没有写追溯关系的条目在矩阵里列为未追溯。") if trace_only
+                     else "提交前核对 Word 模板的版本。提交后直接排队生成；生成中发现的新缺口标 TBD，在结果里列出。"
+                     ).classes("wb-muted")
+            with w.action_bar():                      # always in view, like the other new-task pages
+                if base:
+                    w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(back_to))
+                actions()
         if st["root"] and not scanned:
             ui.timer(0.1, do_scan, once=True)
 
@@ -858,7 +896,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
         try:
             store().load(did)
         except KeyError:
-            with w.page():
+            with w.page("loose"):
                 w.error_box(f"没有这个设计任务：{did}")
             return
         def kick_note() -> str:
@@ -1245,7 +1283,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                     ui.label(v).classes("font-bold").style("overflow-wrap:anywhere")
                             work_open_button(w, t)
 
-        with w.page():
+        with w.page("loose"):
             body()
 
         def tick() -> None:

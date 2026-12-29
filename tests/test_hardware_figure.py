@@ -115,7 +115,7 @@ def test_the_figure_shows_every_connection(tmp_path, mods):
     names(md, NAMES + MORE + "| 整车电源→外部看门狗 | | | | B1 | 硬件框图 |\n")
     assert "已按HSI生成" in run("build_hardware_figure.py", md, "--hsi", x, "--images", "img")
     text = md.read_text(encoding="utf-8")
-    assert "软件运行在 MCU 上。\n\n![硬件环境图](img/硬件环境图.png)\n\nFigure: 软/硬件环境" in text
+    assert "软件运行在 MCU 上。\n\n![](img/硬件环境图.png)\n\nFigure: 软/硬件环境" in text
     texts, boxes, lines = visio.read(tmp_path / "img" / "硬件环境图.vsdx")
     pairs, _ = visio.connections(boxes, lines, ["MCU", "复位芯片", "外部看门狗", "NTC", "驱动", "加热丝", "CAN收发器", "CAN总线", "整车电源"])
     assert set(pairs) >= {("复位芯片", "MCU"), ("MCU", "外部看门狗"), ("NTC", "MCU"), ("MCU", "驱动"), ("驱动", "MCU"), ("驱动", "加热丝"),

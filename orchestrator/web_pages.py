@@ -10,7 +10,7 @@ import base64
 import html
 import json
 import secrets
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -238,8 +238,10 @@ def register_pages(backend: Any) -> None:
                 }})();""")
 
     @contextmanager
-    def page():
-        with ui.column().classes("wb-page") as col:
+    def page(look: str = ""):
+        """look: "" the dense look (task list, statistics); "loose" task details and 项目信息; "form" a new-task page
+        (user decision 2026-12-29)."""
+        with ui.column().classes("wb-page" + {"loose": " wb-loose", "form": " wb-loose wb-form"}.get(look, "")) as col:
             yield col
 
     @contextmanager
@@ -256,26 +258,29 @@ def register_pages(backend: Any) -> None:
                       ).props("unelevated no-caps").classes(f"wb-{kind}")
         return b
 
+    from orchestrator.web_layout import register_layout
+    layout = register_layout(ui, chip, btn)
+    help_icon, step, tile, action_bar = (layout[k] for k in ("help_icon", "step", "tile", "action_bar"))
+
     @contextmanager
     def labeled(text: str, classes: str = "w-full", hint: str = ""):
-        """A field: the label above, the control, and a short explanation under it (keeps the label short, so side by
-        side fields don't wrap; in a `wb-fields` grid the three rows line up across the columns)."""
-        with ui.column().classes(f"gap-1 wb-field {classes}") as c:
-            ui.label(text).classes("wb-label")
+        """A field: the label above (its explanation behind ?, user request 2026-12-29: a grey line under every box read
+        crowded) and the control; in a `wb-fields` grid the two rows line up across the columns."""
+        with ui.column().classes(f"gap-0 wb-field {classes}") as c:
+            with ui.element("div").classes("wb-label-row"):
+                ui.label(text).classes("wb-label")
+                help_icon(hint)
             yield c
-            if hint:
-                ui.label(hint).classes("wb-small wb-hint")
 
     @contextmanager
     def section(title: str, note: str = "", first: bool = False):
-        """A part of a card: a small heading, an optional note under it, and a line above unless it is the card's first
+        """A part of a card: a small heading, an optional note behind ?, and a line above unless it is the card's first
         part. Said by the caller, not found by a CSS sibling rule: a part inside a ui.refreshable sits in a container
         of its own and has no sibling."""
         with ui.column().classes("wb-section w-full gap-3" + ("" if first else " wb-section-line")) as c:
-            with ui.column().classes("gap-0"):
+            with ui.row().classes("items-center gap-2 no-wrap"):
                 ui.label(title).classes("wb-section-title")
-                if note:
-                    ui.label(note).classes("wb-small")
+                help_icon(note)
             yield c
 
     @contextmanager
@@ -285,9 +290,7 @@ def register_pages(backend: Any) -> None:
         with ui.element("div").classes("wb-frow" + (" has-tag" if tag else "")) as row:
             with ui.row().classes("wb-frow-label gap-1 no-wrap"):
                 ui.label(text)
-                if help_text:
-                    with ui.icon("help_outline").classes("wb-help"):
-                        ui.tooltip(help_text).classes("wb-tip")
+                help_icon(help_text)
             body = ui.column().classes("w-full gap-1 min-w-0")
             chip_box = ui.html("", sanitize=False).classes("wb-frow-tag") if tag else None
         row.chip = chip_box
@@ -437,7 +440,7 @@ def register_pages(backend: Any) -> None:
         refresh_visibility()
         return widgets
 
-    def skip_box(current: list[str] | None = None) -> dict[str, Any]:
+    def skip_box(current: list[str] | None = None, label: str = "选择要跳过的流程") -> dict[str, Any]:
         """跳过的流程: one checkbox per ASPICE process, none ticked by default. Ticking SWE.3 also ticks and locks
         SWE.4: swuv derives its test cases from the SWDD."""
         boxes: dict[str, Any] = {}
@@ -451,7 +454,7 @@ def register_pages(backend: Any) -> None:
                 boxes["swe4"].disable()
             else:
                 boxes["swe4"].enable()
-        with labeled("选择要跳过的流程"):
+        with labeled(label) if label else nullcontext():      # none under a card already titled 跳过的流程
             with ui.row().classes("gap-x-8 gap-y-1 items-center flex-wrap"):
                 for k in SKIP_KEYS:
                     boxes[k] = ui.checkbox(f"跳过 {SKIP_LABEL[k]}", value=k in cur, on_change=sync)
@@ -470,11 +473,13 @@ def register_pages(backend: Any) -> None:
     def field_values(widgets: dict[str, Any]) -> dict[str, str]:
         return {k: str(w.value or "") for k, w in widgets.items() if w.box.visible}
 
-    def attachment_box(f: dict[str, Any], existing: list[dict[str, Any]] | None = None) -> list[tuple[str, bytes]]:
+    def attachment_box(f: dict[str, Any], existing: list[dict[str, Any]] | None = None,
+                       label: bool = True) -> list[tuple[str, bytes]]:
         """Attachments: drop / pick several files, or paste screenshots anywhere on the page (Ctrl+V)."""
         files: list[tuple[str, bytes]] = []
         names = "、".join(a["name"] for a in existing or [])
-        ui.label(f["label"] + (f" · {names}" if names else "")).classes("wb-label")
+        if label:
+            ui.label(f["label"] + (f" · {names}" if names else "")).classes("wb-label")
 
         @ui.refreshable
         def listing() -> None:
@@ -712,19 +717,19 @@ def register_pages(backend: Any) -> None:
         project = page_project()
         problems = backend.project_problems(project) if project else ["未设置工程"]
         keep = f"&{urlencode({'project': project})}" if project else ""
-        with page():
-            with card("gap-5"):
+        with page("form"):
+            with ui.row().classes("w-full items-center gap-4 wb-taskbar"):
                 tabs({"single": "单条录入", "batch": "批量导入"}, tab,
                      lambda v: ui.navigate.to(f"/new?tab={v}&kind={kind}{keep}"))
-                if not project or problems:
-                    with banner("未设置工程" if not project else f"工程 {project} 不可用",
-                                "在左下角「项目信息」登记工程，再在「所属工程」里选它。" if not project
-                                else "；".join(problems), "amber"):
-                        btn("项目信息", lambda: ui.navigate.to("/project"))
-                if tab == "single":
-                    single_form(kind, project, bool(problems))
-                else:
-                    batch_form(kind, project, bool(problems))
+            if not project or problems:
+                with banner("未设置工程" if not project else f"工程 {project} 不可用",
+                            "在左下角「项目信息」登记工程，再在「所属工程」里选它。" if not project
+                            else "；".join(problems), "amber"):
+                    btn("项目信息", lambda: ui.navigate.to("/project"))
+            if tab == "single":
+                single_form(kind, project, bool(problems))
+            else:
+                batch_form(kind, project, bool(problems))
 
     def type_toggle(options: dict[str, str], value: str, on_change: Any) -> None:
         with ui.row().classes("gap-3 no-wrap"):
@@ -734,30 +739,31 @@ def register_pages(backend: Any) -> None:
 
     def single_form(kind: str, project: str | None, blocked: bool) -> None:
         fields = backend.fields(kind)
-        with ui.row().classes("w-full items-end gap-8 wb-cols"):
-            with labeled("所属工程", "w-[440px] max-w-full"):
-                project_picker(project)
-            with labeled("任务类型", "w-auto"):
-                type_toggle({"requirement": "需求", "bug": "问题"}, kind,
-                            lambda k: ui.navigate.to(f"/new?tab=single&kind={k}" + (f"&{urlencode({'project': project})}"
-                                                                                    if project else "")))
-        ui.separator()
         id_field = next((f for f in fields if f["key"] == "source_req_id"), None)
-        with ui.element("div").classes("wb-grid-2"):
-            with labeled("标题"):
-                title = ui.input(placeholder="留空时取" + ("问题现象" if kind == "bug" else "描述") + "的第一句"
-                                 ).props("outlined dense").classes("w-full")
-            id_w = None
-            if id_field:
-                with labeled(id_field["label"].replace("ID", " ID")):
-                    id_w = ui.input().props("outlined dense").classes("w-full")
-        widgets = field_widgets([f for f in fields if f["key"] != "source_req_id"], kind)
+        id_w = None
+        with step("任务"):
+            with ui.element("div").classes("wb-grid-2"):
+                with labeled("所属工程", "w-full"):
+                    project_picker(project)
+                with labeled("任务类型", "w-full"):
+                    type_toggle({"requirement": "需求", "bug": "问题"}, kind,
+                                lambda k: ui.navigate.to(f"/new?tab=single&kind={k}" + (
+                                    f"&{urlencode({'project': project})}" if project else "")))
+                with labeled("标题", "w-full"):
+                    title = ui.input(placeholder="留空时取" + ("问题现象" if kind == "bug" else "描述") + "的第一句"
+                                     ).props("outlined dense").classes("w-full")
+                if id_field:
+                    with labeled(id_field["label"].replace("ID", " ID"), "w-full"):
+                        id_w = ui.input().props("outlined dense").classes("w-full")
+        with step("问题内容" if kind == "bug" else "需求内容"):
+            widgets = field_widgets([f for f in fields if f["key"] != "source_req_id"], kind)
         files: list[tuple[str, bytes]] = []
         att = next((f for f in fields if f["type"] == "attachments"), None)
         if att:
-            files = attachment_box(att)
-        ui.separator()
-        skip = skip_box()
+            with step("附件"), ui.column().classes("w-full gap-3"):
+                files = attachment_box(att, label=False)
+        with step("跳过的流程"):
+            skip = skip_box(label="")
 
         def submit() -> None:
             values = field_values(widgets)
@@ -772,7 +778,7 @@ def register_pages(backend: Any) -> None:
             for w in check.warnings[:-1]:
                 ui.notify(w, type="warning")
             ui.navigate.to(f"/req/{rid}")
-        with ui.row().classes("w-full items-center"):
+        with action_bar():
             ui.label(f"附件随此任务保存。每个文件最多 {MAX_ATTACHMENT_BYTES // 1024 // 1024} MB，最多 {MAX_ATTACHMENTS} 个。"
                      if att else "提交后生成任务编号，并按提交顺序入队。").classes("wb-muted")
             ui.space()
@@ -783,20 +789,20 @@ def register_pages(backend: Any) -> None:
     def batch_form(kind: str, project: str | None, blocked: bool) -> None:
         label = KIND_LABEL[kind]
         state: dict[str, Any] = {"rows": [], "chosen": set(), "file": "", "problems": []}
-        with ui.row().classes("w-full items-end gap-8 wb-cols"):
-            with labeled("所属工程", "w-[440px] max-w-full"):
-                project_picker(project)
-            with labeled("表格类型", "w-auto"):
-                type_toggle({"requirement": "需求表", "bug": "问题表"}, kind,
-                            lambda k: ui.navigate.to(f"/new?tab=batch&kind={k}" + (f"&{urlencode({'project': project})}"
-                                                                                   if project else "")))
-            ui.space()
-            btn("下载表格模板", lambda: ui.download.content(backend.template(kind), f"{label}表模板.xlsx"))
-        ui.separator()
-        if any(f["type"] == "attachments" for f in backend.fields(kind)):
-            ui.label(f"表格导入不含附件：需要带截图、文件等附件的{label}，请用「单条录入」提交。").classes("wb-muted")
-        skip = skip_box()
-        ui.label("这里的跳过设置对本次导入的全部条目生效。").classes("wb-small")
+        with step("任务") as part:
+            with part.head:
+                btn("下载表格模板", lambda: ui.download.content(backend.template(kind), f"{label}表模板.xlsx"))
+            with ui.element("div").classes("wb-grid-2"):
+                with labeled("所属工程", "w-full"):
+                    project_picker(project)
+                with labeled("表格类型", "w-full"):
+                    type_toggle({"requirement": "需求表", "bug": "问题表"}, kind,
+                                lambda k: ui.navigate.to(f"/new?tab=batch&kind={k}" + (
+                                    f"&{urlencode({'project': project})}" if project else "")))
+            if any(f["type"] == "attachments" for f in backend.fields(kind)):
+                ui.label(f"表格导入不含附件：需要带截图、文件等附件的{label}，请用「单条录入」提交。").classes("wb-muted")
+        with step("跳过的流程", help="这里的跳过设置对本次导入的全部条目生效。"):
+            skip = skip_box(label="")
 
         async def on_upload(e: Any) -> None:
             data = await e.file.read()
@@ -860,13 +866,14 @@ def register_pages(backend: Any) -> None:
                                             ui.label("；".join(r.check.warnings)).classes("wb-small")
                 if errors:
                     ui.label("请在原表更正错误行，再重新上传。").classes("wb-muted")
-            ui.separator()
-            with ui.row().classes("w-full"):
-                ui.space()
-                n = len(state["chosen"])
-                b = btn(f"导入所选 {n} 条" if n else "导入所选条目", do_import, "primary")
-                if blocked or not n:
-                    b.disable()
+            submit_bar.refresh()
+
+        @ui.refreshable
+        def submit_bar() -> None:
+            n = len(state["chosen"])
+            b = btn(f"导入所选 {n} 条" if n else "导入所选条目", do_import, "primary")
+            if blocked or not n:
+                b.disable()
 
         def toggle(row: int, on: bool) -> None:
             (state["chosen"].add if on else state["chosen"].discard)(row)
@@ -882,7 +889,10 @@ def register_pages(backend: Any) -> None:
             for m in messages[:-1]:
                 ui.notify(m, type="warning", multi_line=True)
             ui.navigate.to("/")
-        body()
+        with step("表格文件"):
+            body()
+        with action_bar():
+            submit_bar()
 
     # ================================================================== 任务详情
     @ui.page("/req/{rid}")
@@ -1581,7 +1591,7 @@ def register_pages(backend: Any) -> None:
                 seen["sig"] = s
                 body.refresh()
 
-        with page():
+        with page("loose"):
             stall_banner()
             body()
         seen["sig"] = signature()
@@ -1598,7 +1608,7 @@ def register_pages(backend: Any) -> None:
             backend.saved_note = ""
         if not name and not new:
             name = backend.default_project() or ""
-        with page():
+        with page("loose"):
             with ui.row().classes("w-full items-center wb-taskbar gap-3"):
                 ui.space()                       # no page title: the tab above says it (user request 2026-12-19)
                 # one primary button (保存项目); four-character labels keep the buttons one size (user request 2026-12-24)
@@ -2477,7 +2487,7 @@ def register_pages(backend: Any) -> None:
         frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, section=section, tabs=tabs,
         confirm_dialog=confirm_dialog, error_box=error_box, dialog_head=dialog_head, native_pick=native_pick,
         stall_banner=stall_banner, readonly_box=readonly_box, project_picker=project_picker, page_project=page_project,
-        attachment_box=attachment_box, models_used=models_used)
+        attachment_box=attachment_box, models_used=models_used, **layout)
     register_design_pages(backend, blocks)
 
     # ================================================================== 验证板块 (web_verify.py)
