@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import html
+import inspect
 import json
 import secrets
 from contextlib import contextmanager, nullcontext
@@ -49,7 +50,7 @@ OPEN_TEXTAREAS = {"requirement": ("description", "verification_criteria"),
                   "bug": ("description", "expected", "steps", "verification_criteria")}
 CURRENT_STATUS = {"": "全部状态", "running": "执行中", "new": "排队中", "pending_approval": "待审核",
                   "paused": "已暂停", "blocked": "阻塞", "pending_acceptance": "待验收",
-                  "draft": "待确认（设计）", "failed": "生成失败（设计）"}
+                  "draft": "待确认（设计）", "failed": "失败"}
 HISTORY_STATUS = {"": "全部状态", "done": "已完成", "push_pending": "未推送", "rejected": "已拒绝",
                   "cancelled": "已取消", "unrelated": "与软件无关"}
 PAGE_SIZE = 20
@@ -99,6 +100,7 @@ def register_pages(backend: Any) -> None:
         ui.page_title(f"{title} · 软件研发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
+        ui.add_body_html(LOG_SCRIPT)
         block = next((b for b, tabs in BLOCK_TABS.items() if any(t == active for _, t in tabs)), "tasks")
         # no value: open on wide screens, folded behind the ☰ button below 900 px
         with ui.left_drawer(fixed=True).props("width=224 breakpoint=900 bordered").classes(
@@ -258,9 +260,10 @@ def register_pages(backend: Any) -> None:
                       ).props("unelevated no-caps").classes(f"wb-{kind}")
         return b
 
-    from orchestrator.web_layout import register_layout
-    layout = register_layout(ui, chip, btn)
+    from orchestrator.web_layout import LOG_SCRIPT, register_layout
+    layout = register_layout(ui, chip, btn, lambda *a: banner(*a))
     help_icon, step, tile, action_bar = (layout[k] for k in ("help_icon", "step", "tile", "action_bar"))
+    submit_button, activity_log, stop_reason = layout["submit_button"], layout["activity_log"], layout["stop_reason"]
 
     @contextmanager
     def labeled(text: str, classes: str = "w-full", hint: str = ""):
@@ -368,7 +371,13 @@ def register_pages(backend: Any) -> None:
             ui.separator()
             with ui.row().classes("w-full justify-end gap-3"):
                 btn("返回", dlg.close)
-                btn(ok, lambda: (dlg.close(), on_ok()), "danger" if tone == "danger" else "primary")
+
+                async def go() -> None:
+                    dlg.close()
+                    r = on_ok()
+                    if inspect.isawaitable(r):
+                        await r
+                btn(ok, go, "danger" if tone == "danger" else "primary")
         dlg.open()
 
     # ---------------------------------------------------------- form fields (entry and 修改任务信息)
@@ -765,7 +774,7 @@ def register_pages(backend: Any) -> None:
         with step("跳过的流程"):
             skip = skip_box(label="")
 
-        def submit() -> None:
+        def submit() -> bool:
             values = field_values(widgets)
             if id_w is not None:
                 values["source_req_id"] = id_w.value or ""
@@ -773,22 +782,22 @@ def register_pages(backend: Any) -> None:
                                         skip=skip_values(skip))
             if not rid:
                 ui.notify("不能提交：" + "；".join(check.errors), type="negative", multi_line=True)
-                return
+                return False
             ui.notify(f"已提交 {rid}，已加入队列", type="positive")
             for w in check.warnings[:-1]:
                 ui.notify(w, type="warning")
             ui.navigate.to(f"/req/{rid}")
+            return True
         with action_bar():
             ui.label(f"附件随此任务保存。每个文件最多 {MAX_ATTACHMENT_BYTES // 1024 // 1024} MB，最多 {MAX_ATTACHMENTS} 个。"
                      if att else "提交后生成任务编号，并按提交顺序入队。").classes("wb-muted")
             ui.space()
-            b = btn("提交并入队", submit, "primary")
-            if blocked:
-                b.disable()
+            submit_button("提交并入队", submit, {}, not blocked)
 
     def batch_form(kind: str, project: str | None, blocked: bool) -> None:
         label = KIND_LABEL[kind]
         state: dict[str, Any] = {"rows": [], "chosen": set(), "file": "", "problems": []}
+        sending: dict[str, Any] = {}
         with step("任务") as part:
             with part.head:
                 btn("下载表格模板", lambda: ui.download.content(backend.template(kind), f"{label}表模板.xlsx"))
@@ -871,24 +880,23 @@ def register_pages(backend: Any) -> None:
         @ui.refreshable
         def submit_bar() -> None:
             n = len(state["chosen"])
-            b = btn(f"导入所选 {n} 条" if n else "导入所选条目", do_import, "primary")
-            if blocked or not n:
-                b.disable()
+            submit_button(f"导入所选 {n} 条" if n else "导入所选条目", do_import, sending, bool(n) and not blocked)
 
         def toggle(row: int, on: bool) -> None:
             (state["chosen"].add if on else state["chosen"].discard)(row)
             body.refresh()
 
-        def do_import() -> None:
+        def do_import() -> bool:
             rows = [r.values for r in state["rows"] if r.row in state["chosen"]]
             created, messages = backend.import_rows(rows, project or "", kind, skip=skip_values(skip))
             if not created:
                 ui.notify(f"没有导入任何{label}：" + "；".join(messages), type="negative", multi_line=True)
-                return
+                return False
             ui.notify(f"已导入 {len(created)} 条：{', '.join(created)}，已按表格顺序入队", type="positive", multi_line=True)
             for m in messages[:-1]:
                 ui.notify(m, type="warning", multi_line=True)
             ui.navigate.to("/")
+            return True
         with step("表格文件"):
             body()
         with action_bar():
@@ -1008,6 +1016,9 @@ def register_pages(backend: Any) -> None:
             if restart:
                 lines = ["任务信息或影响流程的工程设置已修改，将从设计阶段重新开始。",
                          "继续后删除 worktree、临时分支和已有方案，重新排队后从设计方案 A 开始。"]
+            elif r.get("pause"):
+                lines = [f"回到「{wd.label(frm)}」，从停下的地方接着做，已完成的部分不重做。",
+                         "用量还没有恢复时会再次暂停。"]
             else:
                 lines = [f"回到「{wd.label(frm)}」并从步骤开头重做。" if frm != "new" else "回到队列，按顺序处理。",
                          "任务信息和影响重跑的工程设置未修改。"]
@@ -1116,28 +1127,19 @@ def register_pages(backend: Any) -> None:
                     stamp = ui.label().classes("wb-small")
                 ui.separator()
 
-                @ui.refreshable
-                def rows() -> None:
+                more = activity_log(lambda: backend.task_log(rid, r.get("created_at", ""), r["status"]), wd.label, who=True)
+
+                def refresh() -> None:
                     stamp.text = "每 5 秒刷新 · " + datetime.now().strftime("%H:%M:%S")
-                    acts = backend.activity(rid)
-                    if not acts:
-                        ui.label("暂无新动态").classes("wb-muted p-2")
-                    else:
-                        with ui.element("table").classes("wb-table"):
-                            for a in acts:
-                                with ui.element("tr"):
-                                    for v, cls in ((a["time"], "wb-muted"), (a["who"], ""), (a["verb"], "text-primary font-bold"),
-                                                   (a["target"], "wb-pre")):
-                                        with ui.element("td"):
-                                            ui.label(v).classes(cls)
-                    from orchestrator.machine import AGENT_STEPS
-                    who = backend.agent_names().get(AGENT_STEPS.get(r["status"], ""), "")
-                    ui.label(f"当前步骤由 {who} 执行。" if who else
-                             "编译门禁和合并由编排程序执行，以记录的步骤状态与结果为准。" if r["status"] in ("build_check", "merging")
-                             else "").classes("wb-muted")
-                rows()
+                    more()
+                refresh()
+                from orchestrator.machine import AGENT_STEPS
+                who = backend.agent_names().get(AGENT_STEPS.get(r["status"], ""), "")
+                ui.label(f"当前步骤由 {who} 执行。" if who else
+                         "编译门禁和合并由编排程序执行，以记录的步骤状态与结果为准。" if r["status"] in ("build_check", "merging")
+                         else "").classes("wb-muted")
                 models_used(r.get("runs") or [], wd.label)
-                ui.timer(5.0, rows.refresh)
+                ui.timer(5.0, refresh)
 
         def failure_card(d: dict[str, Any]) -> None:
             r, f = d["req"], d["failure"]
@@ -1325,7 +1327,7 @@ def register_pages(backend: Any) -> None:
                 drafts["reset"] = any(r["counters"].values())
             with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
                 with card("gap-4", style="flex:1.4;min-width:0"):
-                    banner("需要人工处理", r.get("block_reason") or "（未记录原因）", "red")
+                    banner(*stop_reason("需要人工处理", r.get("block_reason") or "（未记录原因）"), "red")
                     if r.get("defect_report"):
                         with ui.expansion("缺陷报告摘要").classes("w-full").props("dense"):
                             ui.label(r["defect_report"]).classes("wb-pre wb-small")
@@ -1479,7 +1481,13 @@ def register_pages(backend: Any) -> None:
         def paused_panel(d: dict[str, Any]) -> None:
             with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
                 with ui.column().classes("gap-6").style("flex:1.4;min-width:0"):
-                    banner("任务已暂停", "继续后将重新排队。暂停期间仍可修改任务信息。", "purple")
+                    if d["req"].get("pause"):
+                        r = d["req"]
+                        layout["paused_banner"](r, wd.label_of(r, r["pause"].get("step")), lambda: act("continue"))
+                        if r.get("info_changed"):
+                            ui.label("任务信息已修改：不会自动继续，点「继续」后从设计阶段重新开始。").classes("wb-warn")
+                    else:
+                        banner("任务已暂停", "继续后将重新排队。暂停期间仍可修改任务信息。", "purple")
                     failure_card(d)
                 with ui.column().style("flex:1;min-width:0"):
                     timeline_card(d)

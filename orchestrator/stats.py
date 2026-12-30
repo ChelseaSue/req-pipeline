@@ -81,7 +81,7 @@ def _block_reason(req: dict[str, Any], step: str, when: str, note: str) -> str:
     if "GitError" in msg or outcome == "blocked":
         return "git / 合并问题"
     if outcome == "agent_error":
-        return "额度用完" if any(k in msg.lower() for k in ("quota", "usage limit", "额度")) else "agent 调用失败"
+        return "额度用完" if any(k in msg.lower() for k in ("quota", "usage limit", "额度用完", "用量已到上限")) else "agent 调用失败"
     if outcome == "fail" or "超过" in note:
         return "失败超过上限"
     if outcome == "env" or "编译环境" in note:
@@ -96,7 +96,9 @@ def interruptions(req: dict[str, Any]) -> list[dict[str, Any]]:
     for i, h in enumerate(hist):
         frm, to, actor, note, when = h.get("from"), h.get("to"), h.get("actor"), h.get("note", ""), h.get("time", "")
         ev = None
-        if to == "paused" and frm not in ("paused", "blocked"):
+        if to == "paused" and actor == "orchestrator":           # the account's limit (machine._pause_at_limit)
+            ev = {"kind": "阻塞", "step": frm, "reason": "额度用完"}
+        elif to == "paused" and frm not in ("paused", "blocked"):
             ev = {"kind": "人为中断", "step": frm, "reason": "暂停"}
         elif to == "cancelled" and frm not in ("paused", "blocked"):
             ev = {"kind": "人为中断", "step": frm, "reason": "取消"}

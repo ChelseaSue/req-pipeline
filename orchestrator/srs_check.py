@@ -30,6 +30,9 @@ SCRIPT = CODE_ROOT / "skills" / "srs-generator" / "scripts" / "check_srs_structu
 FIGURE = SCRIPT.with_name("build_interface_figure.py")
 HARDWARE = SCRIPT.with_name("build_hardware_figure.py")
 DRAWN = ("功能间接口图", "硬件环境图")            # by the scripts, not by an agent
+# a finding that carries the 编写说明 of a chapter (user request 2026-12-30)
+BY_THE_TEMPLATE = ("差异里附了编写说明的章节，按说明从输入里找内容补写，要表给表（表头照模板）、要图给图；没有依据的写"
+                   "【TBD-待补充：具体缺什么】，不适用的写 NA 并说明原因，不照抄说明文字。")
 ROUNDS = 2
 SHOWN = 6
 HSI_ITEM = "HSI 自身矛盾"
@@ -119,7 +122,9 @@ def companions(srs: Path | str, base: Path | None = None) -> list[str]:
     return [rel for f in files for rel in [projects.relative_in(base, f)] if rel]
 
 
-def fix_prompt(srs: str, others: list[str], found: list[str], *, context: str = "", template: str = "") -> str:
+def fix_prompt(srs: str, others: list[str], found: list[str], *, context: str = "", template: str = "",
+               earlier: str = "") -> str:
+    args = "、".join([*([f"`--template {template}`"] if template else []), *([f"`--earlier {earlier}`"] if earlier else [])])
     files = [srs, *(o for o in others if not Path(o).name.startswith(DRAWN))]       # drawn by the workbench
     return ((context + "\n\n" if context else "")
             + f"软件需求规范 `{srs}` 刚写完，检查脚本发现下面 {len(found)} 处问题。使用 `srs-generator` skill 的规则逐条查清并改好：\n"
@@ -127,11 +132,12 @@ def fix_prompt(srs: str, others: list[str], found: list[str], *, context: str = 
             + "\n\n要求：\n"
             "- 发送方和接收方的表、表和需求描述对不上时，先对照 HSI、通信矩阵、系统需求和需求描述判断哪一边是错的，再改错的那一边；"
             "不能为了消掉问题而删掉正确的内容，也不能编造信号。\n"
-            f"- 只改这些文件：{'、'.join(f'`{f}`' for f in files)}。只改与上面问题有关的地方，需求编号不变。\n"
+            + (f"- {BY_THE_TEMPLATE}\n" if template else "")
+            + f"- 只改这些文件：{'、'.join(f'`{f}`' for f in files)}。只改与上面问题有关的地方，需求编号不变。\n"
             "- 功能间接口图由工作台按输入输出表自动生成，不要画、也不要改；图不对就是表不对，改表。\n"
             "- 硬件环境图由工作台按 HSI 自动生成，也不要画；硬件名称不统一、缺板外对象或 HSI 识别不了时，按 skill 的格式"
             "写进追溯清单的「硬件接口」一节。HSI 是输入，不能改。\n"
-            f"- 改完运行 `check_srs_structure.py`{f'（带 `--template {template}`）' if template else ''}，确认这些问题已经没有、也没有带来新的。\n"
+            f"- 改完运行 `check_srs_structure.py`{f'（带 {args}）' if args else ''}，确认这些问题已经没有、也没有带来新的。\n"
             "- 不要提问。查证后确实不该改、或缺少依据改不了的，不要硬改，写进 `not_done` 并说明理由。\n\n"
             "完成后按要求的 JSON 返回：`summary` 一句话说明；`changes` 逐条列出改动；`not_done` 没有改的问题和理由，没有就给空数组。")
 

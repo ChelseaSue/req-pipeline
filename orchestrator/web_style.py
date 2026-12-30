@@ -190,6 +190,9 @@ a{color:var(--primary)}
 .wb-stage .note{font-size:12px;color:var(--muted);text-align:center}
 
 /* timeline */
+.wb-log{width:100%;max-height:420px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:12px 14px;
+  font-size:13px;line-height:1.7;overflow-wrap:anywhere;color:var(--text);background:var(--bg)}
+.wb-log-time{color:var(--muted)} .wb-log-bad{color:var(--red)} .wb-log-head{font-weight:700;color:var(--primary);margin:10px 0 2px} .wb-log>div:first-child>.wb-log-head:first-child{margin-top:0}
 .wb-tl-item{position:relative;padding:0 0 18px 26px;border-left:2px solid var(--line);margin-left:6px}
 .wb-tl-item:last-child{border-left-color:transparent}
 .wb-tl-item:before{content:"";position:absolute;left:-7px;top:4px;width:12px;height:12px;border-radius:50%;background:var(--line)}

@@ -4,7 +4,10 @@ items, files on two lines (name, folder), tick cards, and the bar with the submi
 The task list and the statistics keep the dense look; everything here is styled under `.wb-loose` (web_style.py)."""
 from __future__ import annotations
 
+import asyncio
+import inspect
 from contextlib import contextmanager
+from html import escape
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,7 +21,15 @@ def folder_text(rel: str) -> str:
     return "项目根目录" if parent in (".", "") else parent.replace("/", " / ") if ":" not in parent else parent
 
 
-def register_layout(ui: Any, chip: Callable, btn: Callable) -> dict[str, Any]:
+# a .wb-log stays at its newest line until the person scrolls up, and follows again once they are back at the end
+LOG_SCRIPT = """<script>(()=>{
+document.addEventListener('scroll',e=>{const b=e.target;if(b.classList&&b.classList.contains('wb-log'))
+  b.dataset.free=(b.scrollHeight-b.scrollTop-b.clientHeight>30)?'1':''},true);
+new MutationObserver(()=>{for(const b of document.querySelectorAll('.wb-log'))if(!b.dataset.free)b.scrollTop=b.scrollHeight})
+  .observe(document.documentElement,{childList:true,subtree:true})})()</script>"""
+
+
+def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) -> dict[str, Any]:
     def help_icon(text: str) -> None:
         """An explanation behind a ? next to a label or a title."""
         if text:
@@ -172,6 +183,102 @@ def register_layout(ui: Any, chip: Callable, btn: Callable) -> dict[str, Any]:
         with ui.element("div").classes("wb-actionbar"):
             yield
 
+    def submit_button(text: str, handler: Callable, state: dict[str, Any], enabled: bool = True) -> Any:
+        """A button that starts something once (user report 2026-12-29: 提交并入队 took 41 s without a sign, the second
+        click made a second task). It turns while `handler` runs and takes no other click; handler returns True when
+        it is done with the page (it leads elsewhere), else the button can be used again. `state`: the page's own
+        dict, so that a redrawn button knows too."""
+        async def click() -> None:
+            if state.get("sending"):
+                return
+            state["sending"], done = True, None
+            show()
+            try:
+                await asyncio.sleep(0.05)              # the turning button reaches the browser first
+                done = handler()
+                if inspect.isawaitable(done):
+                    done = await done
+            finally:
+                if done is not True:
+                    state["sending"] = False
+                    show()
+
+        def show() -> None:
+            b, on = state["button"]
+            if b.is_deleted:
+                return
+            b.set_enabled(on and not state.get("sending"))
+            b.props("loading") if state.get("sending") else b.props(remove="loading")
+        b = btn(text, click, "primary")
+        state["button"] = (b, enabled)
+        show()
+        return b
+
+    async def ask_uncommitted(files: list[str], branch: str) -> bool:
+        """Inputs with uncommitted changes: the task would not see them. True: go on with the committed version."""
+        with ui.dialog().props("persistent") as dlg, ui.card().classes("wb-card gap-4").style("max-width:760px;width:92vw"):
+            ui.label("输入文件有未提交的修改").classes("wb-h2 text-2xl")
+            ui.label(f"任务读的是开发分支 {branch} 上已提交的版本，看不到下面这些文件在项目文件夹里的修改：").classes("wb-pre")
+            for f in files[:12]:
+                ui.label(f"· {f}").classes("wb-small").style("overflow-wrap:anywhere")
+            if len(files) > 12:
+                ui.label(f"…… 共 {len(files)} 个").classes("wb-small")
+            ui.label("要用修改后的内容，请返回，先提交这些文件，再提交任务。").classes("font-bold")
+            with ui.row().classes("w-full justify-end gap-3"):
+                btn("仍用已提交的版本", lambda: dlg.submit(True))
+                btn("返回", lambda: dlg.submit(False), "primary")
+        return bool(await dlg)
+
+    def activity_log(rows: Callable[[], list[dict[str, str]]], label: Callable[[str], str] = str,
+                     who: bool = False) -> Callable[[], None]:
+        """执行动态 of the whole task in a box that scrolls and keeps to the newest line (user request 2026-12-29).
+        `rows`: webdata.task_log. Returns the function that adds what is new; what is there is not redrawn."""
+        box = ui.element("div").classes("wb-log")
+        state = {"n": 0, "empty": False}
+
+        def line(r: dict[str, str]) -> str:
+            if "head" in r:
+                return f'<div class="wb-log-head">{escape(label(r["head"]))}</div>'
+            by = f'<b>{escape(r["who"])}</b> ' if who and r["who"] != r["verb"] else ""
+            bad = r["verb"] == "失败" or r["target"].startswith("任务停止")
+            return (f'<div{" class=wb-log-bad" if bad else ""}><span class="wb-log-time">{r["time"]}</span> {by}<b>{escape(r["verb"])}</b> '
+                    f'{escape(r["target"])}</div>')
+
+        def update() -> None:
+            got = rows()
+            if len(got) < state["n"] or (got and state["empty"]):
+                box.clear()
+                state.update(n=0, empty=False)
+            new = got[state["n"]:]
+            with box:
+                if new:
+                    ui.html("".join(map(line, new)), sanitize=False)
+                elif not got and not state["empty"]:
+                    ui.label("还没有动作记录").classes("wb-muted")
+                    state["empty"] = True
+            state["n"] = len(got)
+        update()
+        return update
+
+    def stop_reason(title: str, reason: str) -> tuple[str, str]:
+        """Title and text of the banner of a task that stopped: the account's limit is not a failure of the task."""
+        from orchestrator.agents import interrupted, reason_text
+        return "任务已中断：agent 的用量用完了" if interrupted(reason) else title, reason_text(reason)
+
+    def paused_banner(t: dict[str, Any], label: str, go: Callable[[], None], edit: Callable[[], None] | None = None) -> None:
+        """A task paused at the account's limit (quota.py): when it goes on, from where, and 现在继续."""
+        from orchestrator import quota
+        from orchestrator.webdata import CLI_NAMES
+        p = t.get("pause") or {}
+        who = CLI_NAMES.get(p.get("cli", ""), "agent")
+        with banner(f"任务已暂停：{who} 的用量用完了，{quota.when(p)}",
+                    f"到时自动从「{label}」停下的地方接着做，已经完成的部分不重做，也不会跳到下一个阶段。\n"
+                    "额度提前恢复了，或在「模型设置」里换了型号，可以点「现在继续」。"
+                    + ("「修改配置」保存后会从头开始。" if edit else ""), "purple"):
+            btn("现在继续", go, "primary")
+            if edit:
+                btn("修改配置", edit)
+
     def id_line(sample: str, ready: bool, go: Callable) -> None:
         """ID 规则: a sample number and the way to change it."""
         with ui.row().classes("items-center gap-4"):
@@ -183,4 +290,6 @@ def register_layout(ui: Any, chip: Callable, btn: Callable) -> dict[str, Any]:
                 btn("去项目信息填写", go, "link")
 
     return dict(help_icon=help_icon, step=step, group=group, item=item, file_text=file_text, file_line=file_line,
-                ask_version=ask_version, out_file=out_file, tile=tile, action_bar=action_bar, id_line=id_line)
+                ask_version=ask_version, out_file=out_file, tile=tile, action_bar=action_bar, id_line=id_line,
+                submit_button=submit_button, ask_uncommitted=ask_uncommitted, activity_log=activity_log, stop_reason=stop_reason,
+                paused_banner=paused_banner)

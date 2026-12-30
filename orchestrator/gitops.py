@@ -212,7 +212,8 @@ def task_worktree(repo: Path, branch: str, wt: Path) -> str:
 def commit_onto(repo: Path, branch: str, files: dict[str, bytes], message: str, base: str) -> tuple[str, list[str]]:
     """commit_files for a task that worked from `base` (where its worktree started): (new tip, []), or ("", problems)
     without committing when the branch changed the same files since `base`, or when the branch is checked out (the
-    repository folder) with uncommitted changes to them. Nothing a person did is overwritten. Commits on the branch
+    repository folder) with uncommitted changes to them other than this very content (placing.py puts the documents
+    there before they are accepted). Nothing a person did is overwritten. Commits on the branch
     meanwhile that touch other files are fine: these files go on top of them."""
     for attempt in range(3):
         tip = rev(repo, branch)
@@ -224,7 +225,8 @@ def commit_onto(repo: Path, branch: str, files: dict[str, bytes], message: str, 
                             + (f" 等 {len(same)} 个" if len(same) > 10 else "")]
         at = checked_out_at(repo, branch)
         if at is not None:
-            dirty = sorted(set(dirty_files(at)) & set(files))
+            dirty = sorted(f for f in set(dirty_files(at)) & set(files)
+                           if not ((at / f).is_file() and (at / f).read_bytes() == files[f]))
             if dirty:
                 return "", [f"仓库文件夹 {at.as_posix()} 检出了分支 {branch}，这些文件有未提交的修改：{'、'.join(dirty[:10])}"
                             + (f" 等 {len(dirty)} 个" if len(dirty) > 10 else "")]

@@ -493,7 +493,7 @@ def convert_module(module_dir, template=None, version="V0.1"):
     print(f"  Done: {img_count} images embedded, {code_count} code blocks kept")
     if template:                                  # the body follows V1.4: what this template has otherwise
         from template_diff import differences
-        for x in differences(template, module_dir / ".template"):
+        for x in differences(template, module_dir / ".template", md_text):
             print(f"  - {x}")
     return docx_path
 

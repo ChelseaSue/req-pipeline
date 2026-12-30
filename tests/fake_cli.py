@@ -5,6 +5,8 @@ Behaviour is chosen by environment variables:
   FAKE_MODE   ok | badschema | notjson | crash | sleep | flaky | quota | model
   FAKE_DATA   JSON returned as the structured result (default {"ok": true})
   FAKE_SLEEP  seconds to sleep in "sleep" mode (default 60)
+  FAKE_RESET  "quota" mode of claude: when the limit is over (epoch seconds, as in its rate_limit_event)
+  FAKE_GONE   set: the session asked to go on with is not there any more
   FAKE_STATE  file used by "flaky" mode: first call crashes, second succeeds
 It also echoes the length of the prompt read from stdin, so tests can check stdin handling.
 """
@@ -33,6 +35,15 @@ if mode == "flaky":
     else:
         mode = "ok"
 
+resume = args[args.index("--resume" if cli == "claude" else "resume") + 1] if {"--resume", "resume"} & set(args) else ""
+if resume and os.environ.get("FAKE_GONE"):
+    print(f"No conversation found with session ID: {resume}", file=sys.stderr)
+    sys.exit(1)
+if resume:
+    data = {**data, "resumed": resume, "again": "\u4ece\u505c\u4e0b\u7684\u5730\u65b9" in prompt} if "resumed" in data else data
+elif "resumed" in data:
+    data = {**data, "again": "\u5728\u5b83\u4eec\u7684\u57fa\u7840\u4e0a\u7ee7\u7eed" in prompt}
+
 if cli == "claude":
     emit({"type": "system", "subtype": "init", "session_id": "fake-session"})
     emit({"type": "assistant", "message": {"content": [{"type": "text", "text": f"prompt_len={len(prompt)}"}]}})
@@ -47,6 +58,8 @@ if mode == "crash":
 if mode in ("quota", "model"):
     msg = ("You've hit your usage limit. Try again later." if mode == "quota" else
            "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.")
+    if cli == "claude" and os.environ.get("FAKE_RESET"):
+        emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": int(os.environ["FAKE_RESET"])}})
     if cli == "claude":
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": msg})
     else:

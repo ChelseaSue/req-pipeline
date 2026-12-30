@@ -5,11 +5,15 @@ Compared: chapters (missing, extra, renamed, order, level), the three parts of e
 requirement fields, and diagrams (PlantUML only). Also reported: safety-document IDs (TSR / FSR …) in the covered
 field, which traces to system requirements only, and remarks about the code's state in a requirement. Feature names inside the functional-requirements chapter are the
 project's own and are not compared. A chapter title that only corrects a slip of the template (「产品辩题」→「产品变体」)
-is reported as a note.
+is reported as a note. A chapter the default structure does not have is also looked into: empty, its instructions copied or the table
+they ask for missing (user request 2026-12-30); the finding carries the instructions.
+A requirement says what can be judged from outside the software (user decision 2026-12-30): hinted at are those with neither
+SWE.6 nor another way of verification, and those naming functions, interrupt priorities or storage addresses.
 
-    python check_srs_structure.py <srs.md> [--template <模板.docx|.doc>] [--baseline <改动前的 srs.md>] [--json]
+    python check_srs_structure.py <srs.md> [--template <模板.docx|.doc>] [--baseline <改动前的 srs.md>] [--earlier <原来的 srs.md>] [--json]
 --baseline: only what a change of an existing SRS brought in; without --template its chapters are not compared (the
 template it was written on is not known).
+--earlier: the version the SRS was written on: its requirements stay as they are, the last check above skips them.
 Exit code 0: follows it; 1: differences; 3: the template cannot be adapted to (the reason is printed).
 """
 from __future__ import annotations
@@ -27,13 +31,19 @@ from docx_builder import parse_table_block, split_history, split_title  # noqa: 
 import hsi_pins  # noqa: E402
 import visio_figure  # noqa: E402
 from trace_common import html_tables, split_cover, two_columns  # noqa: E402
-from template_spec import (SpecError, _md_features, _norm_row, feature_range, feature_titles, field_concept,  # noqa: E402
-                           find_table, is_requirement, load, norm, parse_md, requirement_table, similar)
+from template_shell import lacking, unwritten  # noqa: E402
+from template_spec import (PARTS, SpecError, _md_features, _norm_row, feature_parts, feature_range,  # noqa: E402
+                           feature_titles, field_concept, find_table, is_requirement, load, norm, parse_md,
+                           requirement_table, similar)
 
 # IDs of the safety documents; "NA（…）" values explain a missing source and may name them
 SAFETY_ID = re.compile(r"(?<![A-Za-z])(?:TSR|FSR|TSC|SM)(?:[-_][A-Za-z]+)*[-_]?\d+", re.I)
 CODE_STATE = re.compile(r"代码(?:中)?(?:尚|还|暂)?(?:未|没有)实现|待决策")
-PARTS = ("f_context", "f_io", "f_req")
+# how a requirement is verified: 软件合格性测试, or what is named instead where a black-box test cannot tell
+QUALIFIED = re.compile(r"SWE\.?\s*6|合格性|qualification", re.I)
+OTHERWISE = re.compile(r"测量|实测|分析|评审|审查|检查|注入|measure|analy|review|inspect|inject", re.I)
+UNDECIDED = re.compile(r"\s*(?:$|NA\b|TBD|【TBD)", re.I)
+INSIDE = re.compile(r"[A-Za-z_]\w+\(\)|(?:中断|任务)优先级|存储地址")
 
 
 def tables_of(lines: list[str]):
@@ -245,7 +255,18 @@ def hardware_hints(secs: list[dict], srs: Path, hsi: list[str]) -> tuple[list[st
     return hints, data["bad"]
 
 
-def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = None, hsi: list[str] | None = None) -> dict:
+def whole(secs: list[dict], k: int) -> list[str]:
+    """The lines below a section's own: its subsections with their titles."""
+    out = []
+    for s in secs[k + 1:]:
+        if s["level"] <= secs[k]["level"]:
+            break
+        out += [s["title"], *s["lines"]]
+    return out
+
+
+def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = None, hsi: list[str] | None = None,
+          earlier: str = "") -> dict:
     """{"errors": [...], "content": [those that hold for any template], "notes": [...], "hints": [...],
     "requirements": number of requirement tables}"""
     errors, notes = [], []
@@ -275,9 +296,14 @@ def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = 
                 if have[k]["level"] != s["level"]:
                     errors.append(f"层级与模板不同：「{s['title']}」模板为 {s['level']} 级，SRS 为 {have[k]['level']} 级")
         if k is None:
-            errors.append(f"缺少模板章节「{s['title']}」")
+            errors.append(lacking(s, "") if s.get("new") else f"缺少模板章节「{s['title']}」")
             continue
         used.add(k)
+        if s.get("new"):
+            at = next(n for n, x in enumerate(tpl) if x is s)
+            why = unwritten(s, have[k]["lines"], whole(have, k), at + 1 < len(tpl) and tpl[at + 1]["level"] > s["level"])
+            if why:
+                errors.append(lacking(s, why))
         if k < last:
             errors.append(f"章节顺序与模板不同：「{have[k]['title']}」")
         last = max(last, k)
@@ -287,6 +313,12 @@ def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = 
 
     # inside the features: every feature ends in the template's three parts, nothing else below
     names = feature_titles(spec)
+    parts = feature_parts(spec) or [{"key": p, "title": names[p]} for p in PARTS if p in names]
+
+    def part(s: dict) -> dict | None:
+        """The part of a feature, as the template has it, that a section is."""
+        return next((p for p in parts if p["key"] == s["key"] if s["key"] in PARTS), None) or next(
+            (p for p in parts if p["key"] not in PARTS and similar(p["title"], s["title"]) >= 0.75), None)
     if names and ma < len(secs):
         inner = secs[ma + 1:mb]
         base = secs[ma]["level"]
@@ -295,23 +327,28 @@ def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = 
         i = 0
         while i < len(inner):
             s = inner[i]
-            if s["key"] in PARTS:
+            if s["key"] in PARTS or part(s):
                 errors.append(f"「{s['number']} {s['title']}」不在任何功能下面")
                 i += 1
                 continue
             nxt = inner[i + 1] if i + 1 < len(inner) else None
-            if nxt is not None and nxt["level"] == s["level"] + 1 and nxt["key"] not in PARTS:
+            if nxt is not None and nxt["level"] == s["level"] + 1 and nxt["key"] not in PARTS \
+                    and not part(nxt):
                 i += 1                               # a grouping level (功能 → 模块 → 子功能), as in the template
                 continue
             group, j = [], i + 1
             while j < len(inner) and inner[j]["level"] > s["level"]:
                 group.append(inner[j])
                 j += 1
-            got = [g["key"] for g in group if g["level"] == s["level"] + 1]
-            if got != [p for p in PARTS if p in names]:
-                errors.append(f"功能「{s['number']} {s['title']}」的小节应为 "
-                              + "、".join(names[p] for p in PARTS if p in names)
+            got = [part(g) for g in group if g["level"] == s["level"] + 1]
+            if [id(p) for p in got] != [id(p) for p in parts]:
+                errors.append(f"功能「{s['number']} {s['title']}」的小节应为 " + "、".join(p["title"] for p in parts)
                               + f"，现为 {'、'.join(g['title'] for g in group) or '（无）'}")
+            for n, g in enumerate(group):
+                p = part(g) if g["level"] == s["level"] + 1 else None
+                why = unwritten(p, g["lines"], whole(group, n)) if p and p.get("new") else ""
+                if why:
+                    errors.append(f"功能「{s['number']} {s['title']}」：" + lacking(p, why))
             for g in group:
                 if g["key"] in names and norm(g["title"]) != norm(names[g["key"]]) \
                         and similar(g["title"], names[g["key"]]) < 0.9:
@@ -334,7 +371,8 @@ def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = 
     lost_fields: dict[str, int] = {}
     n_req = 0
     title_of = {norm(s["title"]): s for s in tpl}
-    wrong_cover, code_state, with_arch, without_arch = [], [], [], []
+    wrong_cover, code_state, with_arch, without_arch, unproven, inside = [], [], [], [], [], []
+    known = requirement_ids(earlier) if earlier else set()
     for s in secs:
         for header, rows in tables_of(s["lines"]):
             if is_requirement(header, rows):
@@ -348,6 +386,12 @@ def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = 
                     (with_arch if any(arch for _, arch in covers) else without_arch).append(rid)
                 if any(CODE_STATE.search(r[1]) for r in pairs):
                     code_state.append(rid)
+                if rid not in known:
+                    said = " ".join(r[1] for r in pairs if field_concept(r[0]) == "test")
+                    if not (UNDECIDED.match(said) or QUALIFIED.search(said) or OTHERWISE.search(said)):
+                        unproven.append(rid)
+                    text_of = " ".join(r[1] for r in pairs if field_concept(r[0]) in ("title", "description", "verification"))
+                    inside += [f"{rid}（{x}）" for x in dict.fromkeys(INSIDE.findall(text_of))]
                 if req:
                     labels = [r[0] for r in ([] if norm(header[0]) in ("字段", "field") else [header]) + rows]
                     got = {field_concept(x) for x in labels}
@@ -397,8 +441,20 @@ def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = 
     if n:
         content.append(f"有 {n} 张图用 mermaid，应改用 plantuml")
     more, source = hardware_hints(secs, srs, hsi) if srs and hsi else ([], [])
+    if unproven:
+        more.append(Listed("「测试」没有软件合格性测试（SWE.6），也没有写明测量、分析、评审或故障注入：从软件边界能判定的补 SWE.6，"
+                           "测不出来的写明验证方式，只讲内部实现的改写或移到架构", unproven))
+    if inside:
+        more.append(Listed("需求里写了内部实现，应改写成从软件边界能判定的行为，或移到架构、详细设计", inside))
     return {"errors": errors + content, "content": content, "notes": notes, "hints": io_hints(secs, folder) + more,
             "requirements": n_req, "source": source}
+
+
+def requirement_ids(text: str) -> set[str]:
+    """The IDs of the requirement tables of an SRS."""
+    _, secs = parse_md(split_history(split_title(text)[1])[1])
+    return {r[1].strip() for s in secs for header, rows in tables_of(s["lines"]) if is_requirement(header, rows)
+            for r in [header] + rows if len(r) > 1 and field_concept(r[0]) == "id"}
 
 
 def check_change(text: str, before: str, spec: dict, folder: Path | None = None, structure: bool = True,
@@ -416,6 +472,7 @@ def main(argv=None) -> int:
     ap.add_argument("srs", type=Path)
     ap.add_argument("--template", help="用户模板；不给时按默认结构检查")
     ap.add_argument("--baseline", type=Path, help="改动前的 SRS：只列这次改动新增的差异和待确认（没给 --template 时不比章节结构）")
+    ap.add_argument("--earlier", type=Path, help="在原有 SRS 上重写时给出原来的文件：原有需求不按「写到哪一层」检查")
     ap.add_argument("--hsi", action="append", default=[], help="HSI 文件或目录，可多次：核对硬件环境图和第 4 章的引脚")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -423,7 +480,8 @@ def main(argv=None) -> int:
         spec = load(a.template)
         text = a.srs.read_text(encoding="utf-8")
         res = check_change(text, a.baseline.read_text(encoding="utf-8"), spec, a.srs.parent, bool(a.template), a.srs, a.hsi) \
-            if a.baseline else check(text, spec, a.srs.parent, a.srs, a.hsi)
+            if a.baseline else check(text, spec, a.srs.parent, a.srs, a.hsi,
+                                     a.earlier.read_text(encoding="utf-8") if a.earlier else "")
     except SpecError as e:
         print(f"不能对照：{e}", file=sys.stderr)
         return 3

@@ -12,6 +12,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -66,7 +67,14 @@ def items(h: Home) -> list[str]:
     make("rejected")
     make("cancelled")
     make("unrelated", kind="bug")
+    make("paused", paused_from="design_b", pause=paused_at("design_b"))
     return ids
+
+
+def paused_at(step: str) -> dict:
+    """task["pause"] of a task whose agent reached the account's limit (quota.py)."""
+    at = (datetime.now().astimezone() + timedelta(hours=2)).replace(microsecond=0)
+    return {"cli": "claude", "step": step, "at": at.isoformat(), "resume_at": (at + timedelta(minutes=1)).isoformat(), "error": ""}
 
 
 def design_items(h: Home, repo: Path) -> list[str]:
@@ -145,6 +153,13 @@ def design_items(h: Home, repo: Path) -> list[str]:
                                                               "gap_count": 0, "warnings": []}}}
     s.transition(t, "done", "orchestrator", "to done")
     ids.append(t["id"])
+    # paused at the account's limit (2026-12-30), its inputs being the copies in its worktree
+    wt = repo.parent / "wt" / "DS-paused"
+    t = s.create(kind="srs", title="srs-paused", project="demo", root=str(repo), word=False, output_dir=(repo / "design").as_posix(),
+                 inputs={"system_req": {"paths": [(wt / "design/x_SRS.md").as_posix()], "candidates": [], "source": "手动选择"}})
+    t.update(pause=paused_at("gen_srs"), work={"worktree": wt.as_posix(), "repo": str(repo)})
+    s.transition(t, "paused", "orchestrator", "Claude Code 的用量用完了")
+    ids.append(t["id"])
     # 只生成追溯矩阵 (2026-12-24): running (the step clock, actions in words) and done
     src = repo / "runs-demo" / "trace_source.md"
     src.parent.mkdir(parents=True, exist_ok=True)
@@ -167,7 +182,7 @@ def design_items(h: Home, repo: Path) -> list[str]:
     t.update(results={"srs": {"md": md.as_posix(), "tbd": 1, "summary": "生成了", "conflicts": [
                  {"item": "SWR-003 重试次数", "code": "com.c:Retry() 3 次", "document": "系统架构 SA-2 写 5 次",
                   "adopted": "按代码写 3 次"}], "proposals": [
-                 {"id": "01", "item": "软件组件划分", "section": "3.7", "proposal": "按功能分 5 个组件", "reason": "没有架构文档", "marked": True},
+                 {"id": "01", "item": "按键去抖时间", "section": "4.2", "proposal": "持续 40 ms 有效", "reason": "没有外设参数", "marked": True},
                  {"id": "02", "item": "采集组件", "section": "3.8", "proposal": "单独一个组件", "reason": "", "marked": True}]}},
              conflict_review={"srs:p1": {"choice": "hold", "text": "等架构组", "written": True}},
              feedback=[{"round": 1, "text": "3.2 节超时改为 500 ms", "files": [shot.as_posix()], "time": "2026-12-25T10:00:00+08:00",
@@ -222,6 +237,7 @@ def verify_items(h: Home, repo: Path) -> list[str]:
             ("ut", "done", ut_in, {"results": {"modules": {"ModA": module}, "passed": True, "verdict": "通过"}}),
             ("ut", "done", ut_in, {"results": {"modules": {"ModA": bad}, "passed": False, "verdict": "未通过（ModA）"}}),
             ("ut", "failed", ut_in, {"failed_step": "gen_ut", "fail_reason": "模块 ModA：没有执行任何测试"}),
+            ("ut", "paused", ut_in, {"pause": paused_at("gen_ut")}),
             ("it", "draft", it_in, {}),
             ("it", "queued", it_in, {}),
             ("it", "done", it_in, {"results": it_done}),
@@ -474,6 +490,21 @@ def test_what_the_template_changed_and_the_structure_check_are_on_the_task_page(
         assert text in body, text
 
 
+def test_a_task_paused_at_the_limit_says_when_it_goes_on(server):
+    """User request 2026-12-30: when the limit is over, from where the task goes on, and 修改配置 keeps the choices -- with
+    the files of the project folder, not the copies in the task's worktree."""
+    base, ids, _ = server
+    pages = {i: get(f"{base}/design/{i}")[1] for i in ids if i.startswith("DS-")}
+    rid = next(i for i, b in pages.items() if "srs-paused" in b)
+    for text in ("任务已暂停：Claude Code 的用量用完了", "恢复", "停下的地方接着做", "也不会跳到下一个阶段", "现在继续", "修改配置"):
+        assert text in pages[rid], text
+    for prefix, board in (("UT-", "verify"), ("REQ-", "req")):
+        bodies = [get(f"{base}/{board}/{i}")[1] for i in ids if i.startswith(prefix)]
+        assert sum("任务已暂停：Claude Code 的用量用完了" in b and "现在继续" in b for b in bodies) == 1, prefix
+    edit = get(f"{base}/design/new/srs?from={rid}&edit=1")[1]
+    assert "x_SRS.md" in edit and "srs-paused" in edit and "DS-paused" not in edit
+
+
 def test_where_the_swdd_template_differs_is_on_the_task_page(server):
     """User request 2026-12-29: the body of the SWDD stays, what its template has otherwise is named."""
     base, ids, _ = server
@@ -518,12 +549,12 @@ def test_a_design_task_waits_for_acceptance_and_takes_feedback(server):
     base, ids, _ = server
     did = next(i for i in ids if i.startswith("DS-") and "srs-review" in get(base + f"/design/{i}")[1])
     body = get(base + f"/design/{did}")[1]
-    for text in ("待验收", "验收通过", "有问题：填写反馈意见", "提交意见并修改", "粘贴截图", "人工验收",
+    for text in ("待验收", "验收通过", "继续修改", "填写修改建议", "提交修改建议", "收起", "粘贴截图", "人工验收",
                  "验收记录（1 轮意见）", "3.2 节超时改为 500 ms", "截图.png", "SWR-012：超时 500 ms",
                  "没有照做：4.1 节的 CAN 表", "没有提交", "取消任务",
                  # 需要确认的冲突 (2026-12-25): each one kept or changed before acceptance
                  "需要确认的冲突（1 处）", "SWR-003 重试次数", "系统架构 SA-2 写 5 次", "确认（保持现在的写法）", "提交确认",
-                 "需要确认的设计建议（2 条）", "软件组件划分", "按功能分 5 个组件", "采用", "保留待定：等架构组"):
+                 "需要确认的设计建议（2 条）", "按键去抖时间", "持续 40 ms 有效", "采用", "保留待定：等架构组"):
         assert text in body, text
     listing = get(base + "/?board=design")[1]
     assert "待验收" in listing and "已修改 1 轮" in listing

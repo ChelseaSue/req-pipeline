@@ -13,7 +13,8 @@ Rules the user set:
 - Markdown always, Word on request (rendered with the skills' render_diagrams.py / build_*_docx.py);
 - every task is accepted by a person (user request 2026-12-25): 验收通过 commits, pushes and closes it; feedback (text,
   files, pasted screenshots) has the agent change the documents it wrote as the feedback says (the skills' 工作台验收修改
-  模式), then they are checked and output again and wait for acceptance once more.
+  模式), then they are checked and output again and wait for acceptance once more;
+- while they wait, the documents are in the project folder, not committed (user request 2026-12-29, placing.py).
 
 States: draft (待确认) -> queued -> gen_srs / gen_sad / gen_swdd (agent; gen_swdd once per module) -> export
 (scripts) -> review (待验收) -> done; review -> (feedback) queued -> revise (agent) -> export -> review;
@@ -31,7 +32,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, input_files, projects, srs_check
+from orchestrator import control, gitops, input_files, placing, projects, quota, srs_check
+from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.models import run_fields
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
@@ -82,10 +84,11 @@ AGENT_STEPS = ("gen_srs", "gen_sad", "gen_swdd", "gen_trace", "revise")
 TERMINAL = ("done", "cancelled")
 STATUS_LABEL = {"draft": "待确认", "queued": "排队中", "gen_srs": "生成需求", "gen_sad": "生成架构", "gen_swdd": "生成详设", "gen_trace": "整理追溯",
                 "revise": "按意见修改", "export": "校验与输出", "review": "待验收", "done": "已完成", "failed": "生成失败",
-                "cancelled": "已取消"}
+                "paused": "已暂停", "cancelled": "已取消"}
 STATUS_TONE = {"draft": "amber", "queued": "grey", "gen_srs": "blue", "gen_sad": "blue", "gen_swdd": "blue", "gen_trace": "blue",
-               "revise": "blue", "export": "blue", "review": "amber", "done": "green", "failed": "red", "cancelled": "grey"}
+               "revise": "blue", "export": "blue", "review": "amber", "done": "green", "failed": "red", "paused": "purple", "cancelled": "grey"}
 FEEDBACK_MAX_FILES, FEEDBACK_MAX_BYTES = 20, 20 * 1024 * 1024
+DIAGRAM_RE = re.compile(r"^```(?:mermaid|plantuml|puml)\b", re.M)
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
 ID_RE = re.compile(r"^DS-(\d+)\.json$")
 DEFAULT_TIMEOUT_S = 3600
@@ -355,7 +358,7 @@ def pick_forms(found: dict[str, list[str]]) -> dict[str, list[str]]:
     """Several files recognised as one company form: the ones called a template, when there are any (the others are the
     project's own documents of that name); of several left, those the skill can use; when that leaves one, it is
     chosen, else a person picks (user, 2026-12-20). Opening each file is what a scan took its time for (8 files, 6
-    seconds, 2026-12-29): side by side, and a .doc not converted yet is left for the submit to check."""
+    seconds, 2026-12-29): side by side, and a .doc not converted yet is left for the task to check."""
     from concurrent.futures import ThreadPoolExecutor
     for doc, key in TEMPLATE_KEY.items():
         paths = found.get(key) or []
@@ -363,7 +366,7 @@ def pick_forms(found: dict[str, list[str]]) -> dict[str, list[str]]:
             paths = found[key] = [p for p in paths if FORM_WORD.search(Path(p).name)] or paths
         if len(paths) > 1:
             with ThreadPoolExecutor(4) as pool:
-                bad = list(pool.map(lambda p: _unconverted(p) is False and check_template(doc, p), paths))
+                bad = list(pool.map(lambda p: unconverted(p) is False and check_template(doc, p), paths))
             usable = [p for p, b in zip(paths, bad) if not b]
             if usable:
                 found[key] = usable
@@ -390,13 +393,18 @@ def remember_templates(h: Home, inputs: dict[str, Any]) -> None:
 
 
 def _form_cache(path: str) -> Path:
+    """Where a .doc form's .docx is kept: by content, the copy in a task's worktree is the file chosen on the page."""
     import hashlib
     import tempfile
-    return Path(tempfile.gettempdir()) / "req_pipeline_templates" / hashlib.sha1(path.encode("utf-8")).hexdigest()[:12]
+    try:
+        key = Path(path).read_bytes()
+    except OSError:
+        key = path.encode("utf-8")
+    return Path(tempfile.gettempdir()) / "req_pipeline_templates" / hashlib.sha1(key).hexdigest()[:12]
 
 
-def _unconverted(path: str) -> bool:
-    """A .doc that Word or LibreOffice would have to convert first (many seconds)."""
+def unconverted(path: str) -> bool:
+    """A .doc that Word or LibreOffice would have to convert first (many seconds): done by the task, not the page."""
     return Path(path).suffix.lower() == ".doc" and not (_form_cache(path) / f"{Path(path).stem}.docx").is_file()
 
 
@@ -423,6 +431,8 @@ def _check_template(form: str, path: str) -> list[str]:
     template_shell.py checks its chapters against the version the skill is aligned with."""
     script = SKILLS / FORM_SKILL[form] / "scripts" / "template_shell.py"
     cache = _form_cache(path)
+    for done in cache.glob("*.docx"):            # same content: a newer date (a fresh checkout) is no reason to convert again
+        os.utime(done)
     try:                                         # cache: a .doc is converted once, not on every scan and submit
         r = subprocess.run([sys.executable, "-X", "utf8", str(script), "--check", form, path, str(cache)],
                            capture_output=True,
@@ -1073,8 +1083,12 @@ SAD_CONFLICT_RULE = ("- 输入之间有冲突时，正文里只写采用的那�
 
 # what 范围决定 asked before 2026-12-29; the details are in the skills (设计决定从输入确定)
 SETTLE_RULE = {
-    "srs": "- 网络安全、软件组件划分、NVM、Bootloader、编码规范这些内容没有单独让用户指定：按 skill 的「设计决定从输入确定」从输入里找，"
-           "找到的照写，确实没有依据的才写 TBD；软件组件划分没有依据时写建议分解。\n",
+    # an SRS is verified by black-box tests (SWE.6): the split into components is the SAD's (user decision 2026-12-30)
+    "srs": "- 需求只写从软件边界能判定的行为、规则和约束，按 skill 的「写到哪一层」写，写完逐条自查：黑盒测不出来但必须写的，"
+           "写明用测量、分析、评审还是故障注入验证和通过标准；功能章节按功能划分，软件组件划分、任务划分、中断优先级、存储地址归软件架构，不写进需求。"
+           "原有 SRS 里已有的需求不因此改写。\n"
+           "- 网络安全、NVM、Bootloader、编码规范这些内容没有单独让用户指定：按 skill 的「设计决定从输入确定」从输入里找，"
+           "找到的照写，确实没有依据的才写 TBD。\n",
     "sad": "- 架构平台、产品线复用、调度方式、NVM、资源、看门狗和故障处理、组件接口没有单独让用户指定：按 skill 的「设计决定从输入确定」"
            "从软件需求、代码、芯片规格说明书等输入里确定，确实没有依据的才写 TBD 或建议方案。**架构平台默认不采用 AUTOSAR**，"
            "输入里有依据才采用；结论和依据写进返回的 `platform`。\n"}
@@ -1084,6 +1098,18 @@ PROPOSAL_RULE = ("- 没有依据、由你提出的建议方案，验收时由人
                  "`proposal` 建议怎么做，`reason` 理由。输入文档里已有的这类标记不要照抄。\n")
 NOTE_RULE = ("- 任务文件的 `note` 是用户对这份文档的补充说明：照它写，它优先于各输入；和某个输入说法不一致时仍照它写，"
              "并把这一处写进 `conflicts`。\n")
+
+
+# chapters only the user's template has (user request 2026-12-30): only the template says what goes into them
+TEMPLATE_RULE = ("- 用户选了模板（任务文件的 `template`）。动笔前先读出它的章节和每章的编写说明；skill 默认结构没有的章节"
+                 "（`show` 标了［默认结构没有］）也要写：按该章的编写说明从输入里找内容，要表给表、要图给图，"
+                 "没有依据的写【TBD-待补充：具体缺什么】，不照抄说明文字，不留空。\n")
+
+
+def earlier_md(task: dict[str, Any], doc: str) -> str:
+    """The version of the SRS / SAD that was there before this task, in the task's backup; "" when there was none."""
+    f = Path(task["backup"]) / doc / out_names(task, doc)["md"] if task.get("backup") else None
+    return f.as_posix() if f and f.is_file() else ""
 
 
 def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
@@ -1102,14 +1128,16 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
             # a document already there -- registered or not, Markdown or converted from its Word file -- is
             # updated, not written anew (user request 2026-12-26)
             + (f"- 输出文件已经存在，是这份{DOC_NAME[doc]}的上一版（工作台改前已备份）：在它的基础上更新，"
-               "已有条目沿用原来的编号，不要无故重新编号或删除仍然成立的内容。\n" if out_md.is_file() else "")
+               "已有条目沿用原来的编号，不要无故重新编号或删除仍然成立的内容。"
+               + (f"跑 check_srs_structure.py 时加 `--earlier {earlier_md(task, doc)}`（上一版）。" if doc == "srs" and earlier_md(task, doc) else "")
+               + "\n" if out_md.is_file() else "")
             + (f"- 这份 Markdown 是工作台刚从已有的 Word 文档 {(task.get('seeded') or {}).get(doc)} 转换来的，格式可能不规整"
                "（表格、标题层级、图片位置）：按 skill 的章节结构和需求表格式整理，原有内容和编号保留；"
                f"转换出的图片在同目录的 {out_names(task, doc)['stem']}_media/，需要的继续引用。\n"
                if (task.get("seeded") or {}).get(doc) and out_md.is_file() else "")
             + ((CODE_SUPPLEMENT if code_roots(task) else "") + CONFLICT_RULE if doc == "srs" else
                SRS_FIRST + (CODE_SECOND if code_roots(task) else "") + SAD_CONFLICT_RULE)
-            + SETTLE_RULE[doc] + PROPOSAL_RULE + (NOTE_RULE if task_note(task) else "")
+            + (TEMPLATE_RULE if doc_template(task, doc) else "") + SETTLE_RULE[doc] + PROPOSAL_RULE + (NOTE_RULE if task_note(task) else "")
             + "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n"
             + PROGRESS_NOTE + "\n\n"
             "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成了什么；"
@@ -1190,9 +1218,11 @@ def trace_prompt(task: dict[str, Any], job_path: Path, md: Path) -> str:
 
 
 def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path,
-                   path_map: dict[str, str] | None = None, left_out: list[str] | None = None) -> dict[str, Any]:
+                   path_map: dict[str, str] | None = None, left_out: list[str] | None = None,
+                   added: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """design_job.json of one module of a 软件详细设计 task. `path_map`: links without spaces that stand for source
-    folders with spaces in cscope.files ({link: real folder}); `left_out`: sources cscope could not take."""
+    folders with spaces in cscope.files ({link: real folder}); `left_out`: sources cscope could not take; `added`: what the chosen template
+    has besides the form the SWDD follows (template_diff.py --added)."""
     inputs = task.get("inputs") or {}
     sad = next(iter((inputs.get("sad_doc") or {}).get("paths") or []), "")
     md = swdd_md(task, module)
@@ -1206,12 +1236,26 @@ def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path
             "module": {"name": module, "path": source}, "prefix": doc_prefix(task),
             "ids": {**projects.id_scheme(task), "prefix": projects.id_prefix(task, "SWDD", module)},
             "sad": sad, "existing": md.is_file(), "inputs": job_inputs, "decisions": [],
+            **({"template": doc_template(task, "swdd"), "added": added} if added else {}),
             "cscope": {"files": (run_dir / "cscope.files").as_posix(), "db": (run_dir / "cscope.out").as_posix(),
                        "path_map": path_map or {}, "left_out": left_out or []},
             "output": {"dir": md.parent.as_posix(), "md": md.name, "images_dir": "img"}}
 
 
-def swdd_prompt(task: dict[str, Any], module: str, job_path: Path) -> str:
+def swdd_fix_prompt(md: str, found: list[str], template: str, context: str) -> str:
+    return (f"{context}\n\n软件详细设计 `{md}` 刚写完，用户选的模板 `{template}` 比 V1.4 多出的章节有下面 {len(found)} 处没有写好。"
+            "使用 `swdd-generator` skill 的规则（references/export.md 的「模板多出的章节」）逐条补好：\n"
+            + "\n".join(f"{i}. {x}" for i, x in enumerate(found, 1))
+            + "\n\n要求：\n"
+            "- 按编写说明从源码、SAD 和补充资料里找内容写，要表给表、要图给图；没有依据的写【TBD-待补充：具体缺什么】，"
+            "不照抄说明文字，不编造。\n"
+            "- 多出的小节写在所属章的最后，多出的章写在文末；已有章节的内容和编号、Unit ID、分支编号都不变。\n"
+            f"- 只改这一个文件（新画的图源放在同目录的 img/）。改完运行 `template_diff.py {template} --check {md}` 确认。\n"
+            "- 不要提问。缺少依据写不了的，写进 `not_done` 并说明理由。\n\n"
+            "完成后按要求的 JSON 返回：`summary` 一句话说明；`changes` 逐条列出改动；`not_done` 没有改的问题和理由，没有就给空数组。")
+
+
+def swdd_prompt(task: dict[str, Any], module: str, job_path: Path, added: list[dict[str, Any]] | None = None) -> str:
     md = swdd_md(task, module)
     return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里生成模块 {module} 的软件详细设计（SWDD）。\n\n"
             "使用 `swdd-generator` skill，按其中的「工作台调用模式（设计任务，按模块生成）」执行。\n"
@@ -1221,7 +1265,10 @@ def swdd_prompt(task: dict[str, Any], module: str, job_path: Path) -> str:
             "- 只读源码：不要修改工程里的任何文件，只写输出目录；cscope 数据库建在任务文件指定的位置，不要写进工程目录。"
             "cscope 结果里的路径如果以任务文件 `cscope.path_map` 的某个键开头，它就是对应的真实目录"
             "（cscope 读不了带空格的路径，工作台换成了不带空格的链接），写进文档时用真实路径。\n"
-            "- 不渲染图、不生成 Word（工作台随后完成）。\n"
+            + (f"- 用户选的模板比 V1.4 多出 {len(added)} 个章节或小节（{'、'.join(a['title'] for a in added)}），任务文件的 `added` "
+               "列了每个的位置和编写说明：按说明逐个补写，没有依据的写【TBD-待补充：具体缺什么】，不照抄说明，V1.4 原有的编号不变。\n"
+               if added else "")
+            + "- 不渲染图、不生成 Word（工作台随后完成）。\n"
             f"{PROGRESS_NOTE}\n\n"
             "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成或更新了什么；"
             "`units` 文档里的单元数（External + Internal 函数）；`tbd_count` 正文里【TBD】的条数；"
@@ -1476,6 +1523,7 @@ def sad_fix_prompt(sad: str, found: list[str], template: str, context: str) -> s
             + "\n\n要求：\n"
             "- 只调整章节、标题、顺序和表格的列，已有内容不丢：合在一起写的按模板的小节分开；位置不对的整节移过去；"
             "表缺列就补上并按输入填写，没有依据的写【TBD-待补充：…】，原来多出的列（组件ID、依赖、实现需求等）保留。\n"
+            f"- {srs_check.BY_THE_TEMPLATE}\n"
             "- 组件ID 和条目编号不变；章节号变了，正文和追溯矩阵里引用的章节号一起改。\n"
             f"- 只改这一个文件。改完运行 `check_sad_structure.py`{f'（带 `--template {template}`）' if template else ''}，"
             "并重跑 `trace_check.py --reverse` 和 `layer_check.py`，确认没有带来新的问题。\n"
@@ -1592,6 +1640,12 @@ def check_trace_source(md: Path, inputs: dict[str, Any], kind: str = TRACE_ONLY)
     return out
 
 
+def fix_failure(task: dict[str, Any]) -> dict[str, str]:
+    """{"stopped": why} when the last round of correcting a document ended without an answer (e.g. the account's limit)."""
+    why = (task["runs"] or [{}])[-1].get("why")
+    return {"stopped": why} if why else {}
+
+
 class ScriptRunner:
     """Runs the skills' scripts (render, Word, gates); replaced by a fake in tests."""
 
@@ -1614,11 +1668,16 @@ class ScriptRunner:
     def plantuml(self) -> tuple[str | None, str]:
         return plantuml_shim(self.h, self.cfg)
 
+    def check_form(self, doc: str, path: str) -> list[str]:
+        return check_template(doc, path)
 
 
-class DesignFlow:
+
+class DesignFlow(quota.Pausable):
     """The design board's state machine. One processing slot with the development workflow: `others` tells
     whether a development item holds it (set by scheduler.Scheduler / the web backend)."""
+
+    LABELS = STATUS_LABEL
 
     def __init__(self, store: DesignStore, cfg: dict[str, Any], *, runner: Callable | None = None,
                  scripts: ScriptRunner | None = None, on_event: Callable | None = None):
@@ -1638,8 +1697,8 @@ class DesignFlow:
     def queue_key(task: dict[str, Any]) -> tuple:
         return (0 if task.get("resume_to") else 1), task.get("queued_at", ""), int(task["id"][3:])
 
-    def next_queued(self) -> dict[str, Any] | None:
-        q = sorted((t for t in self.store.all() if t["status"] == "queued"), key=self.queue_key)
+    def next_queued(self, ready: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any] | None:
+        q = sorted((t for t in self.store.all() if t["status"] == "queued" and (not ready or ready(t))), key=self.queue_key)
         return q[0] if q else None
 
     def project(self, task: dict[str, Any]) -> dict[str, Any] | None:
@@ -1649,6 +1708,7 @@ class DesignFlow:
 
     def start(self, task: dict[str, Any]) -> str:
         resume = task.pop("resume_to", None)
+        on = self._starting(task)
         to = resume or first_step(task["kind"])
         p = self.project(task)
         if p:                                       # 项目信息 as it is now (user request 2026-12-23)
@@ -1664,7 +1724,7 @@ class DesignFlow:
                 return f"{task['id']}: queued -> failed"
         if not resume:
             task["backup"] = self._backup(task)
-        self.store.transition(task, to, "orchestrator", f"轮到该设计任务，开始{STATUS_LABEL[to]}")
+        self.store.transition(task, to, "orchestrator", f"轮到该设计任务，{'接着做' if on else '开始'}{STATUS_LABEL[to]}")
         return f"{task['id']}: queued -> {to}"
 
     def _backup(self, task: dict[str, Any]) -> str:
@@ -1726,8 +1786,11 @@ class DesignFlow:
             raise ActionError(f"{did} 当前是「{STATUS_LABEL.get(step, step)}」，不是自动执行的步骤")
         if self._stopped(task, step):
             return
+        quota.begin(self.runs, did, step)
         if step == "export":
             self._export(task)
+            return
+        if step in GEN.values() and not self._check_forms(task, step):
             return
         if step == "gen_swdd":
             self._step_swdd(task)
@@ -1751,20 +1814,23 @@ class DesignFlow:
         except Exception as e:                         # docconv.ConversionError, an unreadable file
             self._fail(task, step, f"输出位置已有 Word 文档，但转换成 Markdown 失败：{e}")
             return
-        md_before = (Path(out_dir(task, doc)) / out_names(task, doc)["md"]).is_file()
+        md_before = quota.state(self.runs, did, "md_before",
+                                (Path(out_dir(task, doc)) / out_names(task, doc)["md"]).is_file())
         job_path = d / f"{doc}_job.json"
-        job_path.write_text(json.dumps(build_job(task, doc), ensure_ascii=False, indent=2), encoding="utf-8")
+        self._write_job(did, job_path, build_job(task, doc))
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
         started = now_iso()
         res = self._call(task, step, doc, job_path, d / f"{step}.{n}")
         task = self.store.load(did)                    # a person may have asked to stop meanwhile
-        task["runs"].append({"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
+        if self._out_of_quota(task, step, res):
+            return
         if not res.ok:
-            self._fail(task, step, f"{DOC_NAME[doc]}生成失败：{res.error_kind or ''} {res.error or ''}".strip())
+            self._fail(task, step, f"{DOC_NAME[doc]}生成失败：{fail_text(res)}")
             return
         data = res.data or {}
         md = Path(data.get("md_path") or (Path(out_dir(task, doc)) / out_names(task, doc)["md"]))
@@ -1788,6 +1854,28 @@ class DesignFlow:
                else "（在已有文档的基础上更新）" if md_before else "")
         self.store.transition(task, nxt, "orchestrator", f"{DOC_NAME[doc]}已生成：{md.name}{how}")
 
+    def _write_job(self, did: str, path: Path, job: dict[str, Any]) -> None:
+        """The job file as it was when the step started: after a pause the half-written document would make it say
+        that there had been one before."""
+        if not (quota.going_on(self.runs, did) and path.is_file()):
+            path.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _check_forms(self, task: dict[str, Any], step: str) -> bool:
+        """The chosen company forms, before the agent starts: a .doc is converted with Word first (41 s for the tasks of
+        2026-12-29, which the submit button waited for; user request 2026-12-30: in the task). False when it stopped."""
+        for doc in docs_of(task["kind"]) if task.get("word") else ():
+            for tpl in ((task.get("inputs") or {}).get(TEMPLATE_KEY[doc]) or {}).get("paths") or []:
+                self._say(f"检查{DOC_NAME[doc]}模板 {Path(tpl).name}"
+                          + ("：先用 Word 转换成 .docx，可能要一分钟左右" if unconverted(tpl) else ""))
+                bad = self.scripts.check_form(doc, tpl)
+                if self._stopped(self.store.load(task["id"]), step):
+                    return False
+                if bad:
+                    self._fail(task, step, f"{DOC_NAME[doc]}的模板 {Path(tpl).name} 不能用，还没有开始生成："
+                               + "；".join(bad) + "。换模板点「修改配置」")
+                    return False
+        return True
+
     def _seed_from_word(self, task: dict[str, Any], doc: str) -> str:
         """The output place has the document as Word only (<名称>.docx, no <名称>.md): convert it, as 项目信息 does, so
         the run updates it instead of writing a new one (user decision 2026-12-26). The Word file is in the backup
@@ -1801,6 +1889,8 @@ class DesignFlow:
         for rel, data in docconv.docx_to_md(word.read_bytes(), names["md"], word.name).items():
             (folder / rel).parent.mkdir(parents=True, exist_ok=True)
             (folder / rel).write_bytes(data)
+        if task.get("backup"):                       # what the document said before, for earlier_md
+            shutil.copy2(md, Path(task["backup"]) / doc / md.name)
         task.setdefault("seeded", {})[doc] = word.name
         self.store.save(task)
         return word.name
@@ -1830,38 +1920,66 @@ class DesignFlow:
             files, path_map, left_out = cscope_tool.link_spaced_dirs(source_files(task["root"]), links)
             (d / "cscope.files").write_text("\n".join(files) + "\n", encoding="utf-8")
         job_path = d / f"swdd_{safe_filename(name) or 'module'}_job.json"
-        job_path.write_text(json.dumps(build_swdd_job(task, name, source, d, path_map, left_out), ensure_ascii=False,
-                                       indent=2), encoding="utf-8")
+        added = self._swdd_added(task)
+        self._write_job(did, job_path, build_swdd_job(task, name, source, d, path_map, left_out, added))
         n = sum(1 for r in task["runs"] if r.get("step") == step and r.get("module") == name) + 1
         started = now_iso()
         try:
             res = self._call(task, step, "swdd", job_path, d / f"{step}.{safe_filename(name) or 'module'}.{n}",
-                             prompt=swdd_prompt(task, name, job_path), schema=SWDD_SCHEMA, workdir=md.parent)
+                             prompt=swdd_prompt(task, name, job_path, added), schema=SWDD_SCHEMA, workdir=md.parent)
         finally:
             cscope_tool.unlink_dirs(links)        # the links only; never left behind for a later clean-up to follow
         task = self.store.load(did)
-        task["runs"].append({"step": step, "module": name, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "module": name, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
+        if self._out_of_quota(task, step, res):
+            return
         if not res.ok:
-            self._fail(task, step, f"模块 {name} 的 SWDD 生成失败：{res.error_kind or ''} {res.error or ''}".strip())
+            self._fail(task, step, f"模块 {name} 的 SWDD 生成失败：{fail_text(res)}")
             return
         data = res.data or {}
         got = Path(data.get("md_path") or md)
         if not got.is_file():
             self._fail(task, step, f"模块 {name}：agent 报告完成，但没有找到输出文件 {got.as_posix()}")
             return
+        autofix: dict[str, Any] = {}
+        if added:
+            stopped = False
+
+            def fix(found: list[str], k: int) -> dict[str, Any] | None:
+                nonlocal task, stopped
+                task, stopped, out = self._fix(task, step, "swdd", job_path, k, swdd_fix_prompt(
+                    got.as_posix(), found, doc_template(task, "swdd"), fix_context(task, job_path)))
+                return out
+            autofix = srs_check.settle(lambda: self._swdd_unwritten(task, got), fix)
+            if stopped:
+                return
+            autofix.update(fix_failure(task))
         task.setdefault("results", {}).setdefault("swdd", {}).setdefault("modules", {})[name] = {
             "md": got.as_posix(), "source": source, "summary": data.get("summary", ""), "units": data.get("units", 0),
             "tbd": data.get("tbd_count", 0), "deviations": data.get("deviations") or [],
-            "new_gaps": data.get("new_gaps") or [], "notes": data.get("notes", "")}
+            "new_gaps": data.get("new_gaps") or [], "notes": data.get("notes", ""), **({"autofix": autofix} if autofix else {})}
         left = len(todo) - 1
         if left:
             self.store.transition(task, step, "orchestrator", f"模块 {name} 的 SWDD 已生成（{len(mods) - left}/{len(mods)}）")
         else:
             self.store.transition(task, "export", "orchestrator", f"模块 {name} 的 SWDD 已生成，{len(mods)} 个模块全部完成")
+
+    def _swdd_added(self, task: dict[str, Any]) -> list[dict[str, Any]]:
+        """What the chosen template has besides the form the body of the SWDD follows, with its instructions."""
+        tpl = doc_template(task, "swdd")
+        if not tpl:
+            return []
+        code, out = self.scripts.run("swdd-generator", "template_diff.py", [tpl, "--added"])
+        return (_json_in(out).get("added") or []) if code == 0 else []
+
+    def _swdd_unwritten(self, task: dict[str, Any], md: Path) -> list[str] | None:
+        """Those of them the SWDD does not have, or not by their instructions; None when the script did not run."""
+        code, out = self.scripts.run("swdd-generator", "template_diff.py", [doc_template(task, "swdd"), "--check", str(md)])
+        return _json_in(out).get("errors") if code in (0, 1) else None
 
     def _step_trace(self, task: dict[str, Any]) -> None:
         """只生成追溯矩阵: the agent writes down the links the documents have (runs/<编号>/trace_source.md); every ID in
@@ -1876,11 +1994,12 @@ class DesignFlow:
             self._fail(task, step, f"不能创建输出目录 {out_dir(task, doc)}：{e}")
             return
         md = trace_source_path(task, d)
-        if md.is_dir():                               # never a result of an earlier run
-            shutil.rmtree(md)
-        md.unlink(missing_ok=True)
+        if not quota.going_on(self.runs, did):        # never a result of an earlier run
+            if md.is_dir():
+                shutil.rmtree(md)
+            md.unlink(missing_ok=True)
         if kind == SWDD_TRACE:
-            md.mkdir(parents=True)
+            md.mkdir(parents=True, exist_ok=True)
         job_path = d / "trace_job.json"
         job_path.write_text(json.dumps(build_trace_job(task, d), ensure_ascii=False, indent=2), encoding="utf-8")
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
@@ -1888,13 +2007,15 @@ class DesignFlow:
         res = self._call(task, step, doc, job_path, d / f"{step}.{n}", prompt=trace_prompt(task, job_path, md),
                          schema=TRACE_SCHEMAS[kind], workdir=d)
         task = self.store.load(did)
-        task["runs"].append({"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
+        if self._out_of_quota(task, step, res):
+            return
         if not res.ok:
-            self._fail(task, step, f"整理追溯关系失败：{res.error_kind or ''} {res.error or ''}".strip())
+            self._fail(task, step, f"整理追溯关系失败：{fail_text(res)}")
             return
         if not (md.is_file() or (md.is_dir() and any(md.rglob("*.md")))):
             self._fail(task, step, f"agent 报告完成，但没有找到追溯整理文件 {md.as_posix()}")
@@ -1926,9 +2047,10 @@ class DesignFlow:
             self._fail(task, step, "要修改的文档不见了：" + "、".join(missing))
             return
         srs = next((Path(x["md"]) for x in docs if x["doc"] == "srs"), None)
-        srs_before = srs.read_text(encoding="utf-8", errors="replace") if srs else ""
+        text = lambda key, p: quota.state(self.runs, did, key, p.read_text(encoding="utf-8", errors="replace") if p else "")
+        srs_before = text("srs_before", srs)
         sad = next((Path(x["md"]) for x in docs if x["doc"] == "sad"), None)
-        sad_before = sad.read_text(encoding="utf-8", errors="replace") if sad else ""
+        sad_before = text("sad_before", sad)
         d = self.runs / did
         job_path = d / f"revise_job.{fb['round']}.json"
         job_path.write_text(json.dumps(build_revise_job(task), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1940,13 +2062,15 @@ class DesignFlow:
                          d / f"{step}.{n}", prompt=revise_prompt(task, job_path), schema=REVISE_SCHEMA,
                          workdir=workdir, images=images)
         task = self.store.load(did)
-        task["runs"].append({"step": step, "round": fb["round"], "agent": "agent1", "started_at": started,
+        self._ran(task, res, {"step": step, "round": fb["round"], "agent": "agent1", "started_at": started,
                              "ended_at": now_iso(), "ok": res.ok, "error": res.error or "",
                              "duration_s": res.duration_s, "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
+        if self._out_of_quota(task, step, res):
+            return
         if not res.ok:
-            self._fail(task, step, f"按意见修改失败：{res.error_kind or ''} {res.error or ''}".strip())
+            self._fail(task, step, f"按意见修改失败：{fail_text(res)}")
             return
         data = res.data or {}
         task["feedback"][-1]["reply"] = {k: data.get(k) or ([] if k in ("changes", "not_done") else "")
@@ -1988,11 +2112,19 @@ class DesignFlow:
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"],
                             codex_sandbox="workspace-write", add_dirs=sorted(dirs), images=list(images or []))
         timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S)
-        return runner("agent1", spec_from_config(self.cfg, "agent1", f"design.{step}"), prompt or gen_prompt(task, doc, job_path),
+        fix = schema is srs_check.FIX_SCHEMA
+        return quota.call(self.runs, task["id"], f"{step}.{doc}.{job_path.stem}{'.fix' if fix else ''}", runner, "agent1",
+                      spec_from_config(self.cfg, "agent1", f"design.{step}"), prompt or gen_prompt(task, doc, job_path),
+                      once=not fix,
                       workdir=workdir or Path(out_dir(task, doc)), timeout_s=timeout, schema=schema or (SAD_RESULT_SCHEMA if doc == "sad" else RESULT_SCHEMA),
                       log_base=log_base,
                       policy=policy, rules=None, retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
                       stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)
+
+    def _say(self, text: str) -> None:
+        """One line of 执行动态 for what the workbench's own scripts are doing."""
+        if self.on_event:
+            self.on_event("工作台", {"type": "workbench", "text": text})
 
     def _export(self, task: dict[str, Any]) -> None:
         """Check the documents (TBD count, SAD gates) and write the Word versions."""
@@ -2018,6 +2150,7 @@ class DesignFlow:
                 md.write_bytes(text.encode("utf-8"))
             res["tbd"] = len(TBD_RE.findall(text))
             res.pop("docx_notes", None)
+            self._say(f"检查{DOC_NAME[doc]}：" + ("章节、接口表和图" if doc == "srs" else "双向追溯、分层自洽和章节结构"))
             if doc == "srs":
                 res["gates"] = [self._structure_gate(task, md)]
             if doc == "sad":
@@ -2039,6 +2172,7 @@ class DesignFlow:
             folder = Path(out_dir(task, doc))
             img = folder / names["images_dir"]
             rendered = folder / f"{names['stem']}.rendered.md"
+            self._say(f"渲染图（{len(DIAGRAM_RE.findall(text))} 个），图多时要几分钟")
             code, out = self.scripts.run(DOC_SKILL[doc], "render_diagrams.py",
                                          [str(md), "--outdir", str(img), "--rendered-md", str(rendered)],
                                          path_first=path_first)
@@ -2057,6 +2191,7 @@ class DesignFlow:
                 continue
             # on the chosen company form (套壳), else the skill's built-in layout (user decisions 2026-12-19)
             docx = folder / names["docx"]
+            self._say(f"生成 Word：{docx.name}")
             tpl = next(iter((task["inputs"].get(TEMPLATE_KEY[doc]) or {}).get("paths") or []), "")
             code, out = self.scripts.run(DOC_SKILL[doc], f"build_{doc}_docx.py",
                                          [str(rendered), "--out", str(docx), "--version", task.get("version") or "V0.1"]
@@ -2067,6 +2202,7 @@ class DesignFlow:
             res["docx"], res["render_warnings"] = docx.as_posix(), warn[:20]
             res["docx_notes"] = _notes_in(out)        # what adapting to the template changed or left out of the Word file
         if (task.get("trace") or is_trace(task["kind"])) and not problems:
+            self._say("生成追溯矩阵")
             problems += self._export_trace(task)
         if not problems:
             self._list_conflicts(task)
@@ -2075,11 +2211,43 @@ class DesignFlow:
             self._fail(task, "export", "；".join(problems))
             return
         task.pop("accept_error", None)
-        where = ("；".join(f"{DOC_NAME[d]}到 {out_dir(task, d)}" for d in docs_of(task["kind"]))
-                 if not is_trace(task["kind"]) else f"追溯矩阵到 {out_dir(task, docs_of(task['kind'])[0])}")
+        self._place(task)
+        shown = placing.view(task)
+        where = ("；".join(f"{DOC_NAME[d]}到 {out_dir(shown, d)}" for d in docs_of(task["kind"]))
+                 if not is_trace(task["kind"]) else f"追溯矩阵到 {out_dir(shown, docs_of(task['kind'])[0])}")
         rounds = len(task.get("feedback") or [])
         self.store.transition(task, "review", "orchestrator",
                               (f"第 {rounds} 轮修改已输出" if rounds else "已输出") + f"{where}；等待人工验收")
+
+    def _place(self, task: dict[str, Any]) -> list[str]:
+        """The documents into the project folder (placing.py); the reasons when they stay in the worktree."""
+        if placing.worktree(task) is None:
+            return []
+        self._say("把文档放进项目文件夹")
+        try:
+            return placing.place(task, self.project(task), self._outputs(task))
+        except (OSError, gitops.GitError) as e:       # e.g. opened in Word between the check and the writing
+            old = task.get("placed") or {}
+            task["placed"] = {"at": old.get("at", ""), "files": old.get("files") or {}, "problems": [f"没有写成：{e}"]}
+            return task["placed"]["problems"]
+
+    def place_again(self, did: str) -> str:
+        """放到项目文件夹: once more, after the reason it did not work is gone (or for a task from before 2026-12-29)."""
+        task = self.store.load(did)
+        if task["status"] != "review":
+            raise ActionError(f"{did} 不在待验收状态")
+        problems = self._place(task)
+        self.store.save(task)
+        if problems:
+            raise ActionError("；".join(problems))
+        return f"文档已放到项目文件夹 {(task.get('placed') or {}).get('at', '')}，还没有提交"
+
+    def _take_edits(self, task: dict[str, Any]) -> tuple[list[str], list[Path]]:
+        """What the person changed by hand in the project folder: into the worktree. (Names, the Word / Excel files
+        among them: those are built from the Markdown, so the agent has to carry such changes over.)"""
+        changed = placing.pull(task)
+        wt = placing.worktree(task)
+        return changed, [wt / r for r in changed if Path(r).suffix.lower() in (".docx", ".xlsx")]
 
     def _list_conflicts(self, task: dict[str, Any]) -> None:
         """Write 冲突清单 of an architecture task as things stand: at export, and again with the person's decisions."""
@@ -2108,8 +2276,10 @@ class DesignFlow:
             raise ActionError(f"有 {how_many(change)}选了「需要修改」：请点「提交确认」让 agent 修改，改完再验收")
         if any(c["choice"] in ("ok", "hold") and not c["written"] for c in props):
             raise ActionError("设计建议的确认结果还没有写进文档：请点「提交确认」，重新输出后再验收")
+        edited, _ = self._take_edits(task)
         self._list_conflicts(task)
-        problems = self._publish(task)
+        problems = self._place(task) if placing.folder(task, self.project(task)) else []
+        problems = problems or self._publish(task)
         if problems:
             task["accept_error"] = "；".join(problems)
             self.store.save(task)
@@ -2118,6 +2288,8 @@ class DesignFlow:
         pub = (task.get("results") or {}).get("published") or {}
         rounds = len(task.get("feedback") or [])
         done = "验收通过" + (f"（修改 {rounds} 轮）" if rounds else "") + (f"：{note}" if note else "")
+        if edited:
+            done += "；含你在项目文件夹里手动改过的文件：" + "、".join(edited)
         if items:
             kept = sum(1 for c in items if c["choice"] == "ok")
             done += f"；输入冲突 {len(items)} 处已确认（保持 {kept} 处，修改 {len(items) - kept} 处）"
@@ -2167,6 +2339,10 @@ class DesignFlow:
                 raise ActionError(f"已保存；还有 {how_many(open_)}没有确认：全部确认后再提交，agent 才会按确认结果修改")
             return f"已保存确认，还有 {how_many(open_)}没有确认"
         if not change and write:
+            word = self._take_edits(task)[1]          # hand-made changes in Word: only the agent can carry them over
+            self.store.save(task)
+            if word:
+                return self.feedback(did, "设计建议已全部确认，正文里的【待评审】标记由工作台处理，不用改。", word=word)
             self._go(task, "export", f"设计建议已全部确认（{len(write)} 条写进文档）")
             return "已全部确认，排队把结果写进文档并重新输出，完成后再请你验收"
         if not change:
@@ -2184,9 +2360,12 @@ class DesignFlow:
         self.store.save(task)
         return self.feedback(did, text)
 
-    def feedback(self, did: str, text: str, files: list[tuple[str, bytes]] | None = None) -> str:
+    def feedback(self, did: str, text: str, files: list[tuple[str, bytes]] | None = None,
+                 word: list[Path] | None = None) -> str:
         """验收不通过 with feedback (user request 2026-12-25): the text and its files (runs/<编号>/feedback/<轮>/) go to
-        the agent, which changes the documents in place; the task goes back into the queue for that."""
+        the agent, which changes the documents in place; the task goes back into the queue for that. What the person
+        changed by hand in the project folder is the text the agent starts from; a changed Word file (`word`: already
+        taken over) goes along as a file, for the agent to carry its changes into the Markdown."""
         task = self.store.load(did)
         if task["status"] != "review":
             raise ActionError(f"{did} 不在待验收状态")
@@ -2198,6 +2377,11 @@ class DesignFlow:
         big = [n for n, b in files if len(b) > FEEDBACK_MAX_BYTES]
         if big:
             raise ActionError(f"附件超过 {FEEDBACK_MAX_BYTES // 1024 // 1024} MB：" + "、".join(big))
+        word = list(word or []) + self._take_edits(task)[1]
+        if word:
+            files += [(f"手动修改_{f.name}", f.read_bytes()) for f in word]
+            text += ("\n另外，验收人在项目文件夹里直接改过这些文件（见附件 " + "、".join(f"手动修改_{f.name}" for f in word)
+                     + "）：和 Markdown 对照，把其中手动改的内容同步到 Markdown，它们会由 Markdown 重新生成。")
         rounds = task.setdefault("feedback", [])
         n = len(rounds) + 1
         folder = self.runs / did / "feedback" / str(n)
@@ -2256,7 +2440,7 @@ class DesignFlow:
         files = {}
         for f in self._outputs(task):
             rel = projects.relative_in(root, f)
-            if rel and not rel.endswith(".rendered.md") and not any(s.startswith(".") for s in rel.split("/")):
+            if placing.deliverable(rel):
                 files[rel] = f.read_bytes()
         pub: dict[str, Any] = {"branch": branch, "commit": "", "files": sorted(files), "registered": [],
                                "backup": task.get("backup") or "", "note": ""}
@@ -2271,8 +2455,7 @@ class DesignFlow:
                 sha, problems = gitops.commit_onto(repo, branch, files, message, task["work"].get("base") or "")
                 if problems:
                     return [f"文档已生成，没有提交到开发分支 {branch}：{problems[0]}。生成的文档在临时工作目录 "
-                            f"{task['work']['worktree']}：可以对照后手动合并，处理后再点「验收通过」；或点「修改配置」后重新生成"
-                            "（基于分支最新内容）"]
+                            f"{task['work']['worktree']}：可以对照后手动合并，处理后再点「验收通过」；或点「按最新内容重新生成」"]
             else:
                 sha = gitops.commit_files(repo, branch, files, message)
         except gitops.GitError as e:
@@ -2403,7 +2586,8 @@ class DesignFlow:
         def fix(found: list[str], k: int) -> dict[str, Any] | None:
             nonlocal task, stopped
             task, stopped, data = self._fix(task, step, "srs", job_path, k, srs_check.fix_prompt(
-                md.as_posix(), srs_check.companions(md), found, template=tpl, context=fix_context(task, job_path)))
+                md.as_posix(), srs_check.companions(md), found, template=tpl, context=fix_context(task, job_path),
+                earlier=earlier_md(task, "srs")))
             return data
         done = srs_check.settle(check, fix)
         if stopped:
@@ -2412,7 +2596,7 @@ class DesignFlow:
         rest = [c for c in res.get("conflicts") or [] if not str(c.get("item", "")).startswith(srs_check.HSI_ITEM)]
         if wrong and len(rest) == len(res.get("conflicts") or []):
             res["conflicts"] = [*rest, srs_check.hsi_conflict(wrong)]
-        task["results"]["srs"]["autofix"] = {**done, **({"figure": undrawn} if undrawn else {})}
+        task["results"]["srs"]["autofix"] = {**done, **fix_failure(task), **({"figure": undrawn} if undrawn else {})}
         self.store.save(task)
         return task
 
@@ -2425,11 +2609,12 @@ class DesignFlow:
         res = self._call(task, step, doc, job_path, self.runs / did / f"{step}.{n}.fix{k}", schema=srs_check.FIX_SCHEMA,
                          prompt=prompt)
         task = self.store.load(did)
-        task["runs"].append({"step": step, "fix": k, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "fix": k, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
-                             "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
+                             "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs,
+                             **({} if res.ok else {"why": fail_text(res, "用「继续修改」让 agent 接着改")})})
         self.store.save(task)
-        stopped = self._stopped(task, step, discard=True)
+        stopped = self._stopped(task, step, discard=True) or self._out_of_quota(task, step, res)
         return task, stopped, dict(res.data or {}) if res.ok and not stopped else None
 
     def _settle_sad(self, task: dict[str, Any], step: str, job_path: Path, before: str = "") -> dict[str, Any] | None:
@@ -2453,7 +2638,7 @@ class DesignFlow:
         done = srs_check.settle(lambda: self._sad_gate(task, md, old if before else None).get("errors"), fix)
         if stopped:
             return None
-        task["results"]["sad"]["autofix"] = done
+        task["results"]["sad"]["autofix"] = {**done, **fix_failure(task)}
         self.store.save(task)
         return task
 
@@ -2474,11 +2659,12 @@ class DesignFlow:
         """结构检查 (2026-12-28): the SRS against the chosen template, or the skill's default structure -- chapters,
         table headers, requirement fields, safety IDs in 覆盖需求 -- with srs-generator's check_srs_structure.py. The
         agent runs it too; this is the result the person who accepts the document sees. It does not fail the task.
-        `hints`: what does not match between the input / output tables, the interface figure and the HSI; `source`: what
+        `hints`: requirements (new ones only) that cannot be judged from outside the software, and what does not match
+        between the input / output tables, the interface figure and the HSI; `source`: what
         the HSI contradicts itself in."""
-        tpl = doc_template(task, "srs")
+        tpl, old = doc_template(task, "srs"), earlier_md(task, "srs")
         code, out = self.scripts.run("srs-generator", "check_srs_structure.py",
-                                     [str(md)] + (["--template", tpl] if tpl else [])
+                                     [str(md)] + (["--template", tpl] if tpl else []) + (["--earlier", old] if old else [])
                                      + srs_check.hsi_args(hsi_paths(task)) + ["--json"])
         gate = {"name": "SRS 结构（" + ("所选模板" if tpl else "默认结构") + "）", "full": True, "hints": []}
         res = srs_check.result_in(code, out)
@@ -2554,6 +2740,7 @@ class DesignFlow:
     # ---------------------------------------------------------- endings
     def _fail(self, task: dict[str, Any], step: str, reason: str) -> None:
         task["failed_step"], task["fail_reason"] = step, reason
+        self._say("任务停止：" + " ".join(reason.split())[:300])
         self.store.transition(task, "failed", "orchestrator", reason)
 
     def _stopped(self, task: dict[str, Any], step: str, discard: bool = False) -> bool:
@@ -2562,6 +2749,7 @@ class DesignFlow:
             return False
         control.clear(self.runs, task["id"])
         note = (ctl.get("note") or "") + ("；丢弃本步结果" if discard else "")
+        placing.take_back(task)
         projects.drop_task_workspace(task, self.project(task))
         self.store.transition(task, "cancelled", "human", f"取消（在{STATUS_LABEL.get(step, step)}）{note}".rstrip("；"))
         return True
@@ -2600,13 +2788,15 @@ class DesignFlow:
             control.request(self.runs, did, "cancel", note)
             control.kill_running(self.runs, did)
             return "正在停止当前步骤，停下后任务取消"
+        kept = placing.take_back(task)
         projects.drop_task_workspace(task, self.project(task))
-        self.store.transition(task, "cancelled", "human", ("取消；" + note).rstrip("；"))
-        return "已取消"
+        left = f"；项目文件夹里你手动改过的文件保留：{'、'.join(kept)}" if kept else ""
+        self.store.transition(task, "cancelled", "human", ("取消；" + note).rstrip("；") + left)
+        return "已取消" + left
 
     def update_draft(self, did: str, **changes: Any) -> dict[str, Any]:
         task = self.store.load(did)
-        if task["status"] not in ("draft", "failed", "cancelled", "done", "review"):
+        if task["status"] not in ("draft", "failed", "paused", "cancelled", "done", "review"):
             raise ActionError(f"{did} 正在排队或执行，不能修改配置")
         task.update(changes)
         if task["status"] != "draft":

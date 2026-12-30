@@ -44,6 +44,9 @@
   - `output.dir` + `output.md`：输出文件，图源放在 `output.dir/img/`；
   - `existing`：为 true 时这份 SWDD 已经存在，按增量更新模式原地更新，未改动函数的章节、Unit ID 和分支编号不变；
   - `sad`：SAD 路径，空字符串表示没有 SAD，不做设计偏差核对，也不要新建 SAD；
+  - `added`（有时才出现）：用户选的模板比 V1.4 多出的章节和小节，每项 `chapter`（所属的 V1.4 章，空字符串表示单独一章）/
+    `title` / `asks`（模板的编写说明、要的表和图）/ `parts`（它的小节）。逐项按 [export.md](export.md) 的「模板多出的章节」补写；
+    写完运行 `template_diff.py <template> --check <输出文件>` 核对。`template` 是模板路径；
   - `inputs` 里 `key` 为 `supplements` 的是补充资料（如参考样例），只作参考。
 - **只读源码**：不得修改 `project_root` 下的任何文件，只写 `output.dir`。
 - **cscope 数据库不写进工程**：源文件清单已在 `cscope.files`，用

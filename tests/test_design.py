@@ -1,10 +1,13 @@
 """设计板块 (user request 2026-12-18): DS-xxx tasks generating SRS / SAD, sharing the processing slot with development."""
 import json
+import re
+import shutil
 from pathlib import Path
 
+import docx
 import pytest
 
-from orchestrator import control
+from orchestrator import control, srs_check
 from orchestrator.agents import AgentResult
 from orchestrator.config import Home
 from orchestrator import design as dz
@@ -46,6 +49,9 @@ class FakeScripts:
             Path(args[args.index("--out") + 1]).write_bytes(b"docx")
             return 0, ""
         return 0, ""
+
+    def check_form(self, doc, path):
+        return []
 
     def plantuml(self):
         return "C:/shim", ""
@@ -197,6 +203,35 @@ def test_the_architecture_takes_the_functional_safety_documents(tmp_path):
         assert not any("/.git/" in p for v in got.values() for p in v)
     assert [Path(p).name for p in got["srs"]] == ["功能安全控制器软件需求规范.md"] and "srs" not in str(got["safety_req"])
     assert "safety_req" in input_keys("sad") and "safety_req" not in required_inputs("sad", False)
+
+
+def test_an_srs_leaves_the_components_to_the_architecture_and_requirements_already_there_alone(env, tmp_path):
+    """User decision 2026-12-30: requirements are verified by black-box tests; only what is newly written follows that."""
+    h, root, store, flow, scripts = env
+    task = make_task(store, root, kind="srs")
+    prompt = dz.gen_prompt(task, "srs", Path("job.json"))
+    assert "「写到哪一层」" in prompt and "软件组件划分、任务划分、中断优先级、存储地址归软件架构" in prompt
+    assert "建议分解" not in prompt and "「写到哪一层」" not in dz.gen_prompt(task, "sad", Path("job.json"))
+    assert dz.earlier_md(task, "srs") == "" and "--earlier" not in prompt      # nothing was there before
+    md = Path(dz.out_dir(task, "srs")) / dz.out_names(task, "srs")["md"]
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("# 旧 SRS\n", encoding="utf-8")
+    task["backup"] = flow._backup(task)
+    old = dz.earlier_md(task, "srs")
+    assert Path(old).read_text(encoding="utf-8") == "# 旧 SRS\n" and f"--earlier {old}" in dz.gen_prompt(task, "srs", Path("j"))
+    flow._structure_gate(task, md)
+    call = [c for c in scripts.calls if c[1] == "check_srs_structure.py"][-1][2]
+    assert call[call.index("--earlier") + 1] == old
+    assert f"（带 `--earlier {old}`）" in srs_check.fix_prompt("a.md", [], ["甲"], earlier=old)
+    # only a Word file was there: what it says is the earlier version
+    md.unlink()
+    shutil.rmtree(task["backup"])
+    d = docx.Document()
+    d.add_heading("旧的 Word", 1)
+    d.save(str(md.with_name(dz.out_names(task, "srs")["docx"])))
+    task["backup"] = flow._backup(task)
+    assert dz.earlier_md(task, "srs") == "" and flow._seed_from_word(task, "srs")
+    assert "旧的 Word" in Path(dz.earlier_md(task, "srs")).read_text(encoding="utf-8")
 
 
 def test_nothing_is_asked_about_the_design_and_a_note_reaches_the_agent(env):
@@ -798,6 +833,56 @@ def test_swdd_retry_goes_on_with_the_modules_not_done_and_word_uses_the_skill_sc
     again = flow.update_draft(task["id"])                                          # 重新生成 starts from scratch
     flow.confirm(again["id"], {})
     assert store.load(task["id"])["results"] == {}
+
+
+def test_what_the_swdd_template_adds_is_written_and_the_rest_given_back(tmp_path):
+    """User request 2026-12-30: the job names the chapters only the template has with their instructions; what the
+    document then lacks goes back to the agent, and a limit in that round pauses the module instead of finishing it."""
+    from orchestrator import srs_check
+    h, root, store = Home(tmp_path / "home"), swdd_project(tmp_path), DesignStore(Home(tmp_path / "home"))
+    tpl = tmp_path / "037.docx"
+    tpl.write_bytes(b"x")
+    added = [{"chapter": "", "title": "配置说明", "asks": "说明配置项由谁修改", "parts": []}]
+    lack = "缺少模板章节「配置说明」；编写说明：说明配置项由谁修改"
+
+    class Diff(SwddScripts):
+        def run(self, skill, script, args, path_first=None, timeout=900):
+            if script == "template_diff.py" and "--added" in args:
+                return 0, json.dumps({"added": added}, ensure_ascii=False)
+            if script == "template_diff.py":
+                ok = "由标定人员修改" in Path(args[-1]).read_text(encoding="utf-8")
+                return (0 if ok else 1), json.dumps({"errors": [] if ok else [lack]}, ensure_ascii=False)
+            return super().run(skill, script, args, path_first, timeout)
+    PROMPT_MD = re.compile("软件详细设计 `(.+?)`")
+    prompts, limited = [], [True]
+
+    def runner(agent, spec, prompt, **kw):
+        prompts.append(prompt)
+        if kw["schema"] is not srs_check.FIX_SCHEMA:
+            return fake_design_runner(agent, spec, prompt, **{k: v for k, v in kw.items() if k != "resume"})
+        if limited:
+            limited.clear()
+            return AgentResult(ok=False, error_kind="quota", error="You've hit your 5-hour limit", session_id="s1")
+        md = Path(PROMPT_MD.search(prompts[1]).group(1))
+        md.write_text(md.read_text(encoding="utf-8") + "\n## 4 配置说明\n\n由标定人员修改。\n", encoding="utf-8")
+        return AgentResult(ok=True, data={"summary": "补了", "changes": ["补写 4 配置说明"], "not_done": []})
+    flow = DesignFlow(store, {"agent_retry": 0, "agents": {"agent1": {"cli": "claude"}}}, runner=runner, scripts=Diff())
+    task = swdd_task(store, root, ["Source/ModA"])
+    task["inputs"]["swdd_template"] = {"paths": [tpl.as_posix()], "candidates": [], "source": "手动选择"}
+    store.save(task)
+    flow.confirm(task["id"], {})
+    run_all(flow)
+    t = store.load(task["id"])
+    assert t["status"] == "paused" and t["pause"]["step"] == "gen_swdd", t.get("fail_reason")
+    job = json.loads((h.runs / t["id"] / "swdd_ModA_job.json").read_text(encoding="utf-8"))
+    assert job["added"] == added and job["template"] == tpl.as_posix()
+    assert "多出 1 个章节或小节（配置说明）" in prompts[0] and lack in prompts[1]
+    flow.go_on(t["id"])
+    run_all(flow)
+    t = store.load(t["id"])
+    assert t["status"] == "done", t.get("fail_reason")
+    assert len(prompts) == 3                                 # the document itself was not written again
+    assert t["results"]["swdd"]["modules"]["ModA"]["autofix"]["changes"] == ["补写 4 配置说明"]
 
 
 def test_swdd_modules_with_the_same_folder_name_are_refused(tmp_path):

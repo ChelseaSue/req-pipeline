@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_srs_structure import feature_tables, fingerprint, interfaces, parties  # noqa: E402
 from docx_builder import split_history, split_title  # noqa: E402
-from figure_scene import (BLUE, DARK, FS, GREEN, GREY, INK, LH, LIGHT, MID, ORANGE, Scene, Unable, place,  # noqa: E402
+from figure_scene import (BLUE, FS, GREEN, GREY, INK, LH, LIGHT, ORANGE, TEAL, Scene, Unable, place,  # noqa: E402
                           read_lines, section_of, width, wrap)
 from template_spec import parse_md  # noqa: E402
 
@@ -290,16 +290,16 @@ def layout(feats: dict[str, dict]) -> tuple[Scene, float, float]:
     s.box(x_drv - 12, 8, mcu_r - x_drv + 12, bottom - 8 + 14, "MCU", GREEN, "#1F3864", top=True)
     if left:
         for n in left:
-            s.box(x_a, y0[n], a_w, h[n], n, MID)
+            s.box(x_a, y0[n], a_w, h[n], n, LIGHT)
     for n in mid:
-        s.box(x_b, y0[n], b_w, h[n], n, ORANGE if FAULT.search(n) else LIGHT)
+        s.box(x_b, y0[n], b_w, h[n], n, LIGHT)
     if bar:
-        s.box(x_c, 60, c_w, bottom - 60, bar, MID if comm else GREY)
+        s.box(x_c, 60, c_w, bottom - 60, bar, LIGHT if comm else GREY)
 
     def pin_group(g, y, x_driver, x_pin, x_hw, flip) -> float:
         """The pins of one driver: hardware boxes, a line per pin, the driver box. Returns the driver's middle."""
         rows, hs, k = groups[g], row_h[g], 0
-        s.box(x_driver, y + 3, drv_w, sum(hs) - 2, driver(g), DARK)
+        s.box(x_driver, y + 3, drv_w, sum(hs) - 2, driver(g), TEAL)
         while k < len(rows):
             j = k
             while j < len(rows) and rows[j][4] == rows[k][4]:
@@ -370,11 +370,22 @@ def layout(feats: dict[str, dict]) -> tuple[Scene, float, float]:
     total_w = x_end + margin
     y = bottom + 14 + LH + 12
     x = margin
-    for colour, what in ((BLUE, "数据 / 控制"), (ORANGE, "故障信息")):
-        if any(ln[1] == colour for ln in s.lines):
-            s.line([(x, y - 7), (x + 60, y - 7)], colour)
-            s.text([what], x + 68, y)
-            x += 68 + width(what) + 40
+    outside = ["外部硬件"] if any("flash" not in p[4].lower() for p in m["pins"]) else []
+    outside += ["片内 Flash"] if any("flash" in p[4].lower() for p in m["pins"]) else []
+    outside += ["总线"] if bar and not comm else []
+    fills, inks = {b[5] for b in s.boxes}, {ln[1] for ln in s.lines}
+    for colour, what, wide in ((GREY, " / ".join(outside), 30), (TEAL, "引脚 / 外设类型", 30), (LIGHT, "功能模块", 30),
+                               (BLUE, "数据 / 控制", 60), (ORANGE, "故障信息", 60)):
+        if colour not in (fills if wide == 30 else inks):
+            continue
+        if x > margin and x + wide + 8 + width(what) > total_w - margin:
+            x, y = margin, y + LH + 4
+        if wide == 30:
+            s.box(x, y - 14, wide, 14, "", colour)
+        else:
+            s.line([(x, y - 7), (x + wide, y - 7)], colour)
+        s.text([what], x + wide + 8, y)
+        x += wide + 8 + width(what) + 32
     used = {i for (n, _), ids in m["bus"].items() if n != comm for i in ids}
     notes = [f"{a} 发给 {'、'.join(to)}：{x}" for a, x, to in m["notes"]]
     for way, what in (("in", "接收"), ("out", "发送")):
@@ -393,7 +404,7 @@ def tables(text: str) -> dict[str, dict]:
     return feature_tables(parse_md(split_history(split_title(text)[1])[1])[1])
 
 
-def update(srs: Path, images: str = "", baseline: Path | None = None) -> str:
+def update(srs: Path, images: str = "", baseline: Path | None = None, redraw: bool = False) -> str:
     """Draw the figure if it has to be drawn; what was done, in one line."""
     lines, _ = read_lines(srs)
     feats = {n: f for n, f in tables("\n".join(lines)).items() if f["rows"]}
@@ -403,7 +414,7 @@ def update(srs: Path, images: str = "", baseline: Path | None = None) -> str:
     same = baseline is not None and fingerprint(
         {n: f for n, f in tables("\n".join(read_lines(baseline)[0])).items() if f["rows"]}) == mark
     return place(srs, NAME, SECTION, "功能间接口 / Interface between features", "按表生成", "输入输出表", mark,
-                 lambda: layout(feats), images, keep=same)
+                 lambda: layout(feats), images, keep=same, redraw=redraw)
 
 
 def main(argv=None) -> int:
@@ -411,9 +422,10 @@ def main(argv=None) -> int:
     ap.add_argument("srs", type=Path)
     ap.add_argument("--images", default="", help="图片目录（相对 SRS 所在目录）；默认用 SRS 里已有图片的目录，没有时 srs_images")
     ap.add_argument("--baseline", type=Path, help="改动前的 SRS：输入输出表没变时保留手工画的图")
+    ap.add_argument("--redraw", action="store_true", help="表没变也重画（换成脚本现在的画法）；不影响手工画的图")
     a = ap.parse_args(argv)
     try:
-        print(update(a.srs, a.images, a.baseline))
+        print(update(a.srs, a.images, a.baseline, a.redraw))
     except ImportError as e:
         print(f"没有画功能间接口图：缺少 Pillow（{e}），运行 python -m pip install -r requirements.txt", file=sys.stderr)
         return 1

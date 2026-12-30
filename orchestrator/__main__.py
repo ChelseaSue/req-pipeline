@@ -456,7 +456,8 @@ TICK_ATTEMPTS, TICK_RETRY_S = 3, 2.0
 
 def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, updated=None, refresh=None, hold=None) -> str:
     """Advance the pipeline. With once=True: until it needs a human or is idle, then return "". A review that will be
-    approved automatically (wf.next_auto_approve_s) is not a stop: the loop keeps polling until it is.
+    approved automatically and a task paused at an account's limit (wf.next_auto_approve_s) are not a stop: the loop
+    keeps polling until they go on.
 
     Handshake with `kick`: kick writes `flag`, then starts a loop only if none holds the lock. A loop
     that is just finishing when kick looks would be missed, so after releasing the lock the loop checks
@@ -512,7 +513,8 @@ def run_loop(wf, lock_path, flag, once: bool, interval: float, out=print, update
                 if once and wait is None:
                     break
                 if wait is not None and not waiting_said:
-                    out(f"{time.strftime('%H:%M:%S')}  待审核：约 {wait / 60:.0f} 分钟后无人审核将自动通过，期间继续等待")
+                    said = wf.waiting_for() if hasattr(wf, "waiting_for") else ""
+                    out(f"{time.strftime('%H:%M:%S')}  " + (said or f"待审核：约 {wait / 60:.0f} 分钟后无人审核将自动通过，期间继续等待"))
                     waiting_said = True
                 time.sleep(interval)
         if not held and not flag.exists():

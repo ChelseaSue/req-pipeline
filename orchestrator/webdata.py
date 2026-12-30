@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -202,10 +203,13 @@ def parse_activity(lines: list[str], names: dict[str, str], keep: int = 4) -> li
     """Lines 'HH:MM:SS agent1 Read src/a.c；Edit src/a.c' from the loop log -> rows (time, who, verb, target)."""
     rows = []
     for line in lines:
-        m = re.match(r"\s*(\d\d:\d\d:\d\d) (agent\d) (.*)$", line)
+        m = re.match(r"\s*(\d\d:\d\d:\d\d) (agent\d|工作台) (.*)$", line)
         if not m:
             continue
         t, agent, rest = m.groups()
+        if agent == "工作台":                     # the workbench's own scripts (校验与输出)
+            rows.append({"time": t, "who": agent, "verb": agent, "target": rest.strip()})
+            continue
         who = names.get(agent, agent)
         for part in [p.strip() for p in rest.split("；") if p.strip()]:
             if part.startswith("说明："):
@@ -226,6 +230,66 @@ def parse_activity(lines: list[str], names: dict[str, str], keep: int = 4) -> li
                 verb, _, target = target.partition(" ")
             rows.append({"time": t, "who": who, "verb": verb, "target": target})
     return rows[-keep:]
+
+
+_TURN_RE = re.compile(r"^\d\d:\d\d:\d\d  ([A-Z]+-\d+): (\w+) -> (\w+)")
+_ACTION_RE = re.compile(r"^\s+\d\d:\d\d:\d\d (?:agent\d|工作台) ")
+
+
+@lru_cache(maxsize=64)
+def _log_blocks(path: str, mtime: int, size: int) -> list[tuple[str, str, list[str]]]:
+    """A loop log as (task, step, action lines). A step's actions are printed before the line that ends it, so they
+    belong to the next `DS-003: gen_sad -> export` line; those after the last line to the step it started. "" for a
+    task or step the log does not say (a loop that went on with a running step)."""
+    out: list[tuple[str, str, list[str]]] = []
+    acts: list[str] = []
+    now = ("", "")
+    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        m = _TURN_RE.match(line)
+        if m:
+            if acts:
+                out.append((m.group(1), m.group(2), acts))
+                acts = []
+            now = (m.group(1), m.group(3))
+        elif _ACTION_RE.match(line):
+            acts.append(line)
+    if acts:
+        out.append((*now, acts))
+    return out
+
+
+def task_log(runs: Path, tid: str, names: dict[str, str], since: str = "", running: str = "") -> list[dict[str, str]]:
+    """Everything the agents and scripts did for one task, oldest first, from the loop logs (user request 2026-12-29:
+    the page showed only the last few actions, each pushing out an older one). A row {"head": step} starts each step.
+    `since`: when the task was made; `running`: the step it is in now, for a log that began in the middle of it."""
+    try:
+        start = datetime.fromisoformat(since).timestamp() if since else 0.0
+    except ValueError:
+        start = 0.0
+    rows: list[dict[str, str]] = []
+    last = ""
+    for p in sorted(Path(runs).glob("loop-*.log")):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if st.st_mtime < start:
+            continue
+        for task, step, acts in _log_blocks(str(p), st.st_mtime_ns, st.st_size):
+            if (task or (tid if running else "")) != tid:
+                continue
+            step = step or running
+            if step != last:
+                rows.append({"head": step})
+                last = step
+            for r in parse_activity(acts, names, keep=0):
+                rows.append({**r, "target": short_paths(r["target"])})
+    return rows
+
+
+def short_paths(text: str) -> str:
+    """A file's name for its full path (the worktree paths filled the line)."""
+    return re.sub(r"\b[A-Za-z]:(?:[\\/][^\s\\/（]+)*[\\/]([^\s\\/（]+)", r"\1", text)
 
 
 def short_time(iso: str, now: datetime | None = None) -> str:

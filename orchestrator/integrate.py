@@ -47,7 +47,8 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects, srs_check
+from orchestrator import control, gitops, projects, quota, srs_check
+from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError
 from orchestrator.models import run_fields
@@ -66,11 +67,11 @@ STATUS_LABEL = {"draft": "待提交", "queued": "排队中", "merging": "合并�
                 "build_check": "编译检查", "fixing": "自动修改", "unit_verify": "SWDD 与单元验证", "gen_it": "集成测试",
                 "it_analysis": "分析测试问题", "it_review": "待审核测试问题", "doc_fix": "修改设计文档",
                 "release_build": "编译发布文件", "gen_docs": "整理交付文件", "pending_confirm": "待确认",
-                "finalizing": "合入并打标签", "done": "已完成", "failed": "执行失败", "blocked": "需人工介入",
+                "finalizing": "合入并打标签", "done": "已完成", "failed": "执行失败", "paused": "已暂停", "blocked": "需人工介入",
                 "cancelled": "已取消"}
 STATUS_TONE = {**{s: "blue" for s in STEPS}, "draft": "amber", "queued": "grey", "pending_confirm": "amber",
                "it_review": "amber",
-               "done": "green", "failed": "red", "blocked": "red", "cancelled": "grey"}
+               "done": "green", "failed": "red", "paused": "purple", "blocked": "red", "cancelled": "grey"}
 STAGES = (("合并", ("merging", "resolving")), ("编译与修改", ("build_check", "doc_fix", "fixing")),
           ("单元测试", ("unit_verify",)), ("集成测试", ("gen_it", "it_analysis", "it_review")), ("发布与交付", ("release_build", "gen_docs")), ("确认", ("pending_confirm",)),
           ("合入", ("finalizing",)))
@@ -473,8 +474,10 @@ class Scripts:
 
 
 # ------------------------------------------------------------------ the flow
-class IntegrateFlow:
+class IntegrateFlow(quota.Pausable):
     """The integration board's state machine; shares the processing slot with the other boards."""
+
+    LABELS = STATUS_LABEL
 
     def __init__(self, store: IntegrateStore, cfg: dict[str, Any], *, runner: Callable | None = None,
                  scripts: Scripts | None = None, on_event: Callable | None = None,
@@ -496,16 +499,17 @@ class IntegrateFlow:
     def queue_key(task: dict[str, Any]) -> tuple:
         return (0 if task.get("resume_to") else 1), task.get("queued_at", ""), task["id"]
 
-    def next_queued(self) -> dict[str, Any] | None:
-        q = sorted((t for t in self.store.all() if t["status"] == "queued"), key=self.queue_key)
+    def next_queued(self, ready: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any] | None:
+        q = sorted((t for t in self.store.all() if t["status"] == "queued" and (not ready or ready(t))), key=self.queue_key)
         return q[0] if q else None
 
     def start(self, task: dict[str, Any]) -> str:
         to = task.pop("resume_to", None) or "merging"
+        on = self._starting(task)
         p = (self.cfg.get("projects") or {}).get(task.get("project") or "") or {}
         if p.get("target_branch") and not (task.get("work") or {}).get("worktree"):
             task["inputs"]["target"] = p["target_branch"]       # the project's branch as it is now (2026-12-24)
-        self.store.transition(task, to, "orchestrator", f"轮到该集成任务，开始{STATUS_LABEL[to]}")
+        self.store.transition(task, to, "orchestrator", f"轮到该集成任务，{'接着做' if on else '开始'}{STATUS_LABEL[to]}")
         return f"{task['id']}: queued -> {to}"
 
     def tick(self) -> str | None:
@@ -582,6 +586,7 @@ class IntegrateFlow:
             raise ActionError(f"{iid} 当前是「{STATUS_LABEL.get(step, step)}」，不是自动执行的步骤")
         if self._stopped(task, step):
             return
+        quota.begin(self.runs, iid, step)
         try:
             getattr(self, f"_step_{step}")(task)
         except gitops.GitError as e:
@@ -641,7 +646,9 @@ class IntegrateFlow:
             self._commit_resolution(task, c, "冲突已在 worktree 里解决（人工确认后继续）", [])
             return
         tries = w.setdefault("resolve_tries", {})
-        tries[c["ref"]] = tries.get(c["ref"], 0) + 1
+        if not quota.going_on(self.runs, task["id"]):        # going on after a pause is the same try
+            tries[c["ref"]] = tries.get(c["ref"], 0) + 1
+            self.store.save(task)                # _agent loads the task again: an unsaved count never reached the limit
         if tries[c["ref"]] > MAX_FIX:
             self._block(task, "resolving", f"合并 {c['ref']} 的冲突已经自动处理 {MAX_FIX} 次仍未解决，请人工处理")
             return
@@ -933,7 +940,7 @@ class IntegrateFlow:
         prompt = vz.it_prompt({**it, "out_dir": out.as_posix()}, job).replace("的验证任务", "的集成任务", 1)
         if w.get("it_hint"):
             prompt += "\n\n上一轮集成测试的问题经人工审核，以下按人的意见处理（重新测试 / 补充输入后重测）：\n" + w["it_hint"]
-        before = set(gitops.dirty_files(wt))
+        before = set(quota.state(self.runs, task["id"], "dirty_before", sorted(gitops.dirty_files(wt))))
         res = self._agent(task, "gen_it", prompt, vz.IT_SCHEMA, wt, "", add_dirs=[out.as_posix()])
         if res is None:
             return
@@ -1015,7 +1022,7 @@ class IntegrateFlow:
                   "`cause` 写清原因和依据（代码位置、SAD 章节）。最终由人决定，你的建议只作参考。\n\n"
                   "完成后按要求的 JSON 返回：`summary` 一两句总体结论；`problems` 问题列表（`title` 一句话标题、"
                   "`cases` 用例 ID、`cause`、`suggestion`、`why`）。")
-        before = set(gitops.dirty_files(wt))
+        before = set(quota.state(self.runs, task["id"], "dirty_before", sorted(gitops.dirty_files(wt))))
         res = self._agent(task, "it_analysis", prompt, ANALYSIS_SCHEMA, wt, "",
                           add_dirs=[out.as_posix(), *(str(Path(v).parent) for v in docs.values())])
         if res is None:
@@ -1165,18 +1172,19 @@ class IntegrateFlow:
         if not docs:
             self._fail(task, "doc_fix", "要修改的 SAD / SRS 找不到了（只能改 Markdown 文件）")
             return
-        n = sum(1 for r in task["runs"] if r.get("step") == "doc_fix") + 1
+        # after a pause: the backup made before the agent changed anything, not one of the half-changed documents
+        n = quota.state(self.runs, task["id"], "backup", sum(1 for r in task["runs"] if r.get("step") == "doc_fix") + 1)
         backup = self.runs / task["id"] / f"doc_backup.{n}"
         backup.mkdir(parents=True, exist_ok=True)
         before = {}
         for k, f in docs.items():
-            shutil.copyfile(f, backup / Path(f).name)
-            before[k] = hashlib.md5(Path(f).read_bytes()).hexdigest()
+            quota.keep_copy(Path(f), backup / Path(f).name)
+            before[k] = hashlib.md5((backup / Path(f).name).read_bytes()).hexdigest()
         side = projects.trace_list_of(docs.get("srs"))         # the SRS's 追溯清单 changes with it
         side = side if side and Path(side).is_file() else ""
         extra = srs_check.companions(docs["srs"]) if "srs" in docs else []       # with its Visio figures
         for f in extra:
-            shutil.copyfile(f, backup / Path(f).name)
+            quota.keep_copy(Path(f), backup / Path(f).name)
         figs = [f for f in extra if f != side]
         tool = {"sad": "sad-generator", "srs": "srs-generator"}
         steps = "\n".join(f"{i}. 调用 `{tool[k]}` skill，按其中的「增量更新模式」修改 `{f}`，依据是下面标为"
@@ -1222,7 +1230,7 @@ class IntegrateFlow:
                 return dict(r.data or {}) if r else None
             settled = srs_check.settle(check, fix)
             task = self.store.load(task["id"])
-            if task["status"] != "doc_fix":         # stopped meanwhile
+            if task["status"] != "doc_fix":         # stopped meanwhile, or paused at the account's limit
                 return
             w = task["work"]
             stray = gitops.dirty_files(wt)
@@ -1355,7 +1363,8 @@ class IntegrateFlow:
             args += ["--file", f["path"]]
         for x in release_sets(inp, task["settings"])[1:]:
             args += ["--set", x]
-        for step in ("init", "facts"):
+        # after a pause the agent has begun to fill in the draft that `init` makes: not made again
+        for step in ("init", "facts") if not (quota.going_on(self.runs, task["id"]) and job_path.is_file()) else ():
             if step == "facts":
                 job = json.loads(job_path.read_text(encoding="utf-8"))
                 job["integration_test"] = self._release_it(task)
@@ -1482,8 +1491,8 @@ class IntegrateFlow:
     # ---------------------------------------------------------- the agent
     def _agent(self, task: dict[str, Any], step: str, prompt: str, schema: dict[str, Any], workdir: Path, build: str,
                *, rules: str | None = None, add_dirs: list[str] | None = None, optional: bool = False):
-        """Run one agent step; None when it was stopped or failed (the task has been moved on; an `optional` one that
-        fails leaves the task where it is)."""
+        """Run one agent step; None when it was stopped, paused at the account's limit or failed (the task has been moved
+        on; an `optional` one that fails leaves the task where it is)."""
         from orchestrator.agents import StepPolicy, run_agent, spec_from_config
         agent = AGENT_STEPS[step]
         tools = ["Read", "Glob", "Grep"] if step == "it_analysis" else ["Read", "Glob", "Grep", "Edit", "Write"]
@@ -1498,22 +1507,25 @@ class IntegrateFlow:
         log_base.parent.mkdir(parents=True, exist_ok=True)
         timeout = (self.cfg.get("timeouts") or {}).get(f"integrate_{step}", DEFAULT_TIMEOUT_S[step])
         started = now_iso()
-        res = (self.runner or run_agent)(
-            agent, spec_from_config(self.cfg, agent, f"integrate.{step}"), prompt,
+        res = quota.call(
+            self.runs, task["id"], step + (".fix" if optional else ""), self.runner or run_agent,
+            agent, spec_from_config(self.cfg, agent, f"integrate.{step}"), prompt, once=not optional,
             workdir=workdir, timeout_s=timeout, schema=schema, log_base=log_base, policy=policy, rules=rules,
             retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
             stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)
         task = self.store.load(task["id"])
-        task["runs"].append({"step": step, "agent": agent, "started_at": started, "ended_at": now_iso(), "ok": res.ok,
+        self._ran(task, res, {"step": step, "agent": agent, "started_at": started, "ended_at": now_iso(), "ok": res.ok,
                              "error": res.error or "", "duration_s": res.duration_s, "cost_usd": res.cost_usd, **run_fields(res),
                              "logs": res.logs})
         self.store.save(task)
         if self._stopped(task, step, discard=True):
             return None
+        if self._out_of_quota(task, step, res):
+            return None
         if not res.ok and optional:
             return None
         if not res.ok:
-            self._fail(task, step, f"{STATUS_LABEL[step]}没有完成：{res.error_kind or ''} {res.error or ''}".strip())
+            self._fail(task, step, f"{STATUS_LABEL[step]}没有完成：{fail_text(res)}")
             return None
         return res
 

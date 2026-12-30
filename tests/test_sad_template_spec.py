@@ -164,7 +164,8 @@ def test_the_check_names_the_differences_and_an_adapted_draft_has_only_those_a_p
     r = run("sad_spec.py", "adapt", md, "--template", tpl, "--out", new)
     assert "模板没有章节「法规要求」，也没有对应的位置，保留在文末" in r.stdout and "# 5 法规要求" in headings(new)
     left = json.loads(run("check_sad_structure.py", new, "--template", tpl, "--json").stdout)["errors"]
-    assert left == ["模板没有的章节「3.4 时序管理 Sequence Management」（在「3 总体架构设计Architectural Design」下）", "模板没有的章节「5 法规要求」"]
+    assert left == ["模板章节「网络安全设计Cybersecurity Design」照抄了模板的编写说明；编写说明：描述网络安全机制",
+                    "模板没有的章节「3.4 时序管理 Sequence Management」（在「3 总体架构设计Architectural Design」下）", "模板没有的章节「5 法规要求」"]
     r = run("check_sad_structure.py", new, "--template", tpl, "--baseline", new)
     assert r.returncode == 0 and "差异 0 处" in r.stdout
 
@@ -253,3 +254,84 @@ def test_the_swdd_names_what_its_template_has_otherwise(tmp_path):
     out = run("template_diff.py", tmp_path / "t.docx", skill="swdd-generator").stdout
     for x in ("多出章节「配置说明」", "小节「静态框图」在模板里改为「静态结构框图」", "没有小节「单元接口」", "表头与 V1.4 不同：多了 圈复杂度，没有 外部函数/内部函数"):
         assert x in out, (x, out)
+
+
+def errors_of(md: Path, tpl: Path) -> list[str]:
+    return json.loads(run("check_sad_structure.py", md, "--template", tpl, "--json").stdout)["errors"]
+
+
+def test_a_chapter_only_the_template_has_is_written_by_its_instructions(tmp_path):
+    """User request 2026-12-30: a finding for such a chapter carries what the template asks for; an empty chapter, the
+    instructions copied and the table they show missing are findings, a gap that says what is missing is not."""
+    tpl = template(tmp_path / "t.docx", [
+        (1, "引言Introduction"), (1, "架构设计Architectural Design"), (1, "软件组件Software Components"),
+        (1, "诊断覆盖设计Diagnostic Coverage", ["故障Fault", "检测机制Mechanism"], "按故障列出检测机制和反应时间，没有的写明原因")])
+    d = docx.Document(tpl)
+    head = next(p for p in d.paragraphs if p.text.startswith("诊断覆盖设计"))
+    d.add_comment(head.runs, "反应时间取自安全手册")                 # instructions given as a comment count too
+    d.save(tpl)
+    shown = run("sad_spec.py", "show", tpl).stdout
+    assert "诊断覆盖设计Diagnostic Coverage  ［默认结构没有］" in shown and "要求：批注：反应时间取自安全手册" in shown
+    assert "引言Introduction  ［" not in shown and "［默认结构没有］的章节 1 个：诊断覆盖设计" in shown
+    base = draft(tmp_path / "a.md").read_text(encoding="utf-8")
+    md = tmp_path / "b.md"
+
+    def found(body: str | None) -> list[str]:
+        md.write_text(base + ("" if body is None else f"\n# 9 诊断覆盖设计Diagnostic Coverage\n\n{body}\n"), encoding="utf-8")
+        return [e for e in errors_of(md, tpl) if "诊断覆盖设计" in e]
+    for body, why in ((None, "缺少模板章节「诊断覆盖设计Diagnostic Coverage」"), ("", "还没有内容"),
+                      ("按故障列出检测机制和反应时间，没有的写明原因", "照抄了模板的编写说明"),
+                      ("【TBD-待补充：按故障列出检测机制和反应时间，没有的写明原因】", "照抄了模板的编写说明"),
+                      ("【TBD-待补充】", "只写了待补充"), ("每个故障由对应组件检测。", "缺编写说明里的表")):
+        got = found(body)
+        assert len(got) == 1 and why in got[0], (body, got)
+        assert "编写说明：批注：反应时间取自安全手册；按故障列出" in got[0] and "表（故障Fault | 检测机制Mechanism）" in got[0], got
+    for body in ("每个故障由对应组件检测。\n\n| 故障Fault | 检测机制Mechanism |\n|---|---|\n| 过压 | ADC 比较 |",
+                 "| 故障Fault | 检测机制Mechanism |\n|---|---|\n| 过压 | **TBD** |",
+                 "【TBD-待补充：安全手册里各外设的故障检测时间】", "NA：本项目没有诊断要求。"):
+        assert found(body) == [], body
+
+
+def swdd_template(path: Path) -> Path:
+    d = docx.Document()
+    for ch, subs in {"概述": ["目的", "范围", "读者对象", "参考资料", "术语和缩写"],
+                     "Btn组件设计": ["组件功能简述", "静态框图", "资源占用Resource Usage"], "附录": [], "配置说明Configuration": ["标定流程"]}.items():
+        d.add_paragraph(ch, style="Heading 1")
+        if ch.startswith("配置"):
+            d.add_paragraph("说明本组件的配置项由谁修改")
+        for x in subs:
+            d.add_paragraph(x, style="Heading 2")
+            if x.startswith("资源"):
+                d.add_paragraph("列出本组件占用的 Flash 和 RAM")
+                t = d.add_table(rows=1, cols=2)
+                t.rows[0].cells[0].text, t.rows[0].cells[1].text = "资源Resource", "占用Usage"
+            if x == "标定流程":
+                d.add_paragraph("描述标定参数的更新步骤")
+    d.save(path)
+    return path
+
+
+def test_the_swdd_writes_what_its_template_has_besides_v14(tmp_path):
+    """User request 2026-12-30: a section at the end of its V1.4 chapter, a chapter behind the last one."""
+    tpl, md = swdd_template(tmp_path / "t.docx"), tmp_path / "m.md"
+    added = json.loads(run("template_diff.py", tpl, "--added", skill="swdd-generator").stdout)["added"]
+    assert [(a["chapter"], a["title"]) for a in added] == [("组件设计", "资源占用Resource Usage"), ("", "配置说明Configuration")]
+    assert "列出本组件占用的 Flash 和 RAM" in added[0]["asks"] and "资源Resource | 占用Usage" in added[0]["asks"]
+    assert added[1]["parts"] == [{"title": "标定流程", "asks": "描述标定参数的更新步骤"}]
+
+    def check(body: str) -> list[str]:
+        md.write_text("# Btn\n\n## 1 Overview\n\n## 2 Btn\n\n### 2.8 Internal Function\n\n" + body, encoding="utf-8")
+        r = run("template_diff.py", tpl, "--check", md, skill="swdd-generator")
+        errors = json.loads(r.stdout)["errors"]
+        assert r.returncode == bool(errors)
+        return errors
+    got = check("## 3 Appendix\n")
+    assert len(got) == 2 and "写在「组件设计」一章的最后" in got[0] and "写在文末，单独一章" in got[1] and "标定参数的更新步骤" in got[1]
+    usage = "### 2.9 资源占用Resource Usage\n\n| 资源Resource | 占用Usage |\n|---|---|\n| Flash | 2 KB |\n\n## 3 Appendix\n\n"
+    got = check(usage + "## 4 配置说明Configuration\n\n配置项由标定人员修改。\n")
+    assert len(got) == 1 and "里缺少模板章节「标定流程」；编写说明：描述标定参数的更新步骤" in got[0], got
+    assert check(usage + "## 4 配置说明Configuration\n\n配置项由标定人员修改。\n\n### 4.1 标定流程\n\n先写 RAM，再写入 Flash。\n") == []
+    out = subprocess.run([sys.executable, "-X", "utf8", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import template_diff as t; "
+                          "print('\\n'.join(t.differences(sys.argv[2], None, open(sys.argv[3], encoding='utf-8').read())))",
+                          str(SKILLS / "swdd-generator" / "scripts"), str(tpl), str(md)], capture_output=True, text=True, encoding="utf-8").stdout
+    assert "多出小节「资源占用Resource Usage」，SWDD 写在 2.9" in out and "多出章节「配置说明Configuration」，SWDD 写在 4" in out, out

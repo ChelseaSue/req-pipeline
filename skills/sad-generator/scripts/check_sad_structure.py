@@ -6,7 +6,8 @@ With a template every difference is named: chapters missing, added, renamed, mov
 whole where the template divides them, table columns of the template that are not there. Not differences: sections the
 template leaves to the project (components, subsystems, sequences), subsections of a chapter the template does not divide,
 further columns (组件ID, 依赖, 实现需求 carry the traceability), a traceability list or appendix at the end. Without a template
-only what is missing from the default structure.
+only what is missing from the default structure. A chapter the default structure does not have is also looked into: empty, its instructions
+copied or the table they ask for missing (user request 2026-12-30); the finding carries the instructions.
 
     python check_sad_structure.py <sad.md> [--template <t>] [--baseline <earlier.md>] [--json]
 Exit code: 0 no differences, 1 differences, 3 the template cannot be used.
@@ -22,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docx_builder import parse_table_block, split_history, split_title  # noqa: E402
 from sad_spec import Match, SpecError, bare, columns, headed, load, parse, same, slip  # noqa: E402
+from template_shell import asks, lacking, unwritten  # noqa: E402
 from template_spec import norm  # noqa: E402
 
 
@@ -49,7 +51,11 @@ def check(text: str, spec: dict, strict: bool) -> dict:
     def walk(i: int) -> None:
         s, kids = tpl[i], m.kids(i)
         if not m.covered(i):
-            errors.append(f"缺少模板章节「{s['title']}」" + (f"（含 {len(kids)} 个小节）" if kids else ""))
+            if s.get("new"):
+                errors.append(lacking(s, "") + "".join(
+                    f"；小节「{tpl[k]['title']}」" + (f"：{asks(tpl[k])}" if asks(tpl[k]) else "") for k in under(i)))
+            else:
+                errors.append(f"缺少模板章节「{s['title']}」" + (f"（含 {len(kids)} 个小节）" if kids else ""))
             return
         j = m.got.get(i)
         if j is not None:
@@ -64,6 +70,11 @@ def check(text: str, spec: dict, strict: bool) -> dict:
                 errors.append(f"章节「{named(j)}」的位置与模板不同，应在" + (f"「{tpl[above]['title']}」下" if above >= 0 else "一级章节"))
             if strict:
                 compare(i, j)
+            if s.get("new"):
+                lines = [x for k in range(len(secs)) if k != j and inside(k, j) for x in (secs[k]["title"], *secs[k]["lines"])]
+                why = unwritten(s, secs[j]["lines"], lines, bool(kids))
+                if why:
+                    errors.append(lacking(s, why))
         else:
             errors.append(f"缺少模板章节「{s['title']}」，它的小节写在了别处")
         if m.combined(i):
@@ -77,6 +88,14 @@ def check(text: str, spec: dict, strict: bool) -> dict:
             for k in m.parts(j):
                 if k not in m.back:
                     (errors if strict else notes).append(f"模板没有的章节「{named(k)}」（在「{named(j)}」下）")
+
+    def under(i: int) -> list[int]:
+        return [x for k in m.kids(i) for x in (k, *under(k))]
+
+    def inside(k: int, j: int) -> bool:
+        while k >= 0 and k != j:
+            k = m.mp[k]
+        return k == j
 
     def order(js: list[int]) -> None:
         last = -1

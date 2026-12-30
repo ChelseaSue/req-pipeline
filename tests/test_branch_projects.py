@@ -180,7 +180,7 @@ def test_uncommitted_changes_in_the_repository_folder_are_not_overwritten(tmp_pa
     flow.confirm(t["id"], NO_HARA)
     run_all(flow)
     t = store.load(t["id"])
-    assert t["status"] == "review" and "检出了分支 develop，这些文件有未提交的修改：docs/SAD.md" in t["accept_error"]
+    assert t["status"] == "review" and "项目文件夹里这些文件有未提交的修改，没有覆盖：docs/SAD.md" in t["accept_error"]
     assert (r / "docs/SAD.md").read_text(encoding="utf-8") == "# SAD 我正在改\n"
     git(r, "checkout", "-q", "--", "docs/SAD.md")                     # the person cleans up, accepts again
     flow.accept(t["id"])

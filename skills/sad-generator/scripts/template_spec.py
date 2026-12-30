@@ -97,6 +97,9 @@ CANON = {"id": "需求ID", "title": "标题", "description": "描述", "type": "
 EXAMPLE = re.compile(r"^(以下为|下图为|following is|the following is|e\.?g\.?|图\s*\d|表\s*\d|figure\s*\d|table\s*\d)", re.I)
 
 
+PARTS = ("f_context", "f_io", "f_req")               # what every feature is divided into
+
+
 class SpecError(Exception):
     """The template (or the draft) cannot be brought into one structure; the message says where and why."""
 
@@ -208,6 +211,12 @@ def from_document(doc, name: str = "") -> dict:
     why = problems(spec)
     if why:
         raise SpecError("；".join(why))
+    mark_new(spec["sections"], load()["sections"],
+             lambda a, b: similar(a, b) >= 0.75 or bool(zh_en(a)[0]) and norm(zh_en(a)[0]) == norm(zh_en(b)[0]))
+    a, b = feature_range(spec)                       # there the features are the project's own, only their parts are given
+    parts = [id(s) for s in feature_parts(spec) if s["key"] not in PARTS]
+    for s in spec["sections"][a + 1:b]:
+        s["new"] = id(s) in parts
     return spec
 
 
@@ -217,16 +226,20 @@ def read_sections(doc) -> list[dict]:
     import docx
     from docx.oxml.ns import qn
     from docx.text.paragraph import Paragraph
-    from template_shell import outline_level, _is_chapter
+    from template_shell import _is_chapter, beside, outline_level, remarks
     sections: list[dict] = []
-    started = False
+    started, comments = False, remarks(doc)
     for i, el in enumerate(doc.element.body):
         if el.tag == qn("w:p"):
             p = Paragraph(el, doc)
             lv = outline_level(p)
             text = re.sub(r"\s+", " ", p.text).strip()
             started = started or _is_chapter(p)
-            if not started or not text or p.style.name.lower().startswith("toc"):
+            if not started or p.style.name.lower().startswith("toc"):
+                continue
+            if not text:
+                if sections:
+                    sections[-1]["guide"] += beside(el, comments)
                 continue
             if lv is not None and lv < 6:
                 sections.append({"level": lv + 1, "title": text, "key": "", "guide": [], "tables": [],
@@ -234,8 +247,11 @@ def read_sections(doc) -> list[dict]:
             elif sections:
                 m = re.match(r"^(表|图|Table|Figure)\s*[\d\-.]+\s*(.*)$", text)
                 (sections[-1]["captions"] if m else sections[-1]["guide"]).append(text)
+            if sections:
+                sections[-1]["guide"] += beside(el, comments)
         elif el.tag == qn("w:tbl") and started and sections:
             t = docx.table.Table(el, doc)
+            sections[-1]["guide"] += beside(el, comments)
             spec = _table_spec(t)
             spec["body_index"] = i
             prev = sections[-1]["tables"][-1] if sections[-1]["tables"] else None
@@ -245,6 +261,36 @@ def read_sections(doc) -> list[dict]:
                 continue
             sections[-1]["tables"].append(spec)
     return sections
+
+
+def mark_new(sections: list[dict], default: list[dict], same) -> None:
+    """`new` on the sections the default structure does not have (user request 2026-12-30: their instructions are followed, not
+    skipped): no section of the default structure has the title (`same`) or, unless another one is it by its title, the
+    meaning. What stands below a new section is new too."""
+    titled = [any(same(s["title"], d["title"]) for d in default) for s in sections]
+    left = {d["key"] for d in default if d["key"]} - {s["key"] for s, t in zip(sections, titled) if t}
+    up = _parents(sections)
+    for i, s in enumerate(sections):
+        s["new"] = up[i] >= 0 and sections[up[i]]["new"]
+        if not s["new"] and not titled[i]:
+            s["new"] = s["key"] not in left
+            left.discard(s["key"])
+
+
+def feature_parts(spec: dict) -> list[dict]:
+    """The sections the template puts below every feature, in its order."""
+    a, b = feature_range(spec)
+    secs, up = spec["sections"], _parents(spec["sections"])
+    at = next((up[i] for i in range(a + 1, b) if secs[i]["key"] in PARTS), -1)
+    return [secs[i] for i in range(a + 1, b) if up[i] == at] if at > a else []
+
+
+def new_ones(spec: dict) -> str:
+    """What `show` says at its end about the sections the default structure does not have."""
+    new = [s["title"] for s in spec["sections"] if s.get("new")]
+    some = "、".join(new[:12]) + (" 等" if len(new) > 12 else "")
+    return (f"［默认结构没有］的章节 {len(new)} 个：{some}。它们怎么写只有模板说了：先看每章的要求，按要求从输入里找内容写，"
+            "要表给表、要图给图；没有依据的写【TBD-待补充：具体缺什么】，不照抄要求，不留空。") if new else ""
 
 
 def problems(spec: dict) -> list[str]:
@@ -293,7 +339,7 @@ def feature_titles(spec: dict) -> dict[str, str]:
     a, b = feature_range(spec)
     out = {}
     for s in spec["sections"][a + 1:b]:
-        if s["key"] in ("f_context", "f_io", "f_req"):
+        if s["key"] in PARTS:
             out.setdefault(s["key"], s["title"])
     return out
 
@@ -716,7 +762,7 @@ def show(spec: dict) -> str:
         while len(n) < lv:
             n.append(0)
         n[lv - 1] += 1
-        out.append(f"{'  ' * (lv - 1)}{'.'.join(map(str, n))} {s['title']}")
+        out.append(f"{'  ' * (lv - 1)}{'.'.join(map(str, n))} {s['title']}" + ("  ［默认结构没有］" if s.get("new") else ""))
         for g in s["guide"]:
             out.append(f"{'  ' * lv}要求：{g}")
         for t in s["tables"]:
@@ -726,7 +772,7 @@ def show(spec: dict) -> str:
                 out.append(f"{'  ' * lv}表：" + " / ".join(" | ".join(r) for r in t["rows"][:3]))
         for c in s["captions"]:
             out.append(f"{'  ' * lv}题注：{c}")
-    return "\n".join(out)
+    return "\n".join(out + [x for x in [new_ones(spec)] if x])
 
 
 def main(argv=None) -> int:

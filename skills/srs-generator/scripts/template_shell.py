@@ -112,6 +112,73 @@ def _is_chapter(p: Paragraph) -> bool:
     return outline_level(p) == 0 and bool(text) and not any(w in text.lower() for w in NOT_CHAPTERS)
 
 
+# ------------------------------------------------------------------ what a template asks for (编写说明)
+def _plain(s: str) -> str:
+    return re.sub(r"[\s:：]+", "", re.sub(r"\*\*|`|<br\s*/?>", "", s or "").replace("（", "(").replace("）", ")")).lower()
+
+
+def remarks(doc: docx.Document) -> dict[str, str]:
+    """{comment id: text} of a template: some templates write their instructions as comments (批注)."""
+    from lxml import etree
+    for rel in doc.part.rels.values():
+        if rel.reltype.endswith("/comments") and not rel.is_external:
+            root = etree.fromstring(rel.target_part.blob)
+            return {c.get(qn("w:id")): " ".join("".join(t.text or "" for t in c.iter(qn("w:t"))).split())
+                    for c in root.iter(qn("w:comment"))}
+    return {}
+
+
+def beside(el, comments: dict[str, str]) -> list[str]:
+    """What stands at a paragraph or table of a template and is not in its text: its comments, and text boxes that hold
+    a sentence (the labels of a drawn example are no instruction)."""
+    out = [f"批注：{comments[i]}" for i in (r.get(qn("w:id")) for r in el.iter(qn("w:commentReference"))) if comments.get(i)]
+    for box in el.iter(qn("w:txbxContent")):
+        text = " ".join("".join(t.text or "" for t in box.iter(qn("w:t"))).split())
+        if len(_plain(text)) >= 10:
+            out.append(text)
+    return list(dict.fromkeys(out))              # a text box is stored twice, for new and for old versions of Word
+
+
+def asks(section: dict) -> str:
+    """What a template says should stand in a section: its instructions, the tables and the figures it shows there."""
+    said = [g for g in section["guide"] if _plain(g) not in ("", "na")]
+    for t in section["tables"]:
+        cells = t.get("fields") or next((r for r in t["rows"] if any(c.strip() for c in r)), [])
+        if any(c.strip() for c in cells):
+            said.append("表（" + " | ".join(c for c in cells if c.strip()) + "）")
+    said += [f"图表题注「{c}」" for c in section.get("captions") or []]
+    text = "；".join(x.rstrip("。；; ") for x in said)
+    return text[:600] + "…" if len(text) > 600 else text
+
+
+def unwritten(section: dict, own: list[str], below: list[str] = (), parent: bool = False) -> str:
+    """Why a section the skill's own structure does not have is not written yet, "" when it is. `own`: its lines in the document, `below`:
+    those of its subsections, `parent`: the template divides it (its subsections are looked at one by one)."""
+    words = [x.strip() for x in [*own, *below] if x.strip()]
+    if not words:
+        return "" if parent else "还没有内容"
+    said = [x for x in (_plain(re.sub(r"^批注：", "", g)) for g in section["guide"]) if len(x) >= 4]
+    title = _plain(section["title"])
+    for x in own:
+        gap = re.search(r"TBD(?:-?待补充)?[:：-]?(.*)$", x)
+        text = _plain((gap.group(1) if gap else x).strip(" 【】[]>*-|"))
+        if gap and text in ("", title) and len(words) == 1:      # not one open value of a table
+            return "只写了待补充，没有写缺什么"
+        if any(text == g or (len(text) >= 20 and g.startswith(text)) or (len(g) >= 15 and g in text) for g in said):
+            return "照抄了模板的编写说明"
+    table = any(sum(bool(c.strip()) for c in r) > 1 for t in section["tables"] for r in t["rows"][:2])
+    if table and not any(x.startswith("|") for x in words) and not re.search(r"TBD|\bNA\b|N/A|不涉及|不适用", " ".join(words)):
+        return "缺编写说明里的表"
+    return ""
+
+
+def lacking(section: dict, why: str) -> str:
+    """The finding for a section the skill's own structure does not have (`why` "": it is not there)."""
+    said = asks(section)
+    return (f"模板章节「{section['title']}」{why}" if why else f"缺少模板章节「{section['title']}」") \
+        + (f"；编写说明：{said}" if said else "；模板没有写说明，按标题的含义写")
+
+
 def check(doc: docx.Document, kind: str) -> list[str]:
     """Problems that keep the template from being used for `kind` (empty when its chapters match the form)."""
     if kind in ADAPTIVE:                         # any template the skill can adapt to is accepted

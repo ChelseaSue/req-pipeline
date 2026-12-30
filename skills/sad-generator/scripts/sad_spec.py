@@ -207,6 +207,9 @@ def from_document(doc, name: str = "") -> dict:
     why = problems(spec)
     if why:
         raise SpecError("；".join(why))
+    ts.mark_new(spec["sections"], load()["sections"], lambda a, b: same(a, b) or close(a, b) or shortened(a, b))
+    for s in spec["sections"]:
+        s["new"] = s["new"] and not s["sample"]
     return spec
 
 
@@ -550,14 +553,14 @@ def show(spec: dict) -> str:
         n += [0] * (lv - len(n))
         n[lv - 1] += 1
         pad = "  " * lv
-        out.append(f"{pad[2:]}{'.'.join(map(str, n))} {s['title']}"
+        out.append(f"{pad[2:]}{'.'.join(map(str, n))} {s['title']}" + ("  ［默认结构没有］" if s.get("new") else "")
                    + ("（示例标题：换成本项目的名称，按需要重复）" if PLACEHOLDER.search(s["title"]) else ""))
         guide = [g for g in s["guide"] if CJK.search(g)] or s["guide"]       # a bilingual template asks everything twice
         out += [f"{pad}要求：{g}" for g in guide]
         for t, r in headed(s):
             out.append(f"{pad}表头：" + " | ".join(t["rows"][r]))
         out += [f"{pad}题注：{c}" for c in s["captions"]]
-    return "\n".join(out)
+    return "\n".join(out + [x for x in [ts.new_ones(spec)] if x])
 
 
 def main(argv=None) -> int:

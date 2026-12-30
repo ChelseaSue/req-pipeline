@@ -17,9 +17,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects, scope, srs_check
+from orchestrator import control, gitops, projects, quota, scope, srs_check
 from orchestrator.models import run_fields
-from orchestrator.agents import MODEL, STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, run_agent, spec_from_config
+from orchestrator.agents import (QUOTA, STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, fail_text,
+                                 run_agent, short_fail, spec_from_config)
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.machine import AGENT_STEPS, Outcome
 from orchestrator.store import KIND_LABEL, SKIP_SHORT, kind_of, merges, now_iso, skips
@@ -364,13 +365,21 @@ class AgentSteps:
         return [p for p in paths if (Path(workdir) / p).is_file()]
 
     def _call(self, step: str, req: dict[str, Any], prompt: str, rules: str, schema: dict[str, Any],
-              workdir: Path, policy: StepPolicy, log_name: str | None = None) -> tuple[AgentResult, dict[str, Any]]:
-        """log_name defaults to <step>.r<round> (design/review); later steps pass <step>.<n>."""
+              workdir: Path, policy: StepPolicy, log_name: str | None = None,
+              fix: bool = False) -> tuple[AgentResult, dict[str, Any]]:
+        """log_name defaults to <step>.r<round> (design/review); later steps pass <step>.<n>. fix: a round of correcting
+        what a check found (after a pause at the account's limit the check says anew what is left)."""
         agent = AGENT_STEPS[step]
         self._place_attachments(req, workdir)
         policy = replace(policy, images=self._images(req, workdir))
-        log_base = self.home.runs / req["id"] / (log_name or f"{step}.r{req['design']['round']}")
-        res = self.runner(agent, spec_from_config(self.cfg, agent, f"dev.{step}"), prompt, workdir=workdir,
+        runs = self.home.runs
+        if not log_name:
+            log_name = f"{step}.r{req['design']['round']}"
+            if quota.going_on(runs, req["id"]):        # the log of the part before the pause is kept
+                log_name += f".{sum(1 for r in req['runs'] if r['step'] == step) + 1}"
+        log_base = runs / req["id"] / log_name
+        res = quota.call(runs, req["id"], step + (".fix" if fix else ""), self.runner,
+                          agent, spec_from_config(self.cfg, agent, f"dev.{step}"), prompt, once=not fix, workdir=workdir,
                           timeout_s=self.cfg.get("timeouts", {}).get(step, 2400 if step == "build_setup" else 1200),
                           schema=schema, log_base=log_base, policy=policy, rules=rules,
                           retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
@@ -399,13 +408,10 @@ class AgentSteps:
     def _failed(res: AgentResult, run: dict[str, Any]) -> Outcome:
         if res.error_kind == STOPPED:
             return Outcome("stopped", message="已按人工请求停止", run=run)
+        if res.error_kind == QUOTA:                    # the machine pauses the item until the limit is over
+            return Outcome("quota", quota.paused_until(res, run.get("step", "")), short_fail(res), run)
         kind = "timeout" if res.error_kind == TIMEOUT else "agent_error"
-        hint = ""
-        if res.error_kind == MODEL:            # BUG-002: a configuration problem, say how to fix it
-            hint = ("。agent 配置的模型用不了：多半是命令行版 codex / claude 太旧，不认识这个模型（VS Code 扩展自带的版本可能更新），"
-                    "在软件研发工作台「模型设置」里检测并升级，或换成清单里有的型号；没有 VS Code 扩展时用 `npm install -g @openai/codex@latest`（Claude Code 用 "
-                    "`npm install -g @anthropic-ai/claude-code@latest`）；或在 projects.yaml 的 agents 下把 model 换成可用的模型。处理后恢复")
-        return Outcome(kind, message=f"{res.error_kind}: {res.error}{hint}", run=run)
+        return Outcome(kind, message=fail_text(res, "恢复任务"), run=run)
 
     # ---------------------------------------------------------- 4a: design
     def _design(self, step: str, req: dict[str, Any]) -> Outcome:
@@ -576,7 +582,7 @@ class AgentSteps:
         def fix(found: list[str], k: int) -> dict[str, Any] | None:
             nonlocal failed
             r, more = self._call(step, req, srs_check.fix_prompt(srs, extra, found, context=self._context(req, workspace)),
-                                 rules, srs_check.FIX_SCHEMA, wt, WRITE_DOCS, log_name=f"{step}_fix.{n}.{k}")
+                                 rules, srs_check.FIX_SCHEMA, wt, WRITE_DOCS, log_name=f"{step}_fix.{n}.{k}", fix=True)
             run["duration_s"] = (run.get("duration_s") or 0) + (more.get("duration_s") or 0)
             run["cost_usd"] = (run.get("cost_usd") or 0) + (more.get("cost_usd") or 0)
             run["logs"] = [*(run.get("logs") or []), *(more.get("logs") or [])]
@@ -584,7 +590,7 @@ class AgentSteps:
             failed = r if not r.ok else None
             return dict(r.data or {}) if r.ok else None
         settled = srs_check.settle(check, fix) if srs in changed else None
-        if failed is not None and failed.error_kind == STOPPED:
+        if failed is not None and failed.error_kind in (STOPPED, QUOTA):       # not on to the next step half checked
             return self._failed(failed, run)
         changed = gitops.dirty_files(wt)
 

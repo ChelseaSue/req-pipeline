@@ -14,6 +14,8 @@ from typing import Any
 
 from orchestrator import folder_picker, projects
 from orchestrator import verify as vz
+from orchestrator import quota
+from orchestrator.agents import reason_short
 from orchestrator.design import ActionError
 from orchestrator.web_design import CANCEL_TEXT, hm, open_folder, push_text, work_info, work_open_button
 
@@ -38,7 +40,9 @@ def progress_text(t: dict[str, Any]) -> str:
     if s == "done":
         return res.get("verdict", "")
     if s == "failed":
-        return (t.get("fail_reason") or "")[:24]
+        return reason_short(t.get("fail_reason") or "", 24)
+    if s == "paused":
+        return quota.when(t.get("pause") or {})
     return ""
 
 
@@ -96,7 +100,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             ui.navigate.to("/verify/new")
             return
         w.frame(vz.KIND_TITLE[kind], "/verify/new")
-        editing = base if (base and edit and base["status"] in ("draft", "failed", "cancelled")) else None
+        editing = base if (base and edit and base["status"] in ("draft", "failed", "paused", "cancelled")) else None
         # the task's project (user request 2026-12-23): its 项目信息 gives the root, the SAD, the SWDD folder and the
         # output folder, read-only here; an older task made for any folder is matched to a project by its root
         own_project = (base or {}).get("project") or (backend.project_by_repo(base["root"]) if base and base.get("root")
@@ -106,7 +110,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         root0 = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
         st: dict[str, Any] = {
             "root": root0, "title": base["title"] if base else "", "out": vz.out_dir(base) if base else "",
-            "inputs": dict(base.get("inputs") or {}) if base else {},
+            "inputs": projects.page_inputs(base, backend.cfg()["projects"].get(own_project)),
             "settings": dict(base.get("settings") or {}) if base else {},
             "regression": dict(base.get("regression") or {}) if base else {},
             "scan": {}, "busy": False, "error": "", "auto": {"title": "", "out": ""}, "mode_why": ""}
@@ -124,6 +128,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             bound = vz.bind_project({"kind": kind, "inputs": st["inputs"]}, cur)
             st["out"], st["inputs"] = bound.get("out_dir", ""), bound["inputs"]
         submit_text = "保存并入队" if editing else "提交并入队"
+        sending: dict[str, Any] = {}                      # 提交并入队 runs once (w.submit_button)
         skill = vz.KIND_SKILL.get(kind, "")
 
         # ---------------------------------------------------------- the task as configured so far
@@ -291,14 +296,17 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 return p
 
         # ---------------------------------------------------------- submit
-        def submit() -> None:
+        async def submit() -> bool:
             root = st["root"]
             st["title"] = (title_in.value or "").strip()
             probs = problems()
             if probs:
                 ui.notify("；".join(probs), type="warning", multi_line=True)
                 actions.refresh()
-                return
+                return False
+            stale = await run.io_bound(projects.uncommitted_inputs, st["inputs"], cur)
+            if stale and not await w.ask_uncommitted(stale, cur.get("target_branch") or ""):
+                return False
             if kind == "ut":
                 vz.remember(h, "ut_templates", {k: next(iter(row(f"tpl_{k}").get("paths") or []), "")
                                                 for k in vz.UT_TEMPLATES})
@@ -319,9 +327,10 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             except ActionError as e:
                 ui.notify(str(e), type="warning", multi_line=True)
                 ui.navigate.to(f"/verify/new/{kind}?from={t['id']}&edit=1")
-                return
+                return True
             ui.notify(f"{t['id']} 已提交，开始排队；" + backend._kick(backend.home), type="positive", multi_line=True)
             ui.navigate.to(f"/verify/{t['id']}")
+            return True
 
         @ui.refreshable
         def actions() -> None:
@@ -332,8 +341,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     with ui.label(f"还有 {len(probs)} 项待处理").classes("wb-small wb-warn wb-nowrap"):
                         ui.tooltip(tip).classes("wb-pre text-sm")
                 with ui.element("div"):
-                    b = w.btn(submit_text, submit, "primary")
-                    b.set_enabled(not probs)
+                    w.submit_button(submit_text, submit, sending, not probs)
                     if probs:
                         ui.tooltip(tip).classes("wb-pre text-sm")
 
@@ -706,12 +714,12 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                  ("执行单元测试（逐模块）" if t["kind"] == "ut" else "执行集成测试", (vz.GEN[t["kind"]],)),
                  ("核验结果" if t["kind"] == "ut" else "交付物与发布门禁", ("export",))]
         s = t["status"]
-        cur = t.get("failed_step") if s == "failed" else s
+        cur = {"failed": t.get("failed_step"), "paused": (t.get("pause") or {}).get("step")}.get(s, s)
         idx = len(steps) if s == "done" else next((i for i, (_, sts) in enumerate(steps) if cur in sts), 0)
         html = ['<div class="wb-stages">']
         for i, (name, _) in enumerate(steps):
             cls = "done" if i < idx else "current" if i == idx and s != "cancelled" else ""
-            tone = " tone-red" if s == "failed" and i == idx else ""
+            tone = {"failed": " tone-red", "paused": " tone-purple"}.get(s, "") if i == idx else ""
             html.append(f'<div class="wb-stage {cls}{tone}"><div class="dot">{"✓" if cls == "done" else ""}</div>'
                         f'<div class="name">{name}</div></div>')
         html.append("</div>")
@@ -848,6 +856,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
     @ui.page("/verify/{vid}")
     def verify_task(vid: str) -> None:
         w.frame(vid, "/")
+        seen: dict[str, Any] = {"sig": None}            # what the page shows: rebuilt only when the task changed
         try:
             store().load(vid)
         except KeyError:
@@ -862,6 +871,15 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 ui.notify(str(e), type="warning", multi_line=True)
                 return
             ui.notify("已重新排队；" + backend._kick(backend.home), type="positive", multi_line=True)
+            body.refresh()
+
+        def go_on() -> None:
+            try:
+                flow().go_on(vid)
+            except vz.ActionError as e:
+                ui.notify(str(e), type="warning")
+                return
+            ui.notify("已重新排队，接着做；" + backend._kick(backend.home), type="positive", multi_line=True)
             body.refresh()
 
         def cancel() -> None:
@@ -882,6 +900,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         def body() -> None:
             t = store().load(vid)
             s = t["status"]
+            seen["sig"] = (s, t.get("updated_at"))
             res = t.get("results") or {}
             with ui.row().classes("w-full items-center wb-taskbar"):
                 w.btn("返回任务列表", lambda: ui.navigate.to("/"), icon="chevron_left")
@@ -890,7 +909,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 if s == "done" and res.get("verdict"):
                     w.chip(res["verdict"][:30], "green" if res.get("passed") else "red")
                 ui.space()
-                if s in ("draft", "queued") + vz.AUTO:
+                if s in ("draft", "queued", "paused") + vz.AUTO:
                     w.btn("取消任务", cancel, "danger")
             ui.label(f"{t['root']} / {vz.KIND_TITLE[t['kind']]} · 输出到 {vz.out_dir(t)}").classes("wb-muted")
             with w.card():
@@ -898,8 +917,13 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             if s == "draft":
                 with w.banner("尚未提交", "配置还没有提交排队。打开配置检查后点「保存并入队」。", "amber"):
                     w.btn("继续配置", lambda: ui.navigate.to(f"/verify/new/{t['kind']}?from={vid}&edit=1"), "primary")
+            elif s == "paused":
+                w.paused_banner(t, vz.STATUS_LABEL.get((t.get("pause") or {}).get("step", ""), ""), go_on,
+                                lambda: ui.navigate.to(f"/verify/new/{t['kind']}?from={vid}&edit=1"))
+            elif s == "queued" and (why := backend.held(t)):
+                w.banner("排队中", why + "，恢复后自动开始。", "blue")
             elif s == "failed":
-                with w.banner("执行失败", t.get("fail_reason", ""), "red"):
+                with w.banner(*w.stop_reason("执行失败", t.get("fail_reason", "")), "red"):
                     w.btn("重试", retry, "primary")
                     w.btn("修改配置", lambda: ui.navigate.to(f"/verify/new/{t['kind']}?from={vid}&edit=1"))
                 if t["kind"] == "ut":
@@ -929,12 +953,15 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):
                 with ui.column().classes("gap-5").style("flex:1.6;min-width:0"):
                     results(t, "detail")
-                    if s in ("queued",) + vz.AUTO and not res:
+                    if s in ("queued", "paused") + vz.AUTO and not res:
                         with w.card():
                             ui.label("等待结果").classes("wb-muted")
                 with ui.column().classes("gap-5").style("flex:1;min-width:0"):
                     with w.card():
                         ui.label("执行动态").classes("wb-h2")
+                        seen["log"] = w.activity_log(
+                            lambda: backend.task_log(vid, t.get("created_at", ""), s if s in vz.AUTO else ""),
+                            lambda x: vz.STATUS_LABEL.get(x, x), who=True)
                         for x in reversed(t["history"][-10:]):
                             with ui.element("div").classes("wb-tl-item"):
                                 ui.label(f"{hm(x['time'])} {vz.STATUS_LABEL.get(x['to'], x['to'])}").classes("head")
@@ -974,6 +1001,9 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             body()
 
         def tick() -> None:
-            if store().load(vid)["status"] in ("queued",) + vz.AUTO:
+            t = store().load(vid)
+            if (t["status"], t.get("updated_at")) != seen["sig"]:
                 body.refresh()
+            elif t["status"] in vz.AUTO:
+                seen["log"]()                        # added to, not redrawn: the box stays where it was scrolled
         ui.timer(5.0, tick)

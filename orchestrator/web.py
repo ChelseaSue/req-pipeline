@@ -500,6 +500,7 @@ class Backend:
         scheduler starts it (`queue_no`), then the rest newest first. The page filters by tab / board / search /
         project / kind / status."""
         from orchestrator import design as dz
+        from orchestrator import quota
         from orchestrator import webdata as wd
         from orchestrator.machine import AUTO_STEPS
         from orchestrator.scheduler import queue_order
@@ -510,6 +511,8 @@ class Backend:
         from orchestrator.web_integrate import progress_text as integrate_progress
         reqs, tasks, checks = self.store().all(), self.design_store().all(), self.verify_store().all()
         merges_ = self.integrate_store().all()
+        everything = [*reqs, *tasks, *checks, *merges_]
+        held = {t["id"]: why for t in everything if t["status"] in ("new", "queued") and (why := self.held(t, everything))}
         order = {rid: i + 1 for i, rid in enumerate(queue_order(reqs, tasks, checks, merges_))}
         registered = [(n, p.get("repo")) for n, p in self.cfg()["projects"].items() if p.get("repo")]
 
@@ -525,7 +528,8 @@ class Backend:
                          "raw_kind": kind_of(r), "source_req_id": r.get("source_req_id", ""), "project": r["project"],
                          "status": r["status"], "status_text": wd.status_text(r), "tone": wd.tone(r),
                          "push_pending": bool(r.get("push_pending")), "history": wd.is_history(r),
-                         "fails": f"{c.get('build_fail', 0)} / {c.get('unit_verify_fail', 0)}", "note": "",
+                         "fails": f"{c.get('build_fail', 0)} / {c.get('unit_verify_fail', 0)}",
+                         "note": quota.when(r["pause"]) if r["status"] == "paused" and r.get("pause") else "",
                          "updated": wd.short_time(r.get("updated_at", "")), "created": r.get("created_at", ""),
                          "running": r["status"] in AUTO_STEPS, "queue_no": order.get(r["id"]), "url": f"/req/{r['id']}"})
         for t in tasks:
@@ -535,7 +539,7 @@ class Backend:
                          "status": t["status"], "status_text": dz.STATUS_LABEL.get(t["status"], t["status"]),
                          "tone": dz.STATUS_TONE.get(t["status"], "grey"), "push_pending": bool(t.get("push_pending")),
                          "history": t["status"] in dz.TERMINAL, "fails": "—",
-                         "note": progress_text(t) if t["status"] in ("draft", "failed", "review") + dz.AUTO else "",
+                         "note": progress_text(t) if t["status"] in ("draft", "failed", "paused", "review") + dz.AUTO else "",
                          "updated": wd.short_time(t.get("updated_at", "")), "created": t.get("created_at", ""),
                          "running": t["status"] in dz.AUTO, "queue_no": order.get(t["id"]), "url": f"/design/{t['id']}"})
         for t in checks:
@@ -554,14 +558,26 @@ class Backend:
                          "history": t["status"] in iz.TERMINAL, "fails": "—", "note": integrate_progress(t),
                          "updated": wd.short_time(t.get("updated_at", "")), "created": t.get("created_at", ""),
                          "running": t["status"] in iz.AUTO, "queue_no": order.get(t["id"]), "url": f"/integrate/{t['id']}"})
+        for r in rows:
+            r["note"] = held.get(r["id"]) or r["note"]
         rows.sort(key=lambda x: x["created"], reverse=True)
         rows.sort(key=lambda x: (0 if x["running"] else 1 if x["queue_no"] else 2, x["queue_no"] or 0))   # stable
         return rows
 
-    def activity(self, rid: str) -> list[dict[str, str]]:
-        """The agent's latest actions as rows (time, who, verb, target) for 最近执行动作."""
-        from orchestrator.webdata import parse_activity
-        return parse_activity(self.live_activity(rid, lines=8), self.agent_names())
+    def every_task(self) -> list[dict[str, Any]]:
+        """The items of all four boards."""
+        return [t for s in (self.store(), self.design_store(), self.verify_store(), self.integrate_store()) for t in s.all()]
+
+    def held(self, task: dict[str, Any], everything: list[dict[str, Any]] | None = None) -> str:
+        """What a queued task waits for when it is not its turn alone: the agent's limit ("" when nothing holds it)."""
+        from orchestrator import quota
+        p = quota.held_by(task, self.cfg(), quota.limits(everything if everything is not None else self.every_task()))
+        return f"等 agent 的用量恢复（{quota.when(p)}）" if p else ""
+
+    def task_log(self, tid: str, since: str = "", running: str = "") -> list[dict[str, str]]:
+        """What was done for a task of any board, oldest first, for 执行动态 (webdata.task_log)."""
+        from orchestrator.webdata import task_log
+        return task_log(self.home.runs, tid, self.agent_names(), since, running)
 
     def detail(self, rid: str) -> dict[str, Any]:
         """Everything the task page shows besides the panels' own data."""
@@ -979,11 +995,13 @@ AUTO_APPROVE_WATCH_S = 600
 
 
 def auto_approve_kick(backend: Backend) -> str:
-    """Start the background loop when the item holding the pipeline is a review that will be approved automatically
-    and no loop is waiting for it (the computer restarted, the loop ended): the loop does the approval at its time.
+    """Start the background loop when a review will be approved automatically or a task paused at an account's limit goes
+    on by itself, and no loop is waiting for it (the computer restarted, the loop ended): the loop does it at its time.
     Returns kick's message, "" when nothing was needed."""
     try:
-        if backend.workflow().next_auto_approve_s() is None or backend.loop_running():
+        from orchestrator import quota
+        waiting = backend.workflow().next_auto_approve_s() is not None or quota.next_resume_s(backend.every_task()) is not None
+        if not waiting or backend.loop_running():
             return ""
         return backend._kick(backend.home)
     except Exception:                            # a watchdog must never take the server down

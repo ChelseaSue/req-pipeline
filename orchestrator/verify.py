@@ -27,7 +27,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects
+from orchestrator import control, gitops, projects, quota
+from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError, doc_names, find_modules, is_output
 from orchestrator.models import run_fields
@@ -43,9 +44,9 @@ GEN = {"ut": "gen_ut", "it": "gen_it"}
 AUTO = ("gen_ut", "gen_it", "export")
 TERMINAL = ("done", "cancelled")
 STATUS_LABEL = {"draft": "待提交", "queued": "排队中", "gen_ut": "单元测试中", "gen_it": "集成测试中", "export": "核验结果",
-                "done": "已完成", "failed": "执行失败", "cancelled": "已取消"}
+                "done": "已完成", "failed": "执行失败", "paused": "已暂停", "cancelled": "已取消"}
 STATUS_TONE = {"draft": "amber", "queued": "grey", "gen_ut": "blue", "gen_it": "blue", "export": "blue", "done": "green",
-               "failed": "red", "cancelled": "grey"}
+               "failed": "red", "paused": "purple", "cancelled": "grey"}
 ID_RE = re.compile(r"^(UT|IT)-(\d+)\.json$")
 OUT = {"ut": "aspice/swe.4", "it": "aspice/swe.5"}   # under the 当前工程 (user rule 2026-12-19)
 SWDD_OUT = "aspice/swe.3"                        # where 设计 → 软件详细设计 writes the SWDD of a module
@@ -780,8 +781,10 @@ class ScriptRunner:
 
 
 # ------------------------------------------------------------------ the flow
-class VerifyFlow:
+class VerifyFlow(quota.Pausable):
     """The verification board's state machine; shares the processing slot (`others`: does another board hold it)."""
+
+    LABELS = STATUS_LABEL
 
     def __init__(self, store: VerifyStore, cfg: dict[str, Any], *, runner: Callable | None = None,
                  scripts: ScriptRunner | None = None, on_event: Callable | None = None):
@@ -801,8 +804,8 @@ class VerifyFlow:
     def queue_key(task: dict[str, Any]) -> tuple:
         return (0 if task.get("resume_to") else 1), task.get("queued_at", ""), task["id"]
 
-    def next_queued(self) -> dict[str, Any] | None:
-        q = sorted((t for t in self.store.all() if t["status"] == "queued"), key=self.queue_key)
+    def next_queued(self, ready: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any] | None:
+        q = sorted((t for t in self.store.all() if t["status"] == "queued" and (not ready or ready(t))), key=self.queue_key)
         return q[0] if q else None
 
     def project(self, task: dict[str, Any]) -> dict[str, Any] | None:
@@ -812,6 +815,7 @@ class VerifyFlow:
 
     def start(self, task: dict[str, Any]) -> str:
         resume = task.pop("resume_to", None)
+        on = self._starting(task)
         to = resume or GEN[task["kind"]]
         p = self.project(task)
         if p:                                       # 项目信息 as it is now (user request 2026-12-23)
@@ -826,7 +830,7 @@ class VerifyFlow:
                 task["failed_step"], task["fail_reason"] = to, "项目信息不满足这个验证任务：" + "；".join(problems)
                 self.store.transition(task, "failed", "orchestrator", task["fail_reason"])
                 return f"{task['id']}: queued -> failed"
-        self.store.transition(task, to, "orchestrator", f"轮到该验证任务，开始{STATUS_LABEL[to]}")
+        self.store.transition(task, to, "orchestrator", f"轮到该验证任务，{'接着做' if on else '开始'}{STATUS_LABEL[to]}")
         return f"{task['id']}: queued -> {to}"
 
     def tick(self) -> str | None:
@@ -856,6 +860,7 @@ class VerifyFlow:
             raise ActionError(f"{vid} 当前是「{STATUS_LABEL.get(step, step)}」，不是自动执行的步骤")
         if self._stopped(task, step):
             return
+        quota.begin(self.runs, vid, step)
         if step == "export":
             self._export(task)
         elif step == "gen_ut":
@@ -907,19 +912,21 @@ class VerifyFlow:
                 self._event(vid, p)
         job_path.write_text(json.dumps(build_ut_job(task, name, source, self._build(task), templates),
                                        ensure_ascii=False, indent=2), encoding="utf-8")
-        before = _dirty(task["root"])
+        before = self._before(task)
         n = sum(1 for r in task["runs"] if r.get("step") == step and r.get("module") == name) + 1
         started = now_iso()
         res = self._call(task, step, ut_prompt(task, name, job_path), UT_SCHEMA, Path(task["root"]),
                          d / f"{step}.{safe_filename(name) or 'module'}.{n}")
         task = self.store.load(vid)
-        task["runs"].append({"step": step, "module": name, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "module": name, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
+        if self._out_of_quota(task, step, res):
+            return
         if not res.ok:
-            self._fail(task, step, f"模块 {name} 的单元测试没有完成：{res.error_kind or ''} {res.error or ''}".strip())
+            self._fail(task, step, f"模块 {name} 的单元测试没有完成：{fail_text(res)}")
             return
         data = res.data or {}
         try:
@@ -969,23 +976,31 @@ class VerifyFlow:
         job_path = d / "it_job.json"
         job_path.write_text(json.dumps(build_it_job(task, project_file, self._build(task)), ensure_ascii=False, indent=2),
                             encoding="utf-8")
-        before = _dirty(task["root"])
+        before = self._before(task)
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
         started = now_iso()
         res = self._call(task, step, it_prompt(task, job_path), IT_SCHEMA, Path(task["root"]), d / f"{step}.{n}")
         task = self.store.load(vid)
-        task["runs"].append({"step": step, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
             return
+        if self._out_of_quota(task, step, res):
+            return
         if not res.ok:
-            self._fail(task, step, f"集成测试没有完成：{res.error_kind or ''} {res.error or ''}".strip())
+            self._fail(task, step, f"集成测试没有完成：{fail_text(res)}")
             return
         data = dict(res.data or {})
         task.setdefault("results", {}).update({**data, "project_file": project_file.as_posix(),
                                                "stray": _stray(task, before)})
         self.store.transition(task, "export", "orchestrator", f"集成测试执行完毕：{data.get('summary', '')}"[:200])
+
+    def _before(self, task: dict[str, Any]) -> set[str] | None:
+        """The files changed before the agent started (before the pause, when it goes on after one)."""
+        now = _dirty(task["root"])
+        was = quota.state(self.runs, task["id"], "dirty_before", None if now is None else sorted(now))
+        return None if was is None else set(was)
 
     def _call(self, task: dict[str, Any], step: str, prompt: str, schema: dict[str, Any], workdir: Path, log_base: Path):
         from orchestrator.agents import StepPolicy, run_agent, spec_from_config
@@ -1001,7 +1016,8 @@ class VerifyFlow:
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"], codex_sandbox="workspace-write",
                             add_dirs=sorted(dirs))
         timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S[step])
-        return runner("agent2", spec_from_config(self.cfg, "agent2", f"verify.{step}"), prompt, workdir=workdir,
+        return quota.call(self.runs, task["id"], f"{step}.{log_base.name.rsplit('.', 1)[0]}", runner, "agent2",
+                      spec_from_config(self.cfg, "agent2", f"verify.{step}"), prompt, workdir=workdir,
                       timeout_s=timeout, schema=schema, log_base=log_base, policy=policy, rules=None,
                       retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
                       stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)
@@ -1168,7 +1184,7 @@ class VerifyFlow:
 
     def update_draft(self, vid: str, **changes: Any) -> dict[str, Any]:
         task = self.store.load(vid)
-        if task["status"] not in ("draft", "failed", "cancelled"):
+        if task["status"] not in ("draft", "failed", "paused", "cancelled"):
             raise ActionError(f"{vid} 正在排队或执行，不能修改配置")
         task.update(changes)
         if task["status"] != "draft":

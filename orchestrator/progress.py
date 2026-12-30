@@ -49,6 +49,8 @@ def tool_text(name: str, inp: dict[str, Any]) -> str:
 
 def describe(agent: str, evt: dict[str, Any]) -> str | None:
     t = evt.get("type")
+    if t == "workbench":                         # a step of the workbench's own scripts (校验与输出)
+        return f"{agent} {evt.get('text', '')}"
     # ---- claude
     if t == "assistant":
         parts = []
@@ -58,6 +60,10 @@ def describe(agent: str, evt: dict[str, Any]) -> str | None:
             elif c.get("type") == "text" and c.get("text", "").strip():
                 parts.append("说明：" + _short(c["text"], 80))
         return f"{agent} " + "；".join(parts) if parts else None
+    if t == "attempt_failed":                    # agents.run_agent: why this run ended
+        return f"{agent} 失败：" + _short(evt.get("text", ""), 200).replace("；", "，")
+    if t == "result" and evt.get("is_error"):    # said "结束（success）" when the account's limit ended the run
+        return None                              # attempt_failed follows
     if t == "result":
         return f"{agent} 结束（{evt.get('subtype')}，{round((evt.get('duration_ms') or 0) / 1000)}s）"
     # ---- codex
@@ -75,6 +81,4 @@ def describe(agent: str, evt: dict[str, Any]) -> str | None:
     if t == "turn.completed":
         u = evt.get("usage") or {}
         return f"{agent} 结束（输入 {u.get('input_tokens')} / 输出 {u.get('output_tokens')} tokens）"
-    if t == "turn.failed":
-        return f"{agent} 失败：{_short((evt.get('error') or {}).get('message', ''))}"
     return None

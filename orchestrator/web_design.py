@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from orchestrator import design as dz
-from orchestrator import folder_picker, input_files, projects
+from orchestrator import folder_picker, input_files, placing, projects
 from orchestrator import webdata as wd
+from orchestrator import quota
+from orchestrator.agents import reason_short
 
 NONE = "none"                       # 都不用, among the candidates of a row
 SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "工程引用": "green", "步骤传递": "blue", "上次使用": "blue"}
@@ -98,7 +100,9 @@ def progress_text(t: dict[str, Any]) -> str:
         return " · ".join(f"{d.upper()}{' + Word' if res[d].get('docx') else ''}{' + 追溯矩阵' if res[d].get('trace') else ''}"
                           for d in docs) or "—"
     if s == "failed":
-        return (t.get("fail_reason") or "")[:24]
+        return reason_short(t.get("fail_reason") or "", 24)
+    if s == "paused":
+        return quota.when(t.get("pause") or {})
     return "—"
 
 
@@ -209,7 +213,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             # documents are delivered in Word, with their Markdown source; matrices in Excel (user rule 2026-12-25):
             # no 交付格式 choice any more
             "word": not dz.is_trace(kind), "trace": bool(base.get("trace")) if base else bool(trace),
-            "inputs": dict(base.get("inputs") or {}) if base else {}, "error": "", "autosar": "", "busy": False,
+            "inputs": projects.page_inputs(base, backend.cfg()["projects"].get(own_project)), "error": "", "autosar": "", "busy": False,
             "prefix": base.get("prefix", "") if base else "", "fold": {},
             "ids": projects.id_scheme(base) if base else {},
             "version": (base.get("version") or "V0.1") if base else "V0.1",
@@ -220,11 +224,12 @@ def register_design_pages(backend: Any, w: Any) -> None:
             st["word"], st["trace"] = False, True
         st["root"] = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
         st["ids"] = projects.id_scheme(cur)            # the ID rule of the task's project (项目信息)
-        editing = base if (base and edit and base["kind"] == kind and base["status"] in ("draft", "failed", "cancelled", "review")) else None
+        editing = base if (base and edit and base["kind"] == kind and base["status"] in ("draft", "failed", "paused", "cancelled", "review")) else None
         # how a missing optional file is handled, and 补充说明 (an older task's scope decisions are read into it)
         st["decisions"] = {k: v for k, v in ((base or {}).get("decisions") or {}).items() if k not in dz.OLD_DECISIONS}
         st["note"] = dz.task_note(base) if base else ""
         submit_text = "保存并入队" if editing else "提交并入队"
+        sending: dict[str, Any] = {}                      # 提交并入队 runs once (w.submit_button)
 
         def bind() -> None:
             """Root, output folders, the registered SRS / SAD it updates and its inputs from 项目信息."""
@@ -281,6 +286,12 @@ def register_design_pages(backend: Any, w: Any) -> None:
             inputs_table.refresh()
             outputs.refresh()
 
+        def templates() -> list[tuple[str, str]]:
+            """(document, chosen company form) of what will be written in Word."""
+            out = [(d, next(iter((st["inputs"].get(dz.TEMPLATE_KEY[d]) or {}).get("paths") or []), ""))
+                   for d in dz.docs_of(kind)] if st["word"] else []
+            return [x for x in out if x[1]]
+
         async def pick_input(key: str, add: bool = False) -> None:
             spec = dz.INPUTS[key]
             if spec.get("dir"):
@@ -336,7 +347,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             st["decisions"].setdefault(key, {})["choice"] = choice
             inputs_table.refresh()
 
-        async def submit() -> None:
+        async def submit() -> bool:
             root = st["root"]
             bind()                                    # 项目信息 as it is now
             st["title"] = (title_in.value or "").strip()
@@ -345,15 +356,18 @@ def register_design_pages(backend: Any, w: Any) -> None:
             if probs:
                 ui.notify("；".join(probs), type="warning", multi_line=True)
                 actions.refresh()
-                return
+                return False
+            stale = await run.io_bound(projects.uncommitted_inputs, draft()["inputs"], cur)
+            if stale and not await w.ask_uncommitted(stale, cur.get("target_branch") or ""):
+                return False
             if st["word"]:                            # a company form must be the version the skill is aligned with
-                for doc in dz.docs_of(kind):
-                    tpl = next(iter((st["inputs"].get(dz.TEMPLATE_KEY[doc]) or {}).get("paths") or []), "")
-                    if tpl:
-                        bad = await run.io_bound(dz.check_template, doc, tpl)
-                        if bad:
-                            ui.notify("；".join(bad), type="warning", multi_line=True, timeout=0, close_button="知道了")
-                            return
+                for doc, tpl in templates():
+                    if dz.unconverted(tpl):           # needs Word first: the task does it (user request 2026-12-30)
+                        continue
+                    bad = await run.io_bound(dz.check_template, doc, tpl)
+                    if bad:
+                        ui.notify("；".join(bad), type="warning", multi_line=True, timeout=0, close_button="知道了")
+                        return False
                 dz.remember_templates(backend.home, st["inputs"])
             outs = {d: Path(v).as_posix() for d, v in draft()["output_dirs"].items()}
             extra = {**({"prefix": st["prefix"]} if prefix_in is not None else {}),
@@ -375,9 +389,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
             except dz.ActionError as e:               # e.g. a file removed meanwhile: the task stays a draft
                 ui.notify(str(e), type="warning", multi_line=True)
                 ui.navigate.to(f"/design/new/{kind}?from={t['id']}&edit=1")
-                return
+                return True
             ui.notify(f"{t['id']} 已提交，开始排队生成；" + backend._kick(backend.home), type="positive", multi_line=True)
             ui.navigate.to(f"/design/{t['id']}")
+            return True
 
         def rel(p: str) -> str:
             """A path under the root, relative to it (the full path is the tooltip)."""
@@ -397,8 +412,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     with ui.label(f"还有 {len(probs)} 项待处理").classes("wb-small wb-warn wb-nowrap"):
                         ui.tooltip(tip).classes("wb-pre text-sm")
                 with ui.element("div"):                  # a disabled button gets no hover: the tooltip sits on this
-                    b = w.btn(submit_text, submit, "primary")
-                    b.set_enabled(not probs)
+                    w.submit_button(submit_text, submit, sending, not probs)
                     if probs:
                         ui.tooltip(tip).classes("wb-pre text-sm")
 
@@ -775,7 +789,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
         steps.append(("校验与输出", ("export",)))
         steps.append(("人工验收", ("review", "revise")))
         s = t["status"]
-        cur = s if s not in ("failed",) else (t.get("failed_step") or "")
+        cur = {"failed": t.get("failed_step") or "", "paused": (t.get("pause") or {}).get("step", "")}.get(s, s)
         if s == "queued" and t.get("resume_to"):        # back in the queue for a later step (重试, 按意见修改)
             cur = t["resume_to"]
         order = [x for _, states in steps for x in states]
@@ -784,7 +798,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
         html = ['<div class="wb-stages">']
         for i, (name, _) in enumerate(steps):
             cls = "done" if i < idx else "current" if i == idx and s not in ("cancelled",) else ""
-            tone = (" tone-red" if s == "failed" and i == idx else
+            tone = (" tone-red" if s == "failed" and i == idx else " tone-purple" if s == "paused" and i == idx else
                     " tone-amber" if s in ("draft", "review") and i == idx else "")
             dot = "✓" if cls == "done" else ""
             html.append(f'<div class="wb-stage {cls}{tone}"><div class="dot">{dot}</div><div class="name">{name}</div></div>')
@@ -792,25 +806,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
         del order
         ui.html("".join(html), sanitize=False).classes("w-full")
 
-    def activity(did: str, lines: int = 6) -> list[str]:
-        """The agent's latest actions while the task is in an agent step (from the running loop's log)."""
-        from orchestrator.lock import InstanceLock
-        logs = sorted(backend.home.runs.glob("loop-*.log"))
-        if not logs or not InstanceLock.holder(backend.home.lock):
-            return []
-        text = logs[-1].read_text(encoding="utf-8", errors="replace").splitlines()
-        start = max((i for i, x in enumerate(text) if did in x), default=-1)
-        if start < 0:
-            return []
-        return [x.strip() for x in text[start + 1:] if re.match(r"\s+\d\d:\d\d:\d\d agent\d ", x)][-lines:]
-
-    def short_paths(text: str) -> str:
-        """A file's name for its full path (the worktree paths filled the line)."""
-        return re.sub(r"\b[A-Za-z]:(?:[\\/][^\s\\/（]+)*[\\/]([^\s\\/（]+)", r"\1", text)
-
     def live_block(t: dict[str, Any]) -> None:
-        """While a step runs: how long it has taken, when the agent last did something and whether it is there, then
-        its latest actions in words (user request 2026-12-24: a long generation looked stuck)."""
+        """While a step runs: how long it has taken, when the agent last did something and whether it is there
+        (user request 2026-12-24: a long generation looked stuck). What it did is in the box below (activity_log)."""
         from orchestrator.lock import InstanceLock
         s = t["status"]
         c = step_clock(backend.home.runs, t)
@@ -819,8 +817,12 @@ def register_design_pages(backend: Any, w: Any) -> None:
         if agent_step:
             if c["idle"] is not None:
                 bits.append(f"最近一次动作：{duration_text(c['idle'])}前")
-            bits.append("agent 运行中" if c["running"] else "agent 未在运行")
+            said = "" if c["running"] else own_step(t)
+            bits.append("agent 运行中" if c["running"] else said or "agent 未在运行")
         ui.label(" · ".join(bits)).classes("font-bold wb-small")
+        if s == "export":
+            ui.label("这一步由脚本自动执行，不用你处理：核对追溯、分层和章节，渲染图，生成 Word、追溯矩阵和冲突清单；"
+                     "图多时要几分钟，完成后进入人工验收。").classes("wb-small")
         quiet = c["idle"] if c["idle"] is not None else c["elapsed"]
         timeout = (backend.cfg().get("timeouts") or {}).get(s, dz.DEFAULT_TIMEOUT_S)
         if agent_step and c["running"] and quiet >= 180:
@@ -828,9 +830,11 @@ def register_design_pages(backend: Any, w: Any) -> None:
                      f"本步超过 {duration_text(timeout)}没有结束会被停止。").classes("wb-small wb-warn")
         elif agent_step and not c["running"] and c["elapsed"] > 60 and not InstanceLock.holder(backend.home.lock):
             ui.label("后台编排程序没有在运行，任务不会继续：回到任务列表按提示启动。").classes("wb-small wb-warn")
-        for r in wd.parse_activity(activity(t["id"], lines=40), backend.agent_names(), keep=8):
-            ui.label(f"{r['time']} {r['verb']} {short_paths(r['target'])}".rstrip()).classes("wb-small").style(
-                "overflow-wrap:anywhere")
+
+    def own_step(t: dict[str, Any]) -> str:
+        """What the workbench itself is doing before the agent starts (checking the template), "" for nothing."""
+        rows = backend.task_log(t["id"], t.get("created_at", ""), t["status"])
+        return rows[-1]["target"] if rows and rows[-1].get("who") == "工作台" else ""
 
     def preview(path: str) -> None:
         p = Path(path)
@@ -856,6 +860,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
             with w.page("loose"):
                 w.error_box(f"没有这个设计任务：{did}")
             return
+        seen: dict[str, Any] = {"sig": None}            # what the page shows: rebuilt only when the task changed
+        live: dict[str, Any] = {}                       # the parts of 执行动态 that go on between two changes
+        words: dict[str, Any] = {"open": False, "text": ""}      # 继续修改: kept when the page is rebuilt
+
         def kick_note() -> str:
             return backend._kick(backend.home)
 
@@ -868,8 +876,18 @@ def register_design_pages(backend: Any, w: Any) -> None:
             ui.notify("已重新排队；" + kick_note(), type="positive", multi_line=True)
             body.refresh()
 
+        def go_on() -> None:
+            try:
+                flow().go_on(did)
+            except dz.ActionError as e:
+                ui.notify(str(e), type="warning")
+                return
+            ui.notify("已重新排队，接着做；" + kick_note(), type="positive", multi_line=True)
+            body.refresh()
+
         def cancel() -> None:
-            w.confirm_dialog(f"取消 {did}", [CANCEL_TEXT, "正在生成时会先结束 agent。"],
+            w.confirm_dialog(f"取消 {did}", [CANCEL_TEXT, "放在项目文件夹里、还没提交的文档也会撤回，你手动改过的保留。",
+                                              "正在生成时会先结束 agent。"],
                              "确认取消", lambda: (ui.notify(flow().cancel(did), type="info"), body.refresh()), "danger")
 
         def accept() -> None:
@@ -877,13 +895,26 @@ def register_design_pages(backend: Any, w: Any) -> None:
             branch = (t.get("work") or {}).get("branch") or ""
             what = (f"文档提交到开发分支 {branch}，并推送到远程；新的 SRS / SAD 登记到项目信息。任务随后关闭。" if branch
                     else "任务随后关闭（没有所属工程：文档已在输出目录，不提交）。")
-            def go() -> None:
+
+            async def go() -> None:
+                live["hold"] = True                    # the 5 s check must not redraw this dialog's place meanwhile
+                said = ui.notification("正在提交并推送…", spinner=True, timeout=None, type="ongoing")
                 try:
-                    ui.notify(flow().accept(did), type="positive", multi_line=True)
+                    ui.notify(await run.io_bound(flow().accept, did), type="positive", multi_line=True)
                 except dz.ActionError as e:
                     ui.notify(str(e), type="warning", multi_line=True)
+                finally:
+                    said.dismiss()
+                    live.pop("hold", None)
                 body.refresh()
             w.confirm_dialog(f"验收通过 {did}", ["确认文档没有问题？", what], "验收通过", go)
+
+        def place_again() -> None:
+            try:
+                ui.notify(flow().place_again(did), type="positive", multi_line=True)
+            except dz.ActionError as e:
+                ui.notify(str(e), type="warning", multi_line=True)
+            body.refresh()
 
         def send_feedback(text: str, files: list[tuple[str, bytes]]) -> None:
             try:
@@ -891,6 +922,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
             except dz.ActionError as e:
                 ui.notify(str(e), type="warning", multi_line=True)
                 return
+            words.update(open=False, text="")
             ui.notify(said + "；" + kick_note(), type="positive", multi_line=True)
             body.refresh()
 
@@ -982,17 +1014,46 @@ def register_design_pages(backend: Any, w: Any) -> None:
             ui.notify(said + ("；" + kick_note() if "排队" in said else ""), type="positive", multi_line=True)
             body.refresh()
 
-        def feedback_form() -> None:
-            """验收不通过: what is wrong and how to change it, with files or pasted screenshots (user request 2026-12-25)."""
-            with w.card("gap-3"):
-                ui.label("有问题：填写反馈意见").classes("wb-h2")
-                ui.label("写明哪份文档、哪一节或哪个编号有问题，希望怎么改。agent 会在现有文档上只改这些地方，"
-                         "改完重新出图、生成 Word 和追溯矩阵，再回到待验收。").classes("wb-small")
-                text = ui.textarea(placeholder="例如：3.2 节 SWR-012 的超时时间应为 500 ms；删除 4.1 节重复的 CAN 报文表"
-                                   ).props("outlined autogrow").classes("w-full")
-                files = w.attachment_box({"label": "附件（可选：截图、批注过的文档、补充资料）"})
-                with ui.row().classes("w-full justify-end"):
-                    w.btn("提交意见并修改", lambda: send_feedback(text.value or "", files), "primary")
+        def feedback_form() -> Any:
+            """继续修改: what is wrong and how to change it, with files or pasted screenshots (user request 2026-12-25);
+            right under the two choices, opened by 继续修改 (2026-12-29: below 53 conflicts nobody found it)."""
+            with ui.column().classes("w-full") as holder:
+                with w.card("gap-3"):
+                    ui.label("继续修改：填写修改建议").classes("wb-h2")
+                    ui.label("写明哪份文档、哪一节或哪个编号有问题，希望怎么改。agent 会在现有文档上只改这些地方，"
+                             "改完重新出图、生成 Word 和追溯矩阵，更新同一目录里的文件，再请你验收。").classes("wb-small")
+                    text = ui.textarea(placeholder="例如：3.2 节 SWR-012 的超时时间应为 500 ms；删除 4.1 节重复的 CAN 报文表",
+                                       value=words["text"], on_change=lambda e: words.update(text=e.value or "")
+                                       ).props("outlined autogrow").classes("w-full")
+                    files = w.attachment_box({"label": "附件（可选：截图、批注过的文档、补充资料）"})
+                    with ui.row().classes("w-full justify-end gap-3"):
+                        w.btn("收起", lambda: (words.update(open=False), holder.set_visibility(False)))
+                        w.btn("提交修改建议", lambda: send_feedback(text.value or "", files), "primary")
+            holder.set_visibility(words["open"])
+            return holder
+
+        def review_block(t: dict[str, Any], shown: dict[str, Any]) -> None:
+            """待人工验收: two choices, 验收通过 or 继续修改 (user request 2026-12-29: 修改配置 is no answer here)."""
+            wk = t.get("work") or {}
+            folders = "、".join(dict.fromkeys(dz.out_dir(shown, d) for d in dz.docs_of(t["kind"])))
+            in_project = placing.is_placed(t)
+            where = (f"文档已放到 {folders}，还没有提交。" if in_project or not placing.worktree(t)
+                     else f"文档还在临时工作目录 {folders}，没有放进项目文件夹。")
+            open_ = sum(1 for c in dz.conflict_items(t) if not c["choice"]), sum(1 for c in dz.proposal_items(t) if not c["choice"])
+            first = "、".join(f"{n} {unit}" for n, unit in zip(open_, ("处冲突", "条设计建议")) if n)
+            with w.banner("待人工验收", where + "请打开文档检查。\n没问题：点「验收通过」" + ("，提交、推送并关闭任务" if wk else "，关闭任务")
+                          + (f"（先在下面确认 {first}）" if first else "")
+                          + "。\n有问题：点「继续修改」填写修改建议，agent 在这份文档上改，改完再请你验收。", "amber"):
+                w.btn("验收通过", accept, "primary")
+                w.btn("继续修改", lambda: (words.update(open=True), form.set_visibility(True)))
+            if placing.worktree(t) and not in_project:
+                why = (t.get("placed") or {}).get("problems") or ["这个任务生成时还没有这项功能：点右边的按钮，把文档放到项目文件夹的同一位置（不提交）。"]
+                with w.banner("文档没有放进项目文件夹", "\n".join(why), "amber"):
+                    w.btn("放到项目文件夹", place_again)
+            if t.get("accept_error"):
+                with w.banner("没有提交", t["accept_error"], "red"):
+                    w.btn("按最新内容重新生成", lambda: ui.navigate.to(f"/design/new/{t['kind']}?from={did}&edit=1"))
+            form = feedback_form()
 
         def feedback_history(t: dict[str, Any]) -> None:
             """验收记录: every round's feedback, its files and what the agent changed or did not."""
@@ -1133,12 +1194,14 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     if g["ok"] is not True and g.get("output"):   # failed, or not run and why
                         ui.label(g["output"] if g.get("full") else g["output"][-600:]).classes("wb-mono")
                     if g.get("hints"):                   # what the automatic correction left
-                        ui.label(f"输入输出表、接口图和硬件环境图还有 {len(g['hints'])} 处问题").classes("wb-label mt-2 wb-warn")
+                        ui.label(f"需求、输入输出表、接口图和硬件环境图还有 {len(g['hints'])} 处问题").classes("wb-label mt-2 wb-warn")
                         for x in g["hints"]:
                             ui.label(f"· {x}").classes("wb-small")
                 fixed = res.get("autofix") or {}
                 if fixed.get("figure"):
                     ui.label(fixed["figure"]).classes("wb-small wb-warn")
+                if fixed.get("stopped"):
+                    ui.label(f"自动核对没有做完：{fixed['stopped']}").classes("wb-small wb-warn")
                 if fixed.get("changes"):
                     with ui.expansion(f"自动核对时改了 {len(fixed['changes'])} 处").classes("w-full"):
                         for x in fixed["changes"]:
@@ -1181,23 +1244,31 @@ def register_design_pages(backend: Any, w: Any) -> None:
         def body() -> None:
             t = store().load(did)
             s = t["status"]
+            seen["sig"] = (s, t.get("updated_at"))
+            shown = placing.view(t) if s not in dz.TERMINAL else t       # paths in the project folder once they are there
             with ui.row().classes("w-full items-center wb-taskbar"):
                 w.btn("返回任务列表", lambda: ui.navigate.to("/"), icon="chevron_left")
                 ui.label(f"{t['id']} {t['title']}").classes("wb-h2 text-2xl")
                 w.chip(dz.STATUS_LABEL.get(s, s), dz.STATUS_TONE.get(s, "grey"))
                 ui.space()
-                if s in ("draft", "queued", "review") + dz.AUTO:
+                if s in ("draft", "queued", "review", "failed", "paused") + dz.AUTO:
                     w.btn("取消任务", cancel, "danger")
-            ui.label(f"{t['root'] or t['project']} / {dz.KIND_TITLE[t['kind']]} · 输出到 "
-                     + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"])))
-                     ).classes("wb-muted")
+            ui.label(f"{t['project'] or t['root']} / {dz.KIND_TITLE[t['kind']]} · 输出到 "
+                     + "、".join(dict.fromkeys(dz.out_dir(shown, d) for d in dz.docs_of(t["kind"])))
+                     + ("（临时工作目录，待验收时放进项目文件夹的同一位置）" if s in ("queued", "paused") + dz.AUTO and placing.worktree(t)
+                        and shown is t else "")).classes("wb-muted")
             with w.card():
                 stage_bar(t)
             if s == "draft":                          # configured but not submitted (tasks from before 2026-12-19)
                 with w.banner("尚未提交", "配置还没有提交排队。打开配置检查输入，再点「保存并入队」。", "amber"):
                     w.btn("继续配置", lambda: ui.navigate.to(f"/design/new/{t['kind']}?from={did}&edit=1"), "primary")
+            elif s == "paused":
+                w.paused_banner(t, dz.STATUS_LABEL.get((t.get("pause") or {}).get("step", ""), ""), go_on,
+                                lambda: ui.navigate.to(f"/design/new/{t['kind']}?from={did}&edit=1"))
+            elif s == "queued" and (why := backend.held(t)):
+                w.banner("排队中", why + "，恢复后自动开始。", "blue")
             elif s == "failed":
-                with w.banner("生成失败", t.get("fail_reason", ""), "red"):
+                with w.banner(*w.stop_reason("生成失败", t.get("fail_reason", "")), "red"):
                     w.btn("重试", retry, "primary")
                     w.btn("修改配置", lambda: ui.navigate.to(f"/design/new/{t['kind']}?from={did}&edit=1"))
                 ui.label(f"重试从「{dz.STATUS_LABEL.get(t.get('failed_step', ''), '')}」开始，已生成的文档不重做。"
@@ -1207,24 +1278,14 @@ def register_design_pages(backend: Any, w: Any) -> None:
                               else "已经写到输出目录的文档保留。", "blue"):
                     w.btn("用这份配置重新生成", lambda: ui.navigate.to(f"/design/new/{new_kind(t)}?from={did}"), "primary")
             elif s == "review":
-                wk = t.get("work") or {}
-                where = (f"文档在临时工作目录 {wk['worktree']}，还没有提交到开发分支 {wk.get('branch', '')}。"
-                         if wk.get("worktree") and not wk.get("removed")
-                         else "文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"]))) + "。")
-                with w.banner("待验收", where + "请预览或下载文档检查：没问题点「验收通过」，提交、推送并关闭任务；"
-                              "有问题在下面填写反馈意见，agent 会按意见修改后再请你验收。", "amber"):
-                    w.btn("验收通过", accept, "primary")
-                    w.btn("修改配置", lambda: ui.navigate.to(f"/design/new/{t['kind']}?from={did}&edit=1"))
-                if t.get("accept_error"):
-                    with w.banner("没有提交", t["accept_error"], "red"):
-                        pass
+                review_block(t, shown)
             elif s == "done":
                 pub = (t.get("results") or {}).get("published")
                 if pub is None:                       # a task from before 2026-12-23 (or for a folder, not a project)
                     text = ("文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"])))
                             + "，不会自动提交；需要时放进仓库提交，再到项目信息里选用。")
                 else:
-                    where = (f"在临时工作目录生成，副本在 {t['work']['kept']}" if (t.get("work") or {}).get("kept")
+                    where = (("文档在项目文件夹里，" if placing.is_placed(t) else "") + f"副本在 {t['work']['kept']}" if (t.get("work") or {}).get("kept")
                              else "文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"]))))
                     text = (where
                             + (f"，已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + push_text(t) if pub.get("commit")
@@ -1242,15 +1303,21 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):
                     with ui.column().classes("gap-5").style("flex:1.4;min-width:0"):
                         conflicts_card(t)              # confirmed one by one before acceptance (2026-12-25)
-                        if s == "review":
-                            feedback_form()
-                        doc_cards(t)
+                        doc_cards(shown)
                         feedback_history(t)
                     with ui.column().classes("gap-5").style("flex:1;min-width:0"):
                         with w.card():
                             ui.label("执行动态").classes("wb-h2")
+                            live.clear()
                             if s in dz.AUTO:
-                                live_block(t)
+                                @ui.refreshable
+                                def head() -> None:
+                                    live_block(t)
+                                head()
+                                live["head"] = head.refresh
+                            live["log"] = w.activity_log(
+                                lambda: backend.task_log(did, t.get("created_at", ""), s if s in dz.AUTO else ""),
+                                lambda x: dz.STATUS_LABEL.get(x, x))
                             for h in reversed(t["history"][-8:]):
                                 with ui.element("div").classes("wb-tl-item"):
                                     ui.label(f"{hm(h['time'])} {dz.STATUS_LABEL.get(h['to'], h['to'])}").classes("head")
@@ -1292,6 +1359,12 @@ def register_design_pages(backend: Any, w: Any) -> None:
             body()
 
         def tick() -> None:
-            if store().load(did)["status"] in ("queued",) + dz.AUTO:
+            if live.get("hold"):
+                return
+            t = store().load(did)
+            if (t["status"], t.get("updated_at")) != seen["sig"]:
                 body.refresh()
+            elif t["status"] in dz.AUTO:             # the box is added to, not redrawn: it stays where it was scrolled
+                for go in live.values():
+                    go()
         ui.timer(5.0, tick)

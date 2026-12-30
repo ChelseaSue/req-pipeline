@@ -10,7 +10,7 @@ from typing import Callable
 from xml.sax.saxutils import escape
 
 BLUE, ORANGE, INK, FRAME = "#2F75B5", "#C55A11", "#000000", "#3B5B92"
-GREY, DARK, MID, LIGHT, GREEN = "#7F7F7F", "#1F4E79", "#5B7DB8", "#2F5597", "#E2F0D9"
+GREY, DARK, LIGHT, GREEN, TEAL = "#7F7F7F", "#1F4E79", "#2F5597", "#E2F0D9", "#2E7D7A"
 FS, LH = 16, 20                                  # font size and line height (px, 96 to the inch)
 SCALE = 2
 
@@ -237,16 +237,18 @@ def picture_link(lines: list[str], after: int, end: int, name: str, path: str) -
 
 
 def place(srs: Path, name: str, section: re.Pattern, caption: str, suffix: str, source: str, mark: str,
-          layout: Callable[[], tuple[Scene, float, float]], images: str = "", keep: bool = False) -> str:
+          layout: Callable[[], tuple[Scene, float, float]], images: str = "", keep: bool = False,
+          redraw: bool = False) -> str:
     """Draw the figure `name` (PNG and .vsdx) unless the SRS shows the one of this very data (`mark`), and show it in the
     chapter; what was done, in one line. A picture these scripts did not draw is not overwritten, the new one is
-    called `name`_`suffix`; with `keep` the SRS goes on showing it. `source`: what the data is, for the messages."""
+    called `name`_`suffix`; with `keep` the SRS goes on showing it. `redraw`: also when the
+    data is the same (the look of the figures changed). `source`: what the data is, for the messages."""
     lines, eol = read_lines(srs)
     span = section_of(lines, section)
     shown = figure_in(lines, span)
     old = srs.parent / shown[2] if shown and shown[2] else None
     ours = drawn_from(old) if old else ""
-    if ours == mark and old.with_suffix(".vsdx").is_file():
+    if ours == mark and not redraw and old.with_suffix(".vsdx").is_file():
         link = picture_link(lines, shown[1], span[1], name, shown[2])
         if lines[shown[0]].strip() == f"![{name}]({shown[2]})" != link:      # written before the alt text was left out
             lines[shown[0]] = link

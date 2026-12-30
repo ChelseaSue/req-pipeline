@@ -641,6 +641,67 @@ def into_worktree(value: Any, repo: str | Path, wt: str | Path) -> Any:
     return value
 
 
+def out_of_worktree(value: Any, repo: str | Path, wt: str | Path) -> Any:
+    """The way back, for 修改配置 and 用这份配置重新生成 (user question 2026-12-30): the page works with the files of the project
+    folder. The worktree's copies are the committed state, hide a later change, and are deleted with the worktree."""
+    if isinstance(value, dict):
+        return {k: out_of_worktree(v, repo, wt) for k, v in value.items()}
+    if isinstance(value, list):
+        return [out_of_worktree(v, repo, wt) for v in value]
+    if isinstance(value, str) and Path(value).is_absolute():
+        rel = relative_in(wt, value)
+        if rel is not None:
+            return (Path(repo) / rel if rel != "." else Path(repo)).as_posix()
+    return value
+
+
+def page_inputs(task: dict[str, Any] | None, project: dict[str, Any] | None) -> dict[str, Any]:
+    """The inputs of an earlier task as the configuration page shows and saves them."""
+    inputs, wt = dict((task or {}).get("inputs") or {}), ((task or {}).get("work") or {}).get("worktree")
+    repo = (project or {}).get("repo")
+    return out_of_worktree(inputs, repo, wt) if repo and wt else inputs
+
+
+def uncommitted_inputs(value: Any, project: dict[str, Any] | None) -> list[str]:
+    """Inputs of a new task (files or folders in the repository folder) with uncommitted changes: the task works on
+    the committed version (into_worktree), so the person has to know (DS-003, 2026-12-29: the architecture was made
+    from the committed SRS V0.3 while V0.14 lay uncommitted in the project folder). Repository-relative paths.
+    Files not under version control are read where they are: not listed. Only for a folder on the project's branch."""
+    repo = (project or {}).get("repo") or ""
+    if not repo or not Path(repo).is_dir():
+        return []
+    try:
+        at = gitops.checked_out_at(repo, (project or {}).get("target_branch") or "")
+        if at is None or relative_in(at, repo) != ".":
+            return []
+        text = gitops.git(repo, "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=no", "-z").stdout
+    except gitops.GitError:
+        return []
+    parts, dirty = iter(text.split("\0")), []
+    for x in parts:
+        if x:
+            dirty.append(x[3:])
+            if x[0] in "RC":
+                next(parts, "")                      # -z: the old name follows
+    used: set[str] = set()
+
+    def walk(v: Any) -> None:
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k not in ("candidates", "left_out", "none", "removed", "copies"):
+                    walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+        elif isinstance(v, str) and (":" in v or v.startswith("/")):
+            rel = relative_in(repo, v)
+            if rel is not None:
+                used.add(rel)
+    if dirty:
+        walk(value)
+    return sorted(d for d in dirty if any(d == u or (u != "." and d.startswith(u + "/")) for u in used))
+
+
 def local_branches(repo: str | Path) -> list[str]:
     if not repo or not Path(repo).is_dir():
         return []

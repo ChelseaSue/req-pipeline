@@ -105,7 +105,7 @@ def assert_clean(b, scene, w, h, frames=("MCU",)):
         for pts, _c in scene.lines:
             for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
                 assert not hit(r, (min(x0, x1), min(y0, y1), max(x0, x1) + .1, max(y0, y1) + .1)), (r, pts)
-    for x, y, bw, bh, text, _f, _i, bold, _t in scene.boxes:
+    for x, y, bw, bh, text, _f, _i, bold, _t in (q for q in scene.boxes if q[4]):
         lines = text.split("\n") if "\n" in text else b.wrap(text, bw - 8, bold)
         assert max(b.width(t, bold) for t in lines) <= bw and b.LH * len(lines) <= bh + 2, text
 
@@ -164,6 +164,25 @@ def test_word_shows_one_caption_under_the_figure(tmp_path):
     bare = srs(tmp_path / "b.md", section="![x](srs_images/x.png)\n\n说明文字\n")      # no caption line: the name is the caption
     draw(bare)
     assert "![功能间接口图](srs_images/" in bare.read_text(encoding="utf-8")
+
+
+def test_every_feature_has_one_colour_and_the_legend_says_which(tmp_path, mods):
+    b, _ = mods
+    md = srs(tmp_path / "a.md")
+    s, w, _ = b.layout(b.tables(md.read_text(encoding="utf-8")))
+    fill = {x[4]: x[5] for x in s.boxes}
+    assert {fill[n] for n in FEATURES} == {b.LIGHT}
+    said = {t[0][0]: t for t in s.texts}
+    for colour, what in ((b.GREY, "外部硬件 / 片内 Flash"), (b.TEAL, "引脚 / 外设类型"), (b.LIGHT, "功能模块")):
+        assert any(x[4] == "" and x[5] == colour and x[0] + x[2] + 8 == said[what][1] for x in s.boxes), what
+    assert {"数据 / 控制", "故障信息"} <= set(said) and all(t[1] < w for t in s.texts)
+    draw(md)
+    png = tmp_path / "srs_images" / "功能间接口图.png"
+    png.with_suffix(".vsdx").write_bytes(b"moved by hand")
+    assert "不用重画" in draw(md) and png.with_suffix(".vsdx").read_bytes() == b"moved by hand"
+    text = md.read_text(encoding="utf-8")
+    assert "已按输入输出表生成" in draw(md, "--redraw") and png.with_suffix(".vsdx").read_bytes() != b"moved by hand"
+    assert md.read_text(encoding="utf-8") == text
 
 
 def test_what_the_section_may_look_like(tmp_path):

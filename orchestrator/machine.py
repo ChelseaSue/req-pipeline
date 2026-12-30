@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from orchestrator import control
+from orchestrator import control, quota
 from orchestrator.store import Store, merges, normalize_skip, now_iso
 
 # ------------------------------------------------------------------ the table
@@ -162,6 +162,7 @@ class Outcome:
     """Result of running one auto step.
 
     kind: ok | fail (build/unit-verify failure, counted) | conflict (merging) | blocked (merging: local git problem) |
+          quota (the account's limit: paused, data = quota.paused_until) |
           agent_error (crash/invalid result after retries) | timeout |
           env (build_check: build environment problem -> 编译适配 / a person, not counted)
     """
@@ -242,13 +243,15 @@ class Workflow:
                     return f"{r['id']}: pending_approval -> {self.store.load(r['id'])['status']}（超时自动通过）"
         return None
 
-    def next_queued(self) -> dict[str, Any] | None:
-        queued = sorted((r for r in self.store.all() if r["status"] == QUEUED), key=self.queue_key)
+    def next_queued(self, ready: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any] | None:
+        queued = sorted((r for r in self.store.all() if r["status"] == QUEUED and (not ready or ready(r))), key=self.queue_key)
         return queued[0] if queued else None
 
     def start(self, req: dict[str, Any]) -> str:
         """Take a queued item out of the queue into its first (or resumed) step."""
         to = req.pop("resume_to", None) or "design_a"           # set by continue_ / _go (where it goes on from)
+        if not req.pop("go_on", None):                 # not after a pause at the account's limit: nothing to go on with
+            quota.forget(self.runs, req["id"])
         if to == "design_a" and not req.get("previous_rounds"):
             label = "问题，开始根因分析和设计" if req.get("kind") == "bug" else "需求，开始设计"
             note = f"轮到该{label}"
@@ -331,6 +334,7 @@ class Workflow:
             self.restart(rid, "工程设置已修改", req=req)
             return Outcome("stopped", message=f"工程设置已修改：未执行 {step}，从头开始")
         started = now_iso()
+        quota.begin(self.runs, rid, step)
         try:
             out = self.ex.run_step(step, req)
         except Exception as e:           # a bug or environment problem in the executor must not kill the loop
@@ -355,6 +359,10 @@ class Workflow:
             "step": step, "executor": AGENT_STEPS.get(step, "orchestrator"), "outcome": out.kind,
             "message": out.message[:2000], "ended_at": now_iso(), **out.run,
         })
+
+        if out.kind == "quota":
+            self._pause_at_limit(req, step, out.data)
+            return
 
         if out.kind in ("agent_error", "timeout"):
             self._block(req, f"{step} {'超时' if out.kind == 'timeout' else '调用失败'}：{out.message}")
@@ -459,6 +467,22 @@ class Workflow:
             self.store.transition(req, "build_setup", "orchestrator", f"编译环境问题，先做编译适配：{short}")
         else:
             self._block(req, f"编译环境问题，编译适配后仍未解决：{short}。{HOW_TO_FIX_BUILD}")
+
+    def _pause_at_limit(self, req: dict[str, Any], step: str, pause: dict[str, Any]) -> None:
+        """The account's limit ended the step (user request 2026-12-30): paused like by a person, but what the agent has
+        written stays in the worktree, and the item goes on by itself when the limit is over (go_on_due)."""
+        req["pause"] = {**pause, "step": step}
+        quota.remember(self.runs, req["id"], step)
+        req["paused_from"], req["paused_project_fp"], req["info_changed"] = step, self.project_fp(req), False
+        self.store.transition(req, PAUSED, "orchestrator", quota.note(req["pause"], step))
+
+    def go_on_due(self) -> str | None:
+        """An item paused at the account's limit whose time has come goes on (scheduler.Scheduler.tick)."""
+        r = next((r for r in self.store.all() if (d := quota.waits(r)) and d <= _now()), None)
+        if r is None:
+            return None
+        self.continue_(r["id"], actor="orchestrator", why="用量恢复时间已到，自动继续")
+        return f"{r['id']}: paused -> {QUEUED}（用量恢复时间已到，自动继续）"
 
     def _block(self, req: dict[str, Any], reason: str) -> None:
         req["block_reason"] = reason
@@ -647,7 +671,7 @@ class Workflow:
         self.store.transition(req, "cancelled", actor,
                               ("取消。" + note).strip() + ("；" + "；".join(warnings) if warnings else ""))
 
-    def continue_(self, rid: str, note: str = "", actor: str = "human") -> bool:
+    def continue_(self, rid: str, note: str = "", actor: str = "human", why: str = "继续") -> bool:
         """Back into the queue. Returns True when it starts over: the item's information or its project's settings
         changed while it was paused (same effect as cancel + resubmit); otherwise it resumes where it stopped."""
         req = self._load_in(rid, PAUSED)
@@ -656,12 +680,14 @@ class Workflow:
         if restart:
             warnings = self._reset(req, "暂停期间修改了信息")
             req["resume_to"] = None
-            msg = "继续：暂停期间修改了信息，从头开始" + ("；" + "；".join(warnings) if warnings else "")
+            msg = f"{why}：暂停期间修改了信息，从头开始" + ("；" + "；".join(warnings) if warnings else "")
         else:
             frm = req.get("paused_from") or QUEUED
             req["resume_to"] = None if frm == QUEUED else frm
-            msg = f"继续：从中断处（{frm}）继续"
-        for k in ("paused_from", "paused_project_fp", "info_changed"):
+            msg = f"{why}：从中断处（{frm}）继续"
+            if req.get("pause"):
+                req["go_on"] = True               # the step goes on where the limit cut it off (quota.py)
+        for k in ("pause", "paused_from", "paused_project_fp", "info_changed"):
             req.pop(k, None)
         self._note(req, note, "继续")
         self.store.transition(req, QUEUED, actor, (msg + "。" + note).strip("。") if note else msg)
@@ -744,6 +770,8 @@ class Workflow:
         req["design_deviation"] = req["defect_report"] = req["block_reason"] = ""
         req["feedback"] = None
         req["counters"] = {k: 0 for k in req["counters"]}
+        for k in ("pause", "go_on"):
+            req.pop(k, None)
         return warnings
 
     def rewind(self, rid: str, to: str, note: str = "", reset_counters: bool = False) -> None:

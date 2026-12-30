@@ -2,6 +2,7 @@
 the draft and the Word file adapt to it, and only what cannot be adapted to is reported; without a template the
 skill's default structure is used. The templates here are synthetic."""
 import json
+import re
 import subprocess
 import sys
 import zipfile
@@ -395,6 +396,30 @@ def test_against_the_version_before_only_what_the_change_brought_in_is_listed(tm
     assert "又一章" in run("check_srs_structure.py", new, "--baseline", old, "--template", template(tmp_path / "t.docx")).stdout
 
 
+def test_a_requirement_is_one_that_can_be_judged_from_outside_the_software(tmp_path):
+    """SWE.6 is a black-box test (user decision 2026-12-30): new requirements only, those already there stay."""
+    old = draft(tmp_path / "old.md")
+    base = old.read_text(encoding="utf-8")
+    assert "软件边界" not in run("check_srs_structure.py", old).stdout           # 「测试」 NA or TBD: not decided yet
+    test = lambda text, n, how: re.sub(rf"(M-0000{n} \|.*?\| 测试 \| )NA", rf"\g<1>{how}", text, flags=re.S)  # noqa: E731
+    text = test(test(base, 1, "SWE.4 单元测试"), 2, "SWE.4 单元测试；SWE.6 软件合格性测试")
+    new = tmp_path / "new.md"
+    new.write_text(text.replace("模块应做2", "模块应调用 Btn_Scan()，中断优先级为 3"), encoding="utf-8")
+    out = run("check_srs_structure.py", new).stdout
+    lines = [x for x in out.splitlines() if "软件边界" in x]
+    assert len(lines) == 2 and "M-00001" in lines[0] and "M-00002" not in lines[0], out
+    assert "M-00002（Btn_Scan()）、P-SWRD-X-M-00002（中断优先级）" in lines[1] and "00001" not in lines[1], out
+    for how in ("测量（最坏工况 CPU 负载）", "代码评审", "SWE.5 集成测试（故障注入）", "【TBD-待补充：测试方式】"):
+        new.write_text(test(base, 1, how), encoding="utf-8")
+        assert "软件边界" not in run("check_srs_structure.py", new).stdout, how
+    new.write_text(text, encoding="utf-8")
+    assert "软件边界" not in run("check_srs_structure.py", new, "--earlier", old).stdout      # written on an SRS that was there
+    assert "软件边界" not in run("check_srs_structure.py", new, "--baseline", new).stdout
+    new.write_text(text.replace("M-00001", "M-00003"), encoding="utf-8")
+    out = run("check_srs_structure.py", new, "--earlier", old).stdout
+    assert "M-00003" in next(x for x in out.splitlines() if "软件边界" in x)
+
+
 def test_the_trace_list_is_no_srs_candidate_of_a_project():
     from orchestrator import projects
     side = projects.trace_list_of("docs/X_SRS.md")
@@ -404,3 +429,29 @@ def test_the_trace_list_is_no_srs_candidate_of_a_project():
 
 def test_the_workbench_hint_says_the_template_is_followed():
     assert "按所选模板" in INPUTS["srs_template"]["hint"]
+
+
+def test_a_chapter_and_a_part_of_every_feature_only_the_template_has_are_written(tmp_path):
+    """User request 2026-12-30: also a part the template adds below every feature."""
+    tpl = template(tmp_path / "t.docx", extra="网络安全Cybersecurity")
+    d = docx.Document(tpl)
+    at = next(p for p in d.paragraphs if p.text.startswith("非功能需求Non"))
+    at.insert_paragraph_before("功能降级Feature Degradation", style="Heading 3")
+    at.insert_paragraph_before("说明故障时本功能如何降级")
+    d.save(tpl)
+    shown = run("template_spec.py", "show", tpl).stdout
+    assert shown.count("  ［默认结构没有］\n") == 2 and "［默认结构没有］的章节 2 个：网络安全Cybersecurity、功能降级Feature Degradation" in shown
+    md, new = draft(tmp_path / "a.md"), tmp_path / "b.md"
+    assert run("template_spec.py", "adapt", md, "--template", tpl, "--out", new).returncode == 0
+    errors = json.loads(run("check_srs_structure.py", new, "--template", tpl, "--json").stdout)["errors"]
+    assert any("模板章节「网络安全Cybersecurity」照抄了模板的编写说明；编写说明：描述网络安全目标" in e for e in errors), errors
+    assert any("的小节应为" in e and "功能降级Feature Degradation" in e for e in errors), errors
+    text = new.read_text(encoding="utf-8").replace("【TBD-待补充：描述网络安全目标】", "本软件只接受经过认证的诊断请求。")
+    start = text.index("非功能需求Non")
+    cut = text.rindex("\n", 0, start)
+    for body, left in (("", 1), ("故障时关闭加热，保持显示。", 0)):
+        new.write_text(text[:cut] + f"\n### 9.9.9 功能降级Feature Degradation\n\n{body}\n" + text[cut:], encoding="utf-8")
+        errors = json.loads(run("check_srs_structure.py", new, "--template", tpl, "--json").stdout)["errors"]
+        assert not any("网络安全" in e for e in errors)
+        last = [e for e in errors if "功能降级" in e and "还没有内容" in e]
+        assert len(last) == left, errors

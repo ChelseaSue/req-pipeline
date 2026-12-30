@@ -11,6 +11,8 @@ from typing import Any
 from orchestrator import folder_picker, projects
 from orchestrator import integrate as iz
 from orchestrator import verify as vz
+from orchestrator import quota
+from orchestrator.agents import reason_short
 from orchestrator.design import ActionError
 from orchestrator.web_design import SOURCE_TONE, hm, open_folder
 from orchestrator.web_verify import open_file
@@ -30,9 +32,11 @@ def progress_text(t: dict[str, Any]) -> str:
     if s == "pending_confirm":
         return f"等待确认合入 {(t.get('inputs') or {}).get('target', '')}"
     if s == "blocked":
-        return (t.get("block_reason") or "")[:60]
+        return reason_short(t.get("block_reason") or "", 60)
     if s == "failed":
-        return (t.get("fail_reason") or "")[:60]
+        return reason_short(t.get("fail_reason") or "", 60)
+    if s == "paused":
+        return quota.when(t.get("pause") or {})
     if s == "done":
         fin = (t.get("results") or {}).get("final") or {}
         return f"已合入并打标签 {fin.get('tag', '')}" + ("（未推送）" if t.get("push_pending") else "")
@@ -87,6 +91,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         st: dict[str, Any] = {"refs": {"local": [], "remote": [], "tags": []}, "commits": [], "preview": None,
                               "scan": {}, "busy": False, "comp_busy": False, "comp_error": ""}
         submit_text = "保存输入，回到审核" if inputs_only else "保存并入队" if editing else "提交并入队"
+        sending: dict[str, Any] = {}                      # 提交并入队 runs once (w.submit_button)
 
         def draft() -> dict[str, Any]:
             return {"inputs": inp, "settings": s, "project": name, "status": "draft"}
@@ -211,12 +216,12 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             body.refresh()
 
         # ---------------------------------------------------------- submit
-        def submit() -> None:
+        def submit() -> bool:
             probs = problems()
             if probs:
                 ui.notify("；".join(probs), type="warning", multi_line=True)
                 actions.refresh()
-                return
+                return False
             vz.remember(h, "it_templates_dir", next(iter(row("templates_dir").get("paths") or []), ""))
             vz.remember(h, "it_language", s.get("language", "zh"))
             people = vz.remembered(h, "people", {}) or {}
@@ -228,7 +233,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 flow().update_draft(editing["id"], inputs=inp)
                 ui.notify("已保存目标机 map 和组件对应；回到任务页选择处理方式并提交", type="positive")
                 ui.navigate.to(f"/integrate/{editing['id']}")
-                return
+                return True
             if editing:
                 t = flow().update_draft(editing["id"], title=title, inputs=inp, settings=s)
             else:
@@ -238,9 +243,10 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             except ActionError as e:
                 ui.notify(str(e), type="warning", multi_line=True)
                 ui.navigate.to(f"/integrate/new?from={t['id']}&edit=1")
-                return
+                return True
             ui.notify(f"{t['id']} 已提交，开始排队；" + backend._kick(backend.home), type="positive", multi_line=True)
             ui.navigate.to(f"/integrate/{t['id']}")
+            return True
 
         @ui.refreshable
         def actions() -> None:
@@ -251,8 +257,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                     with ui.label(f"还有 {len(probs)} 项待处理").classes("wb-small wb-warn wb-nowrap"):
                         ui.tooltip(tip).classes("wb-pre text-sm")
                 with ui.element("div"):
-                    b = w.btn(submit_text, submit, "primary")
-                    b.set_enabled(not probs)
+                    w.submit_button(submit_text, submit, sending, not probs)
                     if probs:
                         ui.tooltip(tip).classes("wb-pre text-sm")
 
@@ -544,12 +549,13 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
     # ================================================================== the task
     def stage_bar(t: dict[str, Any]) -> None:
         s = t["status"]
-        cur = {"failed": t.get("failed_step"), "blocked": t.get("blocked_step")}.get(s, s)
+        cur = {"failed": t.get("failed_step"), "blocked": t.get("blocked_step"),
+               "paused": (t.get("pause") or {}).get("step")}.get(s, s)
         idx = len(iz.STAGES) if s == "done" else next((i for i, (_, sts) in enumerate(iz.STAGES) if cur in sts), 0)
         html = ['<div class="wb-stages">']
         for i, (n, _) in enumerate(iz.STAGES):
             cls = "done" if i < idx else "current" if i == idx and s != "cancelled" else ""
-            tone = " tone-red" if s in ("failed", "blocked") and i == idx else ""
+            tone = {"failed": " tone-red", "blocked": " tone-red", "paused": " tone-purple"}.get(s, "") if i == idx else ""
             html.append(f'<div class="wb-stage {cls}{tone}"><div class="dot">{"✓" if cls == "done" else ""}</div>'
                         f'<div class="name">{n}</div></div>')
         html.append("</div>")
@@ -564,6 +570,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
     @ui.page("/integrate/{iid}")
     def integrate_task(iid: str) -> None:
         w.frame(iid, "/")
+        seen: dict[str, Any] = {"sig": None}            # what the page shows: rebuilt only when the task changed
         try:
             store().load(iid)
         except KeyError:
@@ -594,12 +601,13 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         def body() -> None:
             t = store().load(iid)
             s, res, inp, work = t["status"], t.get("results") or {}, t.get("inputs") or {}, t.get("work") or {}
+            seen["sig"] = (s, t.get("updated_at"))
             with ui.row().classes("w-full items-center wb-taskbar"):
                 w.btn("返回任务列表", lambda: ui.navigate.to("/"), icon="chevron_left")
                 ui.label(f"{t['id']} {t['title']}").classes("wb-h2 text-2xl")
                 w.chip(iz.STATUS_LABEL.get(s, s), iz.STATUS_TONE.get(s, "grey"))
                 ui.space()
-                if s in ("draft", "queued", "pending_confirm", "blocked", "failed") + iz.AUTO:
+                if s in ("draft", "queued", "pending_confirm", "blocked", "failed", "paused") + iz.AUTO:
                     w.btn("取消任务", lambda: w.confirm_dialog(
                         f"取消 {iid}", ["取消后任务结束；目标分支不受影响，集成分支保留。", "正在执行时会先结束 agent。"],
                         "确认取消", lambda: (ui.notify(flow().cancel(iid), type="info"), body.refresh()), "danger"), "danger")
@@ -610,8 +618,13 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             if s == "draft":
                 with w.banner("尚未提交", "配置还没有提交排队。", "amber"):
                     w.btn("继续配置", lambda: ui.navigate.to(f"/integrate/new?from={iid}&edit=1"), "primary")
+            elif s == "paused":
+                w.paused_banner(t, iz.STATUS_LABEL.get((t.get("pause") or {}).get("step", ""), ""),
+                                lambda: act(lambda: flow().go_on(iid), "已重新排队，接着做；"))
+            elif s == "queued" and (why := backend.held(t)):
+                w.banner("排队中", why + "，恢复后自动开始。", "blue")
             elif s == "failed":
-                with w.banner("执行失败", t.get("fail_reason", ""), "red"):
+                with w.banner(*w.stop_reason("执行失败", t.get("fail_reason", "")), "red"):
                     w.btn("重试", lambda: act(lambda: flow().retry(iid), "已重新排队；"), "primary")
                     w.btn("修改配置", lambda: ui.navigate.to(f"/integrate/new?from={iid}&edit=1"))
             elif s == "it_review":
@@ -655,6 +668,9 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 with ui.column().classes("gap-5").style("flex:1;min-width:0"):
                     with w.card():
                         ui.label("执行动态").classes("wb-h2")
+                        seen["log"] = w.activity_log(
+                            lambda: backend.task_log(iid, t.get("created_at", ""), s if s in iz.AUTO else ""),
+                            lambda x: iz.STATUS_LABEL.get(x, x), who=True)
                         for x in reversed(t["history"][-12:]):
                             with ui.element("div").classes("wb-tl-item"):
                                 ui.label(f"{hm(x['time'])} {iz.STATUS_LABEL.get(x['to'], x['to'])}").classes("head")
@@ -833,6 +849,9 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             body()
 
         def tick() -> None:
-            if store().load(iid)["status"] in ("queued",) + iz.AUTO:
+            t = store().load(iid)
+            if (t["status"], t.get("updated_at")) != seen["sig"]:
                 body.refresh()
+            elif t["status"] in iz.AUTO:
+                seen["log"]()                        # added to, not redrawn: the box stays where it was scrolled
         ui.timer(5.0, tick)
