@@ -145,12 +145,11 @@ def test_a_new_run_from_the_configuration_forgets_the_earlier_feedback(tmp_path)
     assert store.load(t["id"])["feedback"] == []
 
 
-CONFLICT = {"item": "SWR-001 超时", "code": "app.c:Timeout() 用 500 ms", "document": "系统需求 SR-01-001 写 300 ms",
-            "adopted": "按代码写 500 ms"}
+CONFLICT = {"item": "SWR-001 超时", "document": "系统需求 SR-01-001 写 300 ms，系统架构 SA-2 写 500 ms", "adopted": "500 ms，按系统架构"}
 
 
 def srs_with_conflicts(tmp_path, n=2):
-    """An SRS in review whose generation reported conflicts between the inputs (code first, user 2026-12-25)."""
+    """An SRS in review whose generation reported conflicts between the inputs."""
     from orchestrator.agents import AgentResult
     from orchestrator.fake import fake_design_runner
     repo, h, cfg, store, flow, calls = setup(tmp_path, {})
@@ -213,7 +212,7 @@ def test_an_architecture_task_lists_its_conflicts_in_a_workbook(tmp_path):
     from orchestrator.design import conflict_list_path
     from orchestrator.fake import fake_design_runner
     repo, h, cfg, store, flow, calls = setup(tmp_path, {"srs": "docs/SRS.md", "sad": "docs/SAD.md"})
-    one = {"item": "SWC_COM 超时", "srs": "SWR-001 写 300 ms", "code": "", "document": "=HSI 写 500 ms", "adopted": "300 ms，按软件需求"}
+    one = {"item": "SWC_COM 超时", "srs": "SWR-001 写 300 ms", "document": "=HSI 写 500 ms", "adopted": "300 ms，按软件需求"}
 
     def runner(agent, spec, prompt, **kw):
         res = fake_design_runner(agent, spec, prompt, **kw)
@@ -232,18 +231,18 @@ def test_an_architecture_task_lists_its_conflicts_in_a_workbook(tmp_path):
     t = store.load(t["id"])
     assert t["status"] == "review", t.get("fail_reason")
     assert t["results"]["sad"]["conflict_list"] == conflict_list_path(t) and conflict_list_path(t).endswith("SAD_冲突清单.xlsx")
-    assert [r[3] for r in rows(t)] == ["SWR-001 写 300 ms"] * 2 and rows(t)[0][5] == "=HSI 写 500 ms"
-    assert [r[7] for r in rows(t)] == ["待确认"] * 2
+    assert [r[3] for r in rows(t)] == ["SWR-001 写 300 ms"] * 2 and rows(t)[0][4] == "=HSI 写 500 ms"
+    assert [r[6] for r in rows(t)] == ["待确认"] * 2
     with pytest.raises(ActionError, match="2 处输入冲突没有确认"):
         flow.accept(t["id"])
     flow.confirm_conflicts(t["id"], {"sad:0": {"choice": "ok"}, "sad:1": {"choice": "change", "text": "写 500 ms"}})
     run_all(flow, accept=False)
     t = store.load(t["id"])
-    assert t["status"] == "review" and [r[7:9] for r in rows(t)] == [["保持", None], ["修改（第 1 轮）", "写 500 ms"]]
+    assert t["status"] == "review" and [r[6:8] for r in rows(t)] == [["保持", None], ["修改（第 1 轮）", "写 500 ms"]]
     flow.accept(t["id"])
     t = store.load(t["id"])
     assert "docs/SAD_冲突清单.xlsx" in t["results"]["published"]["files"]
-    assert [r[7] for r in rows(t)] == ["保持", "修改（第 1 轮）"]
+    assert [r[6] for r in rows(t)] == ["保持", "修改（第 1 轮）"]
     # nothing found is said too; no such list for a requirements task
     from orchestrator.design import write_conflict_list
     write_conflict_list({**t, "results": {"sad": {"md": "x", "conflicts": []}}}, tmp_path / "none.xlsx")

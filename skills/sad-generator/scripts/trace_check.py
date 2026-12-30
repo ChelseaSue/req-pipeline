@@ -15,6 +15,7 @@ has three directions, and checking only one of them lets real holes ship:
       requirement nobody implemented; forward-only checking reports 100% coverage either way.
 
   drift    (--code-root)
+      Only when the user asks for a reconciliation with existing code (workflow step 4.5).
       Every component in the SAD should exist in the code, and every module in the code should
       appear in the SAD. Catches: the brownfield case where a SAD is written from the SRS alone and
       never reconciled against a codebase that already exists, so the document is wrong the day it

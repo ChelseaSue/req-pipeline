@@ -80,7 +80,7 @@ def hsi_args(hsi: list[str] | None) -> list[str]:
 
 def hsi_conflict(source: list[str]) -> dict[str, str]:
     """Contradictions inside the HSI as one of the conflicts a person confirms: only its owner can settle them."""
-    return {"item": f"{HSI_ITEM} {len(source)} 处", "code": "", "document": "；".join(source),
+    return {"item": f"{HSI_ITEM} {len(source)} 处", "document": "；".join(source),
             "adopted": "硬件环境图：信号方向以外设类型为准，引脚重复分配、外设通道写法不同的按 HSI 原样画。请硬件确认并更新 HSI"}
 
 

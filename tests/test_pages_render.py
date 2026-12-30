@@ -191,6 +191,25 @@ def design_items(h: Home, repo: Path) -> list[str]:
              accept_error="文档已生成，没有提交到开发分支 main：有了别的提交：x_SRS.md")
     s.transition(t, "review", "orchestrator", "第 1 轮修改已输出；等待人工验收")
     ids.append(t["id"])
+    # an architecture document written from an SRS that has a newer version now (2026-12-30)
+    used, now = md.with_name("used_SRS.md"), md.with_name("now_SRS.md")
+    for f, v, text in ((used, "V0.3", "300 ms"), (now, "V0.4", "500 ms")):
+        f.write_text(f"## 文档修订历史\n\n| {v} | x |\n\n## 4.1 需求\n\n| 需求ID | SW-1 |\n|---|---|\n| 标题 | 超时 |\n| 描述 | {text} |\n",
+                     encoding="utf-8")
+    t = s.create(kind="sad", title="sad-newer-srs", project="", root=str(repo), word=False, output_dir=(repo / "design").as_posix(),
+                 inputs={"srs": {"paths": [now.as_posix()], "candidates": [], "source": "手动选择"}})
+    t.update(results={"sad": {"md": md.as_posix(), "tbd": 0, "summary": "生成了"}},
+             srs_used={"file": used.as_posix(), "version": "V0.3"})
+    s.transition(t, "review", "orchestrator", "已输出；等待人工验收")
+    ids.append(t["id"])
+    # sent back by the person: queued for the round of changes (2026-12-30)
+    t = s.create(kind="sad", title="sad-sent-back", project="", root=str(repo), word=False, output_dir=(repo / "design").as_posix(),
+                 inputs={"srs": {"paths": [now.as_posix()], "candidates": [], "source": "手动选择"}})
+    t.update(results={"sad": {"md": md.as_posix(), "tbd": 0, "summary": "生成了", "conflicts": [
+                 {"item": "超时", "srs": "300 ms", "code": "", "document": "500 ms", "adopted": "300 ms"}]}},
+             feedback=[{"round": 1, "text": "改 3.2 节", "files": [], "time": "2026-12-30T10:00:00+08:00"}], resume_to="revise")
+    s.transition(t, "queued", "human", "验收不通过，第 1 轮意见")
+    ids.append(t["id"])
     return ids
 
 
@@ -525,7 +544,7 @@ def test_only_the_trace_matrix_can_be_made_for_an_srs(server):
     for text in ("系统需求", "系统架构", "软件需求规范 SRS", "软件需求追溯矩阵模板", "追溯矩阵（.xlsx）", "不推断"):
         assert text in body, text
     assert "Word（.docx）" not in body and "范围决定" not in body
-    trace = [i for i in ids if i.startswith("DS-")][-3:-1]        # the last one is the 待验收 task
+    trace = [i for i in ids if i.startswith("DS-")][-5:-3]        # the last three are about the acceptance
     body = get(base + f"/design/{trace[0]}")[1]
     assert "整理追溯关系" in body and "已用" in body and "agent 未在运行" in body
     body = get(base + f"/design/{trace[1]}")[1]
@@ -740,8 +759,25 @@ def test_architecture_and_detailed_design_can_make_only_their_trace_matrix(serve
         assert text in body, text
     srs = next(i for i in ids if i.startswith("DS-") and "srs-done" in get(base + f"/design/{i}")[1])
     body = get(base + f"/design/{srs}")[1]
+    assert re.search(r"data-keep\W{1,8}conflicts", body)                        # a long list scrolls in its own box (2026-12-30)
     assert "需要确认的冲突（1 处）" in body and "app.c:Timeout() 用 500 ms" in body and "1 处待确认" in body
     assert "已有源码目录" in get(base + "/design/new/srs")[1]
+
+
+def test_a_newer_srs_is_said_on_the_page_of_the_architecture_task(server):
+    base, ids, _ = server
+    body = next(b for i in ids if i.startswith("DS-") and "sad-newer-srs" in (b := get(base + f"/design/{i}")[1]))
+    for text in ("软件需求已有新版本", "V0.3 → V0.4：修改 1 条需求，另有 1 个章节有变化", "按新版更新"):
+        assert text in body, text
+
+
+def test_a_document_sent_back_is_at_its_generation_stage_again(server):
+    """User request 2026-12-30: 继续修改 / 按新版更新 stayed at 人工验收, and the old lists looked current."""
+    base, ids, _ = server
+    body = next(b for i in ids if i.startswith("DS-") and "sad-sent-back" in (b := get(base + f"/design/{i}")[1]))
+    at = {n: body.index(n) for n in ("输入检查", "生成架构（第 1 轮修改）", "校验与输出", "人工验收")}
+    assert "current" in body[at["输入检查"]:at["生成架构（第 1 轮修改）"]] and "current" not in body[at["生成架构（第 1 轮修改）"]:at["人工验收"]]
+    assert "这一轮修改之前的清单" in body
 
 
 def test_model_settings_page(server):

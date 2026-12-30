@@ -86,6 +86,14 @@
 **完成后**按提示要求的 JSON 返回：`summary` 这一轮改了什么；`changes` 逐条列出改动（哪份文档、哪一节或哪个编号、改成什么）；
 `not_done` 没有照做的意见及原因；`notes` 其他需要人知道的事。
 
+**重新核对待确认的条目**（任务文件有 `review_items` 时，每一轮都做）：`conflicts` 输入冲突、`proposals` 设计建议、`gaps` 缺口是目前请人确认的清单，
+每项有 `key`，`confirmed` 是人工确认的结果。改完文档后按这一轮的意见、现在的输入和改后的正文逐条核对：
+- 不再成立的，`key` 列进 `conflicts_gone` / `proposals_gone`；仍然存在但说法或采用的写法变了的，写进 `conflicts_changed` / `proposals_changed`
+  （更新后的全部内容）；仍然成立、内容没变的不报，人工确认过的结果会保留。
+- 按验收人的确认改过的冲突，在 `conflicts_changed` 里更新 `adopted`；意见已经定下来、去掉了标记的建议不用报。
+- 新发现的冲突写进 `conflicts_new`；新提出的建议正文加 `【待评审-编号】`（接着用过的最大号），写进 `proposals_new`。
+- `gaps` 返回现在仍然存在的全部缺口。
+
 **本 skill 的补充**：
 - 每个模块一份 `documents` 项；意见只涉及部分模块时，其余模块不动。
 - 源码只读：SWDD 必须与代码一致。意见要求写成与代码不同的行为时不改，写进 `not_done`，说明代码实际怎样。

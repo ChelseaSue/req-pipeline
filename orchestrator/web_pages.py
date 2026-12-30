@@ -100,7 +100,7 @@ def register_pages(backend: Any) -> None:
         ui.page_title(f"{title} · 软件研发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
-        ui.add_body_html(LOG_SCRIPT)
+        ui.add_body_html(LOG_SCRIPT + KEEP_SCRIPT)
         block = next((b for b, tabs in BLOCK_TABS.items() if any(t == active for _, t in tabs)), "tasks")
         # no value: open on wide screens, folded behind the ☰ button below 900 px
         with ui.left_drawer(fixed=True).props("width=224 breakpoint=900 bordered").classes(
@@ -260,7 +260,7 @@ def register_pages(backend: Any) -> None:
                       ).props("unelevated no-caps").classes(f"wb-{kind}")
         return b
 
-    from orchestrator.web_layout import LOG_SCRIPT, register_layout
+    from orchestrator.web_layout import KEEP_SCRIPT, LOG_SCRIPT, register_layout
     layout = register_layout(ui, chip, btn, lambda *a: banner(*a))
     help_icon, step, tile, action_bar = (layout[k] for k in ("help_icon", "step", "tile", "action_bar"))
     submit_button, activity_log, stop_reason = layout["submit_button"], layout["activity_log"], layout["stop_reason"]

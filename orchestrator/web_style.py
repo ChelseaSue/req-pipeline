@@ -189,6 +189,14 @@ a{color:var(--primary)}
 .wb-stage.current.tone-red .name{color:var(--red)} .wb-stage.current.tone-purple .name{color:var(--purple)}
 .wb-stage .note{font-size:12px;color:var(--muted);text-align:center}
 
+/* a list that can get long scrolls in its own box, the page stays short (user request 2026-12-30: 53 conflicts) */
+.wb-scroll{width:100%;max-height:min(600px,65vh);overflow-y:auto;padding-right:12px;display:flex;flex-direction:column;gap:12px;
+  /* a shadow at the edge behind which there is more: the white covers scroll with the content and hide it at the ends */
+  background:linear-gradient(#fff 40%,transparent) top/100% 36px no-repeat local,linear-gradient(transparent,#fff 60%) bottom/100% 36px no-repeat local,
+    linear-gradient(rgba(15,23,42,.16),transparent) top/100% 12px no-repeat scroll,linear-gradient(transparent,rgba(15,23,42,.16)) bottom/100% 12px no-repeat scroll}
+.wb-scroll>*{flex-shrink:0}
+.wb-scroll.lines{max-height:260px;gap:4px}
+
 /* timeline */
 .wb-log{width:100%;max-height:420px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:12px 14px;
   font-size:13px;line-height:1.7;overflow-wrap:anywhere;color:var(--text);background:var(--bg)}

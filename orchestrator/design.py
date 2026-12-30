@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, input_files, placing, projects, quota, srs_check
+from orchestrator import control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.models import run_fields
@@ -112,13 +112,12 @@ INPUTS: dict[str, dict[str, Any]] = {
                   "cats": {"srs": "chip_spec", "sad": "chip_spec"},
                   "multi": True, "exts": (".pdf", ".docx", ".doc", ".md", ".xlsx", ".xls"),
                   "hint": "主控芯片的数据手册、参考手册、安全手册等"},
-    # code in the project: the SAD follows the SRS first and the code where the SRS says nothing (user decision
-    # 2026-12-29, before that the code came first); the SRS follows its requirement documents and the code only fills
-    # in what they leave open (2026-12-28). In both cases the places where the inputs disagree are listed on the task
-    # page (`conflicts`), not in the documents
+    # code in the project only fills in what no input document says, for the SRS (user decision 2026-12-28) and for the
+    # SAD (2026-12-30). Where the inputs disagree is listed on the task page (`conflicts`), not in the documents; the
+    # code is no such input: what it does differently is found by the tests (SWE.5, SWE.6; user decision 2026-12-30)
     "code_root": {"label": "已有源码目录", "docs": ("srs", "sad"), "required": (), "cats": {"sad": "code_root"},
                   "dir": True, "missing_text": "没有代码：按输入文档设计",
-                  "hint": "项目里有代码时自动识别。SRS：以系统需求、TSR、安全机制表为准，代码只补充它们没写明的内容；SAD：以软件需求为准，软件需求没写的按代码。不一致的地方列进冲突清单"},
+                  "hint": "项目里有代码时自动识别。SRS：以系统需求、TSR、安全机制表为准，代码只补充它们没写明的内容；SAD：以软件需求和其他输入文件为准，都没写明的才按代码补充。文档和代码不同的地方由测试发现，不列进冲突"},
     "product_req": {"label": "产品需求", "docs": ("srs", "sad"), "required": (), "cats": {"srs": "product_req", "sad": "product_req"},
                     "multi": True},
     # required for software requirements (user request 2026-12-29); for the architecture the communication matrix is
@@ -934,14 +933,13 @@ def gen_tools_status(kind: str) -> list[tuple[str, bool, str]]:
 
 
 # ------------------------------------------------------------------ the flow
-# where the inputs disagree (user decisions 2026-12-25, 2026-12-29): which one goes first is in the prompt (SRS_FIRST,
-# CODE_SUPPLEMENT); listed on the task page, not in the document, and confirmed one by one at acceptance. item: which one; code: what the code
-# does ("" when the code is not involved); document: what the other documents say; adopted: what the document
-# took and why
+# where the input documents disagree (user decisions 2026-12-25, 2026-12-29): which one goes first is in the prompt
+# (SRS_FIRST, CODE_SUPPLEMENT); listed on the task page, not in the document, and confirmed one by one at acceptance.
+# The code is no such input (2026-12-30): what it does differently is found by the tests. item: which one; document: what
+# the documents say; adopted: what the document took and why. Tasks from before still have `code`: what the code does
 CONFLICTS = {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                                        "required": ["item", "code", "document", "adopted"],
-                                        "properties": {"item": {"type": "string"}, "code": {"type": "string"},
-                                                       "document": {"type": "string"}, "adopted": {"type": "string"}}}}
+                                        "required": ["item", "document", "adopted"],
+                                        "properties": {k: {"type": "string"} for k in ("item", "document", "adopted")}}}
 # what the agent had to suggest because no input says it (user decision 2026-12-29): marked in the text with its number,
 # confirmed one by one at acceptance
 PROPOSALS = {"type": "array", "items": {
@@ -962,8 +960,8 @@ RESULT_SCHEMA = {
 # and which platform it is built on, with the grounds: nobody chose it beforehand (2026-12-29)
 SAD_RESULT_SCHEMA = {**RESULT_SCHEMA, "required": [*RESULT_SCHEMA["required"], "platform"], "properties": {
     **RESULT_SCHEMA["properties"], "platform": {"type": "string"}, "conflicts": {
-    "type": "array", "items": {**CONFLICTS["items"], "required": ["item", "srs", "code", "document", "adopted"],
-                               "properties": {"srs": {"type": "string"}, **CONFLICTS["items"]["properties"]}}}}}
+    "type": "array", "items": {**CONFLICTS["items"], "required": ["item", "srs", "document", "adopted"],
+                               "properties": {k: {"type": "string"} for k in ("item", "srs", "document", "adopted")}}}}}
 TBD_RE = re.compile(r"【TBD")
 SWDD_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -1062,21 +1060,24 @@ def code_roots(task: dict[str, Any]) -> list[str]:
 
 
 SRS_FIRST = ("- 各输入说法不一致时**以软件需求（任务文件 inputs 里 key 为 `srs` 的文件）为准**：HSI、通信矩阵、功能安全设计要求、芯片规格"
-             "说明书、产品需求、代码等和它不同的，正文都按软件需求写。软件需求没写到的，其他输入照常采用（例如 HSI 比软件需求多列了引脚，"
+             "说明书、产品需求等和它不同的，正文都按软件需求写。软件需求没写到的，其他输入照常采用（例如 HSI 比软件需求多列了引脚，"
              "这不算冲突）。\n")
-CODE_SECOND = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：软件需求没写到的内容（组件划分、任务和调度、"
-               "调用关系、内部参数等）**按代码当前的实现写**，其他文档和代码不同时也按代码；代码和软件需求不一致时按软件需求写。\n")
+# SWE.2 designs from its input documents (user decision 2026-12-30, before that the code came right after the SRS)
+SAD_CODE = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：**代码只作补充，不是设计依据**。软件需求和其他输入文件写明的照写，"
+            "不管代码怎么实现；它们都没写明的内容（组件划分、任务和调度、调用关系、内部参数等）才按代码当前的实现写。"
+            "设计和代码不同的地方由后面的测试发现，这里不找、不列、不写。按代码补充了哪些内容，在返回的 `notes` 里按章节各写一句，供评审时核对。\n")
 # An SRS states what is required: the code only fills in what no document specifies.
 CODE_SUPPLEMENT = ("- 工程里有代码（任务文件 inputs 里 key 为 `code_root` 的目录，只读）：**代码只作补充**。需求内容按系统需求（含它引用的规范和"
                    "通信矩阵）、TSR、安全机制表的顺序取，这些文档写明的照写，代码与它不同也不改需求；文档都没写明的参数和判据"
-                   "才按代码补充。代码没有实现的需求照输入文档写，正文不写代码是否实现。\n")
-CONFLICT_RULE = ("- 输入之间有冲突时（代码和文档、文档和文档说法不一致），正文里只写采用的那一种，不写冲突、不写「与某文档不一致」"
+                   "才按代码补充。代码没有实现的需求照输入文档写，正文不写代码是否实现。"
+                   "需求和代码不同的地方由后面的测试发现，这里不找、不列、不写。按代码补充了哪些内容，在返回的 `notes` 里按章节各写一句，供评审时核对。\n")
+CONFLICT_RULE = ("- 输入之间有冲突时（输入文件之间说法不一致，或一份文件自己前后矛盾；代码不算输入文件），正文里只写采用的那一种，不写冲突、不写「与某文档不一致」"
                  "这类话；每一处冲突写进返回的 `conflicts`，验收时由人逐条确认：`item` 哪一项（带需求或组件编号）；"
-                 "`code` 代码怎么实现（带文件和函数，不涉及代码时写空字符串）；`document` 其他文档在哪里怎么写；"
-                 "`adopted` 文档采用了哪一种、为什么（按上面的代码使用规则；文档之间矛盾时采用更具体、和其他输入更一致的一种）。\n")
+                 "`document` 各输入文件在哪里怎么写（带文件名）；"
+                 "`adopted` 文档采用了哪一种、为什么（按系统需求、TSR、安全机制表的先后；同一级互相矛盾时采用更具体、和其他输入更一致的一种）。\n")
 SAD_CONFLICT_RULE = ("- 输入之间有冲突时，正文里只写采用的那一种，不写冲突、不写「与某文档不一致」这类话；**每一处冲突都写进返回的 `conflicts`**，"
-                     "工作台据此输出冲突清单，验收时由人逐条确认：`item` 哪一项（带需求或组件编号）；`srs` 软件需求在哪里怎么写（带编号，"
-                     "软件需求没写到时写空字符串）；`code` 代码怎么实现（带文件和函数，不涉及代码时写空字符串）；`document` 其他文档在哪里怎么写"
+                     "工作台据此输出冲突清单，验收时由人逐条确认。冲突只指输入文件之间的，代码不算输入文件。"
+                     "`item` 哪一项（带需求或组件编号）；`srs` 软件需求在哪里怎么写（带编号，软件需求没写到时写空字符串）；`document` 其他文档在哪里怎么写"
                      "（带文件名，不涉及时写空字符串）；`adopted` 文档采用了哪一种、为什么。软件需求自己前后矛盾、或软件需求没写而其他文档之间"
                      "矛盾时，采用更具体、和其他输入更一致的一种，同样列出。\n")
 
@@ -1090,7 +1091,7 @@ SETTLE_RULE = {
            "- 网络安全、NVM、Bootloader、编码规范这些内容没有单独让用户指定：按 skill 的「设计决定从输入确定」从输入里找，"
            "找到的照写，确实没有依据的才写 TBD。\n",
     "sad": "- 架构平台、产品线复用、调度方式、NVM、资源、看门狗和故障处理、组件接口没有单独让用户指定：按 skill 的「设计决定从输入确定」"
-           "从软件需求、代码、芯片规格说明书等输入里确定，确实没有依据的才写 TBD 或建议方案。**架构平台默认不采用 AUTOSAR**，"
+           "从软件需求、芯片规格说明书等输入文件里确定，都没写明的看代码，确实没有依据的才写 TBD 或建议方案。**架构平台默认不采用 AUTOSAR**，"
            "输入里有依据才采用；结论和依据写进返回的 `platform`。\n"}
 PROPOSAL_RULE = ("- 没有依据、由你提出的建议方案，验收时由人逐条确认：正文直接写成设计结论，不写「建议方案」「待评审」这类话，在这一处的句末加标记"
                  "`【待评审-01】`（编号每条不同，同一条建议出现在几处就用同一个编号；不要加在标题、图、编号列、组件名列和依赖列里）；"
@@ -1136,7 +1137,7 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
                f"转换出的图片在同目录的 {out_names(task, doc)['stem']}_media/，需要的继续引用。\n"
                if (task.get("seeded") or {}).get(doc) and out_md.is_file() else "")
             + ((CODE_SUPPLEMENT if code_roots(task) else "") + CONFLICT_RULE if doc == "srs" else
-               SRS_FIRST + (CODE_SECOND if code_roots(task) else "") + SAD_CONFLICT_RULE)
+               SRS_FIRST + (SAD_CODE if code_roots(task) else "") + SAD_CONFLICT_RULE)
             + (TEMPLATE_RULE if doc_template(task, doc) else "") + SETTLE_RULE[doc] + PROPOSAL_RULE + (NOTE_RULE if task_note(task) else "")
             + "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n"
             + PROGRESS_NOTE + "\n\n"
@@ -1286,7 +1287,6 @@ REVISE_SCHEMA = {
     },
 }
 
-
 def written_docs(task: dict[str, Any]) -> list[dict[str, str]]:
     """The documents the task wrote, which feedback may change: {doc, label, md} (SWDD: one per module; 只生成追溯
     矩阵: its 追溯整理, the matrix is built from it)."""
@@ -1410,13 +1410,14 @@ def write_conflict_list(task: dict[str, Any], path: str | Path) -> None:
     ws.title = "冲突清单"
     items = conflict_items(task)
     ws.append([f"{task['title']} 输入冲突清单"])
-    ws.append([f"任务 {task['id']}　共 {len(items)} 处　采用规则：以软件需求为准；软件需求没写到的，有代码时按代码"])
-    head = (("序号", 6), ("文档", 20), ("冲突项", 28), ("软件需求的写法", 36), ("代码的实现", 36), ("其他文档的写法", 36),
-            ("文档采用", 36), ("人工确认", 14), ("修改意见", 32))
+    ws.append([f"任务 {task['id']}　共 {len(items)} 处　采用规则：以软件需求为准；软件需求没写到的按其他输入文件"])
+    code = any(c["code"] for c in items)             # a list from before 2026-12-30
+    head = (("序号", 6), ("文档", 20), ("冲突项", 28), ("软件需求的写法", 36), *([("代码的实现", 36)] if code else []),
+            ("其他文档的写法", 36), ("文档采用", 36), ("人工确认", 14), ("修改意见", 32))
     ws.append([h for h, _ in head])
     for n, c in enumerate(items, 1):
         said = {"ok": "保持", "change": f"修改（第 {c['applied']} 轮）" if c["applied"] else "需要修改"}.get(c["choice"], "待确认")
-        ws.append([n, c["label"], c["item"], c["srs"], c["code"], c["document"], c["adopted"], said, c["text"]])
+        ws.append([n, c["label"], c["item"], c["srs"], *([c["code"]] if code else []), c["document"], c["adopted"], said, c["text"]])
     if not items:
         ws.append(["", "", "没有发现输入之间的冲突"])
     line = Border(*[Side(style="thin", color="BFC5D2")] * 4)
@@ -1454,7 +1455,18 @@ def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
             "earlier_rounds": [{"round": r["round"], "text": r["text"],
                                 "reply": (r.get("reply") or {}).get("summary", "")} for r in rounds[:-1]],
             "inputs": inputs, "decisions": row_decisions(task), **({"note": note} if note else {}), **{k: v for k, v in forms.items() if v},
+            **({"srs_update": {k: fb["srs_update"][k] for k in ("old", "new", "srs", "old_srs", "changes")}} if fb.get("srs_update") else {}),
+            **({"review_items": review_items.job(fb["before"])} if fb.get("before") else {}),
             **({"ids": projects.id_scheme(task)} if projects.id_ready(task) else {})}
+
+
+def srs_update_prompt(up: dict[str, Any]) -> str:
+    return (f"- **这一轮是软件需求换了新版本（{srs_update.names(up)}）**：按 skill「工作台验收修改模式」里的「按新版软件需求更新」执行，"
+            f"新版 {up['srs']}，原版 {up['old_srs']}，变化清单 {up['changes']}（先读它）。\n"
+            "  - 只改受变化影响的地方：涉及的组件、接口、数据、状态机、时序、资源、需求分配和追溯表，以及引用的软件需求版本。没有受影响的内容、章节结构不动，"
+            "组件 ID 和条目编号不变；新增的组件和条目用没有用过的新编号。\n"
+            "  - 新增的需求都要分配到组件；去掉的需求从组件表、追溯表和正文引用里拿掉；修改的需求逐条核对现有设计是否仍然满足，不满足的改。\n"
+            "  - 其他输入和新版软件需求有新的冲突，仍以软件需求为准。\n")
 
 
 def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
@@ -1472,27 +1484,28 @@ def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
                   "`check_sad_structure.py --template` 核对，这一轮的修改不能带来新的差异，原有的差异不顺手改。\n")
     return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里，按人工验收的第 {fb.get('round', 1)} 轮反馈意见"
             "修改已经生成的文档。\n\n"
-            f"使用 {'、'.join(f'`{s}`' for s in skills)} skill，按其中的「工作台验收修改模式」执行。\n"
+            + f"使用 {'、'.join(f'`{s}`' for s in skills)} skill，按其中的「工作台验收修改模式」执行。\n"
             f"- 任务文件：{job_path.as_posix()}。先读它：`feedback` 是这一轮的意见和附件（附件只读，图片可以直接查看），"
             "`earlier_rounds` 是之前几轮已经处理过的意见，`inputs` / `decisions` / `note`（有时才出现）是生成时用的输入、缺口处理和用户的补充说明，仍然有效。\n"
             f"- 要修改的文档（原地修改）：\n{docs}\n"
-            "- 只改意见涉及的地方，其余内容、章节结构和编号保持不变；意见要求删除的条目按 skill 的规则处理。"
+            + (srs_update_prompt(fb["srs_update"]) if fb.get("srs_update") else "")
+            + "- 只改意见涉及的地方，其余内容、章节结构和编号保持不变；意见要求删除的条目按 skill 的规则处理。"
             "正文里的 `【待评审-编号】` 是等人确认的设计建议：意见没有提到的不要动；意见改了这一处的，按意见写成设计结论并去掉标记。"
             "意见和输入文档或补充说明矛盾、或信息不够时，不要猜：写进 `not_done` 说明原因。\n"
-            + ("- 软件架构文档仍以软件需求为准：其他输入（含代码）和它不同的按软件需求写，它没写到的有代码时按代码写。"
+            + ("- 软件架构文档仍以软件需求为准：其他输入和它不同的按软件需求写，它没写到的按其他输入文件写，都没写明的才按代码补充。"
                "意见明确要求写成和软件需求不一样时照意见改，并在 `changes` 里注明「与软件需求不一致」。\n"
                if task["kind"] in ("sad", "joint") else "")
-            + ("- 工程里有代码（inputs 里的 `code_root`）：SRS 仍按系统需求、TSR、安全机制表的顺序取值，代码只补充这些文档没写明的内容；"
-               "详细设计的逻辑、参数以代码为准。意见明确要求写成和代码不一样时照意见改，"
-               "并在 `changes` 里注明「与代码不一致」。\n" if code_roots(task) else "")
-            + check
+            + ("- 工程里有代码（inputs 里的 `code_root`）：SRS 仍按系统需求、TSR、安全机制表的顺序取值，代码只补充这些文档没写明的内容，"
+               "和代码不同不用注明。\n" if code_roots(task) and "srs" in docs_of(task["kind"]) else "")
+            + check + (review_items.RULE + (review_items.CODE_RULE if task["kind"] != "swdd" else "") if fb.get("before") else "")
             + (f"- SRS 的追溯清单 {side} 随 SRS 同步更新：涉及的需求编号、标题、覆盖关系、状态和 SRS 保持一致。\n" if side else "")
             + f"- 不要修改输入文件和附件，不改上面这些文档以外的文件（文档引用的图片目录{'、上面的追溯清单' if side else ''}除外）；"
             "不渲染图、不生成 Word 和追溯矩阵（工作台随后重新生成）。\n"
             + PROGRESS_NOTE + "\n\n"
             "完成后按要求的 JSON 返回：`summary` 一两句说明这一轮改了什么；`changes` 逐条列出改动"
             "（哪份文档、哪一节或哪个编号、改成了什么）；`not_done` 没有照做的意见及原因，全部照做就给空数组；"
-            "`notes` 其他需要人知道的事，没有就写空字符串。")
+            "`notes` 其他需要人知道的事，没有就写空字符串。"
+            + (review_items.RETURNS if fb.get("before") else ""))
 
 
 def difference_text(head: str, errors: list[str], tail: str = "") -> str:
@@ -1518,10 +1531,11 @@ def fix_context(task: dict[str, Any], job_path: Path) -> str:
 
 def sad_fix_prompt(sad: str, found: list[str], template: str, context: str) -> str:
     return (f"{context}\n\n软件架构设计 `{sad}` 刚写完，和{f'模板 `{template}`' if template else ' skill 的默认结构'}对照有下面 "
-            f"{len(found)} 处差异。使用 `sad-generator` skill 的规则逐条改好：\n"
+            f"{len(found)} 处差异（含需求追溯）。使用 `sad-generator` skill 的规则逐条改好：\n"
             + "\n".join(f"{i}. {x}" for i, x in enumerate(found, 1))
             + "\n\n要求：\n"
-            "- 只调整章节、标题、顺序和表格的列，已有内容不丢：合在一起写的按模板的小节分开；位置不对的整节移过去；"
+            "- 需求追溯的问题：按软件需求把需求分配到真正实现它的组件，设计里没有对应内容的先补设计；不能只在表里填一个组件。\n"
+            "- 结构的差异：只调整章节、标题、顺序和表格的列，已有内容不丢：合在一起写的按模板的小节分开；位置不对的整节移过去；"
             "表缺列就补上并按输入填写，没有依据的写【TBD-待补充：…】，原来多出的列（组件ID、依赖、实现需求等）保留。\n"
             f"- {srs_check.BY_THE_TEMPLATE}\n"
             "- 组件ID 和条目编号不变；章节号变了，正文和追溯矩阵里引用的章节号一起改。\n"
@@ -1814,6 +1828,8 @@ class DesignFlow(quota.Pausable):
         except Exception as e:                         # docconv.ConversionError, an unreadable file
             self._fail(task, step, f"输出位置已有 Word 文档，但转换成 Markdown 失败：{e}")
             return
+        srs_update.keep(task, d)
+        self.store.save(task)
         md_before = quota.state(self.runs, did, "md_before",
                                 (Path(out_dir(task, doc)) / out_names(task, doc)["md"]).is_file())
         job_path = d / f"{doc}_job.json"
@@ -2052,6 +2068,9 @@ class DesignFlow(quota.Pausable):
         sad = next((Path(x["md"]) for x in docs if x["doc"] == "sad"), None)
         sad_before = text("sad_before", sad)
         d = self.runs / did
+        if not is_trace(task["kind"]) and "before" not in fb:      # once per round: a retry starts from the same lists
+            fb["before"] = review_items.snapshot(task)
+            self.store.save(task)
         job_path = d / f"revise_job.{fb['round']}.json"
         job_path.write_text(json.dumps(build_revise_job(task), ensure_ascii=False, indent=2), encoding="utf-8")
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
@@ -2059,7 +2078,8 @@ class DesignFlow(quota.Pausable):
         workdir = d if is_trace(task["kind"]) else Path(out_dir(task, docs_of(task["kind"])[0]))
         images = [f for f in fb.get("files") or [] if Path(f).suffix.lower() in IMAGE_EXTS and Path(f).is_file()]
         res = self._call(task, step, docs[0]["doc"] if docs[0]["doc"] in DOC_SKILL else "srs", job_path,
-                         d / f"{step}.{n}", prompt=revise_prompt(task, job_path), schema=REVISE_SCHEMA,
+                         d / f"{step}.{n}", prompt=revise_prompt(task, job_path),
+                         schema=review_items.schema(REVISE_SCHEMA, fb["before"]) if fb.get("before") else REVISE_SCHEMA,
                          workdir=workdir, images=images)
         task = self.store.load(did)
         self._ran(task, res, {"step": step, "round": fb["round"], "agent": "agent1", "started_at": started,
@@ -2075,6 +2095,9 @@ class DesignFlow(quota.Pausable):
         data = res.data or {}
         task["feedback"][-1]["reply"] = {k: data.get(k) or ([] if k in ("changes", "not_done") else "")
                                          for k in ("summary", "changes", "not_done", "notes")}
+        update = fb.get("srs_update")
+        if fb.get("before"):
+            task["feedback"][-1]["reply"]["items"] = review_items.merge(task, fb["before"], data, fb["round"])
         if srs_before:
             self.store.save(task)
             task = self._settle_srs(task, step, job_path, srs_before)
@@ -2082,15 +2105,18 @@ class DesignFlow(quota.Pausable):
                 return
         if sad_before:
             self.store.save(task)
-            task = self._settle_sad(task, step, job_path, sad_before)
+            task = self._settle_sad(task, step, job_path, sad_before, update["srs"] if update else "")
             if task is None:
                 return
+        if update:                                    # only now: a round that failed or was stopped changes nothing here
+            task["srs_used"] = {"file": update["new_srs"], "version": update["new"]}
         if is_trace(task["kind"]):                    # the IDs are looked up in their documents again
             src = task["results"][TRACE_KINDS[task["kind"]]]
             src["source_warnings"] = check_trace_source(Path(src["trace_source"]), task.get("inputs") or {},
                                                         task["kind"])
+        task["feedback"][-1].pop("before", None)      # taken over: only a round that starts again needs it
         self.store.transition(task, "export", "orchestrator",
-                              f"已按第 {fb['round']} 轮意见修改：{data.get('summary', '')}".rstrip("："))
+                              f"已按{'新版软件需求' if update else '第 ' + str(fb['round']) + ' 轮意见'}修改：{data.get('summary', '')}".rstrip("："))
 
     def _call(self, task: dict[str, Any], step: str, doc: str, job_path: Path, log_base: Path, *,
               prompt: str = "", schema: dict[str, Any] | None = None, workdir: Path | None = None,
@@ -2277,6 +2303,8 @@ class DesignFlow(quota.Pausable):
         if any(c["choice"] in ("ok", "hold") and not c["written"] for c in props):
             raise ActionError("设计建议的确认结果还没有写进文档：请点「提交确认」，重新输出后再验收")
         edited, _ = self._take_edits(task)
+        newer = self.srs_news(task)
+        newer = newer if newer and newer["changes"] else None
         self._list_conflicts(task)
         problems = self._place(task) if placing.folder(task, self.project(task)) else []
         problems = problems or self._publish(task)
@@ -2300,6 +2328,8 @@ class DesignFlow(quota.Pausable):
             done += f"；已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + (pub.get("push_note") or "")
         elif pub.get("files"):
             done += "；内容和开发分支里的一样，没有新提交"
+        if newer:
+            done += f"；软件需求已有新版本（{srs_update.names(newer)}），文档仍按原来的版本"
         done += "".join("；" + n for n in (task.get("work") or {}).get("sync") or [])
         if pub.get("registered"):
             done += "；已登记到项目信息：" + "、".join(pub["registered"])
@@ -2360,8 +2390,37 @@ class DesignFlow(quota.Pausable):
         self.store.save(task)
         return self.feedback(did, text)
 
+    def srs_news(self, task: dict[str, Any]) -> dict[str, Any] | None:
+        """软件需求已有新版本 (srs_update.state); None too when git cannot say."""
+        try:
+            return srs_update.state(task, self.project(task))
+        except (OSError, gitops.GitError):
+            return None
+
+    def update_srs(self, did: str, note: str = "") -> str:
+        """按新版更新 (user request 2026-12-30): the SRS now on the development branch replaces the one in the task's
+        worktree, and a round of changes takes the document on from it, only where the SRS changed."""
+        task = self.store.load(did)
+        if task["status"] != "review":
+            raise ActionError(f"{did} 不在待验收状态")
+        news = self.srs_news(task)
+        if not news or not news["changes"]:
+            raise ActionError("软件需求没有新版本：开发分支上的内容和这份架构文档用的一样"
+                              + ("（项目文件夹里的修改还没有提交）" if news else ""))
+        try:
+            srs_update.bring_in(task, news)
+        except gitops.GitError as e:
+            raise ActionError(f"新版软件需求没有取到临时工作目录：{e}") from e
+        self.store.save(task)
+        update = {"old": news["old"], "new": news["new"], "srs": task["inputs"]["srs"]["paths"][0]}
+        text = (f"软件需求已更新（{srs_update.names(news)}）：{srs_update.summary(news['changes'])}。"
+                "按新版软件需求更新软件架构文档，只改受影响的部分。" + (f"\n{note.strip()}" if note.strip() else ""))
+        files = [(srs_update.CHANGES, srs_update.report(news)), (srs_update.OLD, news["old_text"]), (srs_update.NEW, news["new_text"])]
+        self.feedback(did, text, [(n, t.encode("utf-8")) for n, t in files], update=update)
+        return f"已提交按新版软件需求更新（{srs_update.names(news)}），排队修改"
+
     def feedback(self, did: str, text: str, files: list[tuple[str, bytes]] | None = None,
-                 word: list[Path] | None = None) -> str:
+                 word: list[Path] | None = None, update: dict[str, Any] | None = None) -> str:
         """验收不通过 with feedback (user request 2026-12-25): the text and its files (runs/<编号>/feedback/<轮>/) go to
         the agent, which changes the documents in place; the task goes back into the queue for that. What the person
         changed by hand in the project folder is the text the agent starts from; a changed Word file (`word`: already
@@ -2394,9 +2453,12 @@ class DesignFlow(quota.Pausable):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
             saved.append(p.as_posix())
-        rounds.append({"round": n, "text": text, "files": saved, "time": now_iso()})
+        if update:
+            at = {Path(p).name: p for p in saved}
+            update = {**update, "changes": at[srs_update.CHANGES], "old_srs": at[srs_update.OLD], "new_srs": at[srs_update.NEW]}
+        rounds.append({"round": n, "text": text, "files": saved, "time": now_iso(), **({"srs_update": update} if update else {})})
         task.pop("accept_error", None)
-        self._go(task, "revise", f"验收不通过，第 {n} 轮意见" + (f"（附件 {len(saved)} 个）" if saved else "")
+        self._go(task, "revise", (f"按新版软件需求更新，第 {n} 轮" if update else f"验收不通过，第 {n} 轮意见") + (f"（附件 {len(saved)} 个）" if saved else "")
                  + f"：{text[:80]}")
         return f"已提交第 {n} 轮意见，排队按意见修改"
 
@@ -2617,13 +2679,15 @@ class DesignFlow(quota.Pausable):
         stopped = self._stopped(task, step, discard=True) or self._out_of_quota(task, step, res)
         return task, stopped, dict(res.data or {}) if res.ok and not stopped else None
 
-    def _settle_sad(self, task: dict[str, Any], step: str, job_path: Path, before: str = "") -> dict[str, Any] | None:
+    def _settle_sad(self, task: dict[str, Any], step: str, job_path: Path, before: str = "", srs: str = "") -> dict[str, Any] | None:
         """The structure of the SAD just written, compared with the template and what differs given back to the agent
-        (user request 2026-12-29); after a revision only what it brought in. Returns the task, None when it was
-        stopped."""
+        (user request 2026-12-29); after a revision only what it brought in. After an update to a new SRS (`srs`) also
+        what the traceability to it lacks: all of it, a new requirement nobody took up is not an old problem.
+        Returns the task, None when it was stopped."""
         did, md = task["id"], Path(((task.get("results") or {}).get("sad") or {}).get("md") or "")
-        if not md.is_file() or not sad_structure_applies(task) or (before and (
-                not doc_template(task, "sad") or md.read_text(encoding="utf-8", errors="replace") == before)):
+        shape = sad_structure_applies(task) and not (before and (
+            not doc_template(task, "sad") or md.read_text(encoding="utf-8", errors="replace") == before))
+        if not md.is_file() or not (shape or srs):
             return task
         old = self.runs / did / "sad_before.md"
         if before:
@@ -2635,7 +2699,14 @@ class DesignFlow(quota.Pausable):
             task, stopped, data = self._fix(task, step, "sad", job_path, k, sad_fix_prompt(
                 md.as_posix(), found, doc_template(task, "sad"), fix_context(task, job_path)))
             return data
-        done = srs_check.settle(lambda: self._sad_gate(task, md, old if before else None).get("errors"), fix)
+
+        def check() -> list[str] | None:
+            found = self._sad_gate(task, md, old if before else None).get("errors") if shape else []
+            if srs:
+                found = (found or []) + srs_update.trace_errors(*self.scripts.run(
+                    "sad-generator", "trace_check.py", ["--srs", srs, "--sad", str(md), "--reverse", "--json"]))
+            return found
+        done = srs_check.settle(check, fix)
         if stopped:
             return None
         task["results"]["sad"]["autofix"] = {**done, **fix_failure(task)}

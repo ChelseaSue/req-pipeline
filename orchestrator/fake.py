@@ -139,7 +139,9 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
                          encoding="utf-8")
             changes.append(f"{d['label']}：按意见修改（假）")
         return AgentResult(ok=True, attempts=1, duration_s=1.0, logs=[], data={
-            "summary": f"（假）按第 {job['round']} 轮意见修改", "changes": changes, "not_done": [], "notes": ""})
+            "summary": f"（假）按第 {job['round']} 轮意见修改", "changes": changes, "not_done": [], "notes": "",
+            **({**{f"{k}_{x}": [] for k in ("conflicts", "proposals") for x in ("gone", "changed", "new")},
+                "gaps": job["review_items"]["gaps"]} if job.get("review_items") else {})})
     if job["doc"] == "srs_trace":                  # 只生成追溯矩阵: the 追溯整理 of one requirement
         md = Path(job["output"]["md"])
         md.write_text("\n".join([

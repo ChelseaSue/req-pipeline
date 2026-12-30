@@ -121,9 +121,14 @@ def test_with_code_in_the_project_the_documents_follow_it_and_the_conflicts_are_
     # the requirement documents decide what an SRS says; the code only fills in what they leave open
     assert "代码只作补充" in prompt and "以代码当前的实现为准" not in prompt
     assert "`conflicts`" in prompt and "验收时由人逐条确认" in prompt
-    # an architecture follows the SRS, with or without code; the code decides what the SRS leaves open (2026-12-29)
+    assert "代码不算输入文件" in prompt and "`code`" not in prompt and "按代码补充了哪些内容" in prompt        # 2026-12-30
+    # an architecture follows its input documents, with or without code; the code only fills in what none of them says, and
+    # a design the code does not follow is for the tests to find, not a conflict (user decision 2026-12-30)
     sad = dz.gen_prompt(t, "sad", tmp_path / "job.json")
     assert "以软件需求" in sad and "按代码当前的实现写" in sad and "以代码当前的实现为准" not in sad and "`srs` 软件需求" in sad
+    assert "代码只作补充，不是设计依据" in sad and "代码不算输入文件" in sad and "`code`" not in sad and "其他文档和代码不同时也按代码" not in sad
+    for s in (dz.SAD_RESULT_SCHEMA, dz.RESULT_SCHEMA):
+        assert "code" not in s["properties"]["conflicts"]["items"]["properties"]
     t["inputs"]["code_root"] = {"paths": [], "candidates": [], "source": ""}     # a person removed it
     assert "代码只作补充" not in dz.gen_prompt(t, "srs", tmp_path / "job.json")
     sad = dz.gen_prompt(t, "sad", tmp_path / "job.json")
@@ -131,8 +136,7 @@ def test_with_code_in_the_project_the_documents_follow_it_and_the_conflicts_are_
     row = next(r for r in dz.gap_rows(t) if r["key"] == "code_root")
     assert row["choice"] == "na" and row["text"] == "没有代码：按输入文档设计"
 
-    conflict = {"item": "SWR-001 超时", "code": "app.c:Timeout() 用 500 ms", "document": "系统需求 SR-01-001 写 300 ms",
-                "adopted": "按代码写"}
+    conflict = {"item": "SWR-001 超时", "document": "系统需求 SR-01-001 写 300 ms，系统架构 SA-2 写 500 ms", "adopted": "300 ms，按系统需求"}
 
     def runner(agent, spec, prompt, **kw):
         res = fake_design_runner(agent, spec, prompt, **kw)

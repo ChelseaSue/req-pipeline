@@ -27,9 +27,22 @@ document.addEventListener('scroll',e=>{const b=e.target;if(b.classList&&b.classL
   b.dataset.free=(b.scrollHeight-b.scrollTop-b.clientHeight>30)?'1':''},true);
 new MutationObserver(()=>{for(const b of document.querySelectorAll('.wb-log'))if(!b.dataset.free)b.scrollTop=b.scrollHeight})
   .observe(document.documentElement,{childList:true,subtree:true})})()</script>"""
+# a .wb-scroll drawn again (its page part was redrawn after 提交确认) stands where the person had scrolled it to
+KEEP_SCRIPT = """<script>(()=>{const at={};
+document.addEventListener('scroll',e=>{const b=e.target;if(b.dataset&&b.dataset.keep&&b.dataset.set)at[b.dataset.keep]=b.scrollTop},true);
+new MutationObserver(()=>{for(const b of document.querySelectorAll('.wb-scroll[data-keep]:not([data-set])'))
+  {b.dataset.set='1';b.scrollTop=at[b.dataset.keep]||0}})
+  .observe(document.documentElement,{childList:true,subtree:true})})()</script>"""
 
 
 def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) -> dict[str, Any]:
+    def scroll_box(key: str, lines: bool = False) -> Any:
+        """A box for a list that can get long: only as high as its content, from a limit on it scrolls. `key` names the
+        list on its page; `lines`: one-line remarks, a lower box."""
+        box = ui.element("div").classes("wb-scroll" + (" lines" if lines else ""))
+        box.props.update({"data-keep": key, "tabindex": "0"})
+        return box
+
     def help_icon(text: str) -> None:
         """An explanation behind a ? next to a label or a title."""
         if text:
@@ -292,4 +305,4 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
     return dict(help_icon=help_icon, step=step, group=group, item=item, file_text=file_text, file_line=file_line,
                 ask_version=ask_version, out_file=out_file, tile=tile, action_bar=action_bar, id_line=id_line,
                 submit_button=submit_button, ask_uncommitted=ask_uncommitted, activity_log=activity_log, stop_reason=stop_reason,
-                paused_banner=paused_banner)
+                paused_banner=paused_banner, scroll_box=scroll_box)

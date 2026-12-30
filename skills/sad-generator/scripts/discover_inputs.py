@@ -10,10 +10,9 @@ memory map, NVM data dictionary, interrupt/task partitioning, watchdog strategy,
 contracts, deployment view — are design DECISIONS that usually live in no file yet; those are not
 detectable by a directory scan, so they're surfaced by references/input-checklist.md, not here.
 
-A `code_root` hit matters more than the other optional categories: it means the project already has
-code, so the SAD must be reconciled against it (workflow step 4.5) rather than derived from the SRS
-alone. A SAD written without that reconciliation is wrong the day it ships, and wrong invisibly —
-every chapter present, traceability 100%, and none of it matching the codebase.
+A `code_root` hit is supplementary information only (workflow step 4.5): the SAD follows its input
+documents, and the code fills in what none of them says. Where the design and the code differ is for
+the tests to find (SWE.5 / SWE.6), not for the SAD.
 
 This only locates and buckets files (it does NOT read contents). Output is human-readable plus a JSON
 block (after the marker line) so the caller can parse it if useful.
@@ -60,8 +59,8 @@ CATEGORIES = [
 EXPECTED = {
     "srs":          ("软件需求规范 SRS（主输入）", "必需：SAD 的主输入，逐条软件需求由此派生架构并追溯"),
     "code_root":    ("已有代码根（棕地项目）",
-                     "找到即说明这是棕地项目：第 4.5 步架构对账必做，否则文档从第一版起就与代码漂移；"
-                     "找不到则按绿地项目从 SRS 正向推导"),
+                     "可选：输入文件都没写明的内容（组件划分、任务周期、接口等）按代码补充，见第 4.5 步；"
+                     "设计仍以输入文件为依据，和代码不同的地方留给测试发现"),
     "chip_spec":    ("芯片规格说明书", "必需：主控芯片的数据手册 / 参考手册 / 安全手册，补主频、Flash / RAM 容量与地址、内存映射、中断与看门狗、外设能力与限制"),
     "sad_template": ("软件架构设计规格说明书模板", "可选：给了就按它的章节、标题和表头写，出 Word 时用它的封面和样式（.doc 会自动转 .docx）；不给按默认结构和内置版式"),
     "sad_trace_template": ("软件架构追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
