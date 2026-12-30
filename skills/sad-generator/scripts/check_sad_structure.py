@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docx_builder import parse_table_block, split_history, split_title  # noqa: E402
 from sad_spec import Match, SpecError, bare, columns, headed, load, parse, same, slip  # noqa: E402
-from template_shell import asks, lacking, unwritten  # noqa: E402
+from template_shell import asks, copied, copied_note, lacking, unwritten  # noqa: E402
 from template_spec import norm  # noqa: E402
 
 
@@ -70,6 +70,9 @@ def check(text: str, spec: dict, strict: bool) -> dict:
                 errors.append(f"章节「{named(j)}」的位置与模板不同，应在" + (f"「{tpl[above]['title']}」下" if above >= 0 else "一级章节"))
             if strict:
                 compare(i, j)
+                found = copied(s, secs[j]["lines"])
+                if found:
+                    notes.append(copied_note(named(j), found))
             if s.get("new"):
                 lines = [x for k in range(len(secs)) if k != j and inside(k, j) for x in (secs[k]["title"], *secs[k]["lines"])]
                 why = unwritten(s, secs[j]["lines"], lines, bool(kids))

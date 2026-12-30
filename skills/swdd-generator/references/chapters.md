@@ -1,5 +1,8 @@
 ## 各章节详细要求
 
+以下是没有给模板时的默认写法。用户给了模板时以模板的编写要求、表头和语言为准（[export.md](export.md) 的「模板优先」），这里只补模板没说清的地方。
+示例里的产品名、文件名、数值都要换成本项目的。
+
 ### 1.1 Purpose（目的）
 
 模板格式（`{模块名}` 替换为实际模块名）：
@@ -9,14 +12,14 @@ The purpose of this document is to explain the results of detailed design of {�
 
 ### 1.2 Scope（范围）
 
-固定格式：
+默认写法：
 ```
-This strategy is applicable to the detailed design of BBS_P519_V436 project software, including the unit design of all software in all stage.
+This strategy is applicable to the detailed design of {项目名} project software, including the unit design of all software in all stage.
 ```
 
 ### 1.3 Reader（读者）
 
-固定格式，使用编号列表：
+默认写法，使用编号列表：
 ```
 1) Software developers
 2) Software Testers
@@ -30,8 +33,8 @@ This strategy is applicable to the detailed design of BBS_P519_V436 project soft
 ```
 | No. | References | Version |
 |-----|------------|---------|
-| 1 | BBS_P519_V436 project BBS product software requirement specification | Latest version |
-| 2 | BBS_P519_V436 project BBS product software architecture design specification | Latest version |
+| 1 | {软件需求规格说明书的文件名} | {版本} |
+| 2 | {软件架构设计规格说明书的文件名} | {版本} |
 ```
 
 ### 1.5 Terminology and Abbreviation（术语和缩写）
@@ -42,7 +45,7 @@ This strategy is applicable to the detailed design of BBS_P519_V436 project soft
 ```
 | NO. | Terms | Definition |
 |-----|-------|------------|
-| 1 | BBS | Battery Backed-up System |
+| 1 | {本模块用到的术语} | {定义} |
 | 2 | LIN | Local Interconnect Network |
 ```
 
@@ -219,7 +222,7 @@ Main technical points and implementation methods of the {模块名} module:
 
 固定内容：
 ```
-Reference to "BBS_SPA3 Calibration Parameter Table"
+Reference to "{标定参数表的文件名}"
 ```
 
 ---

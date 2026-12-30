@@ -19,6 +19,7 @@ SHARED = {
     "render_diagrams.py": ("srs-generator", "sad-generator"),
     "extract_docx.py": ("srs-generator", "sad-generator"),
     "docx_builder.py": ("srs-generator", "sad-generator"),
+    "figure_scene.py": ("srs-generator", "sad-generator"),
     "template_shell.py": ("srs-generator", "sad-generator", "swdd-generator"),
     "doc_names.py": ("srs-generator", "sad-generator", "swit"),
     "trace_common.py": ("srs-generator", "sad-generator", "swdd-generator"),

@@ -2,7 +2,7 @@
 
 A chosen template is the shell: its cover, revision pages, contents and styles stay, its example body goes, the generated
 body comes in with its heading styles. The SRS and the SAD adapt to the template's structure (tests/test_srs_template_spec.py,
-tests/test_sad_template_spec.py); the SWDD keeps its own, aligned with 软件详细设计规格说明书 V1.4: a template without its
+tests/test_sad_template_spec.py); the SWDD keeps its own, laid out by swdd_layout.py: a template without its
 chapters is refused with exit code 3, what differs otherwise is named. The templates here are synthetic (the real ones are company documents and never go into the repository)."""
 import subprocess
 import sys
@@ -84,7 +84,7 @@ def test_the_check_accepts_the_aligned_form_and_refuses_another(tmp_path):
         r = run(shell, "--check", kind, form(tmp_path / f"{kind}.docx", kind))
         assert r.returncode == 0 and '"ok": true' in r.stdout, r.stdout + r.stderr
     r = run(shell, "--check", "swdd", tmp_path / "srs.docx")
-    assert r.returncode == 3 and "软件详细设计规格说明书 V1.4" in r.stdout and "概述" in r.stdout
+    assert r.returncode == 3 and "软件详细设计规格说明书" in r.stdout and "组件设计" in r.stdout
 
 
 @pytest.mark.parametrize("skill,kind", [("srs-generator", "srs"), ("sad-generator", "sad")])
@@ -126,7 +126,7 @@ def test_a_template_the_srs_cannot_adapt_to_is_refused_with_exit_code_3(tmp_path
     assert r.returncode == 3 and "功能需求" in r.stderr and not (tmp_path / "x.docx").exists()
 
 
-def test_swdd_on_the_template_keeps_its_structure_and_takes_the_forms_own_heading_styles(tmp_path):
+def test_swdd_on_the_template_takes_its_chapters_and_its_own_heading_styles(tmp_path):
     mod = tmp_path / "swdd" / "SWC_X"
     (mod / "img").mkdir(parents=True)
     (mod / "SWC_X_Software_Detailed_Design.md").write_text(
@@ -144,9 +144,45 @@ def test_swdd_on_the_template_keeps_its_structure_and_takes_the_forms_own_headin
     assert deeper.style.name == "HR标题2"                   # not the built-in Heading 3, bigger than the chapters
     chapter = next(p for p in d.paragraphs if p.style.name == "HR标题1")
     assert all(r.bold for r in chapter.runs if r.text.strip())   # the form's direct bold, not in its style
-    assert not any("示例" in t for t in texts)
+    assert not any("示例正文" in t for t in texts if "TBD" not in t)
     notes = [x for x in r.stdout.splitlines() if x.startswith("  - ")]
-    assert any("比 V1.4 多出小节「概述示例小节」" in x for x in notes) and any("没有小节「目的」" in x for x in notes)
+    assert any("模板的小节「概述示例小节」SWDD 里没有" in x for x in notes) and any("模板没有小节「目的」，保留在" in x for x in notes)
     r = run(SKILLS / "swdd-generator" / "scripts" / "md_to_docx.py", "--swdd-root", tmp_path / "swdd",
             "--template", form(tmp_path / "srs.docx", "srs"), "SWC_X")
-    assert r.returncode == 3 and "软件详细设计规格说明书 V1.4" in r.stderr
+    assert r.returncode == 3 and "组件设计" in r.stderr
+
+
+def test_the_swdd_is_laid_out_in_the_order_columns_and_rows_of_the_template(tmp_path):
+    """User request 2026-12-30: the template decides. The Markdown keeps the numbers the other scripts read."""
+    import importlib.util
+    import sys as s
+    folder = str(SKILLS / "swdd-generator" / "scripts")
+    s.path.insert(0, folder)
+    try:
+        spec = importlib.util.spec_from_file_location("swdd_layout", Path(folder) / "swdd_layout.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+    finally:
+        s.path.remove(folder)
+
+    def part(title, *tables):
+        return {"title": title, "guide": ["说明这一节"], "pictures": 0, "parts": [],
+                "tables": [{"rows": t[:1], "all": t, "samples": []} for t in tables]}
+    chapters = [{**part("概述"), "parts": [part("范围")]},
+                {**part("YY组件设计"), "parts": [
+                    part("动态行为"), part("变量定义", [["数据类型 Type", "名称 Name", "描述 Description"]]), part("配置项设计"),
+                    part("F()单元设计", [["Service name", "F"], ["函数原型", "x"], ["返回值", "x"], ["注意事项", "x"]])]},
+                part("ZZ组件设计")]
+    md = ("# T\n\n## 1 Overview\n\n### 1.2 Scope\n\n见 2.7.1 和 2.5。V2.7.1 不是章节号。\n\n## 2 Btn\n\n### 2.5 Data Design\n\n"
+          "| Name | Type | Range | Description |\n|---|---|---|---|\n| a | uint8 | 0-1 | 标志 |\n\n### 2.6 Dynamic Behavior\n\n图。\n\n"
+          "### 2.7 External Function\n\n#### 2.7.1 Run\n\n| Attribute | Value |\n|---|---|\n| Prototype | `static uint8 Run(void)` |\n| Unit ID | U1 |\n\n"
+          "## 3 Appendix\n\n原因。\n").replace("## 2 Btn", "## 2 Btn Component Design")
+    text, notes = m.lay_out(md, "Btn", chapters, lambda a, b: a == b)
+    heads = [x for x in text.splitlines() if x.startswith("#")]
+    assert heads == ["# T", "## 1 概述", "### 1.1 范围", "## 2 Btn组件设计 Btn Component Design", "### 2.1 动态行为", "### 2.2 变量定义",
+                     "### 2.3 配置项设计", "### 2.4 Run()单元设计 Run() Unit Design", "## 3 Appendix"]
+    assert "见 2.4 和 2.5。V2.7.1 不是章节号" in text or "见 2.4 和 2.2。V2.7.1 不是章节号" in text
+    assert "| 数据类型 Type | 名称 Name | 描述 Description | Range |" in text and "| uint8 | a | 标志 | 0-1 |" in text
+    for x in ("| Service name | Run |", "| 函数原型 | `static uint8 Run(void)` |", "| 返回值 | uint8 |", "| 注意事项 | 【TBD-待补充：注意事项】 |", "| Unit ID | U1 |", "原因。"):
+        assert x in text, x
+    assert any("配置项设计" in x for x in notes) and "函数的表缺少模板的行「注意事项」：Run" in notes and any("模板没有章节「Appendix」" in x for x in notes)

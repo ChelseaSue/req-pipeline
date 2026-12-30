@@ -54,7 +54,7 @@ EXPECTED = {
     "comm_matrix": ("通信矩阵 (CAN/LIN)", "可选：补 3.5 通讯管理、3.6 逐信号映射、COM 模块 I/O"),
     "peripheral":  ("外设参数/硬件需求规格", "可选：补各 I/O 的范围/单位/来源目标"),
     "hw_arch":     ("硬件架构框图", "可选：嵌入系统/硬件框图（vsdx 自动转 PNG）"),
-    "schematic":   ("原理图", "可选：参考"),
+    "schematic":   ("原理图", "可选：核对引脚和信号名；HSI 借用自其他项目时必须有"),
 }
 
 DOC_EXTS = {".docx", ".doc", ".xlsx", ".xls", ".pdf", ".vsdx", ".md"}

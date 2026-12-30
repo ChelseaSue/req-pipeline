@@ -252,8 +252,13 @@ def test_the_swdd_names_what_its_template_has_otherwise(tmp_path):
     d.add_paragraph("配置说明", style="Heading 1")
     d.save(tmp_path / "t.docx")
     out = run("template_diff.py", tmp_path / "t.docx", skill="swdd-generator").stdout
-    for x in ("多出章节「配置说明」", "小节「静态框图」在模板里改为「静态结构框图」", "没有小节「单元接口」", "表头与 V1.4 不同：多了 圈复杂度，没有 外部函数/内部函数"):
-        assert x in out, (x, out)
+    assert out.strip() == "模板有章节「配置说明」，SWDD 要按它的编写说明补写"
+    md = tmp_path / "m.md"
+    md.write_text("# Btn\n\n## 1 Overview\n\n## 2 Btn Component Design\n\n### 2.4 Static Diagram\n\n#### 2.4.2 Component Overview Table\n\n"
+                  "| Component ID | Unit ID | Unit name |\n|---|---|---|\n| Btn | 1 | F |\n\n## 3 Appendix\n\n## 4 配置说明\n\n有内容。\n", encoding="utf-8")
+    r = run("template_diff.py", tmp_path / "t.docx", "--check", md, skill="swdd-generator")
+    assert r.returncode == 1
+    assert any("「2.4 Static Diagram」的表缺少模板的列 圈复杂度" in e for e in json.loads(r.stdout)["errors"]), r.stdout
 
 
 def errors_of(md: Path, tpl: Path) -> list[str]:
@@ -311,8 +316,8 @@ def swdd_template(path: Path) -> Path:
     return path
 
 
-def test_the_swdd_writes_what_its_template_has_besides_v14(tmp_path):
-    """User request 2026-12-30: a section at the end of its V1.4 chapter, a chapter behind the last one."""
+def test_the_swdd_writes_what_its_template_has_besides_the_skills_own_sections(tmp_path):
+    """User request 2026-12-30: a section at the end of its chapter, a chapter behind the last one."""
     tpl, md = swdd_template(tmp_path / "t.docx"), tmp_path / "m.md"
     added = json.loads(run("template_diff.py", tpl, "--added", skill="swdd-generator").stdout)["added"]
     assert [(a["chapter"], a["title"]) for a in added] == [("组件设计", "资源占用Resource Usage"), ("", "配置说明Configuration")]
@@ -334,4 +339,30 @@ def test_the_swdd_writes_what_its_template_has_besides_v14(tmp_path):
     out = subprocess.run([sys.executable, "-X", "utf8", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import template_diff as t; "
                           "print('\\n'.join(t.differences(sys.argv[2], None, open(sys.argv[3], encoding='utf-8').read())))",
                           str(SKILLS / "swdd-generator" / "scripts"), str(tpl), str(md)], capture_output=True, text=True, encoding="utf-8").stdout
-    assert "多出小节「资源占用Resource Usage」，SWDD 写在 2.9" in out and "多出章节「配置说明Configuration」，SWDD 写在 4" in out, out
+    assert "小节「资源占用Resource Usage」，SWDD 写在 2.9" in out and "有章节「配置说明Configuration」，SWDD 写在 4" in out, out
+
+
+def test_examples_are_told_from_what_a_template_asks_for(tmp_path):
+    """User request 2026-12-30: an example shows which aspects to write about and in what form; it is never content."""
+    tpl = template(tmp_path / "t.docx", [
+        (1, "引言Introduction"), (1, "架构设计Architectural Design"), (1, "软件组件Software Components"),
+        (1, "诊断覆盖设计Diagnostic Coverage", ["故障Fault", "检测机制Mechanism"], "列出并描述诊断约束。例子有:")])
+    d = docx.Document(tpl)
+    lead = next(p for p in d.paragraphs if p.text.endswith("例子有:"))
+    for text in reversed(("摄像头断线的检测", "下表列出每个故障的检测机制")):
+        lead._p.addnext(d.add_paragraph(text)._p)
+    row = d.tables[-1].add_row().cells
+    row[0].text, row[1].text = "摄像头断线", "比较采样电压"
+    d.save(tpl)
+    shown = run("sad_spec.py", "show", tpl).stdout
+    for x in ("示例：摄像头断线的检测", "要求：下表列出每个故障的检测机制", "示例行：摄像头断线 | 比较采样电压", "不照搬"):
+        assert x in shown, (x, shown)
+    md = tmp_path / "b.md"
+    base = draft(tmp_path / "a.md").read_text(encoding="utf-8") + "\n# 9 诊断覆盖设计Diagnostic Coverage\n\n"
+
+    def notes(body: str) -> list[str]:
+        md.write_text(base + "| 故障Fault | 检测机制Mechanism |\n|---|---|\n" + body, encoding="utf-8")
+        got = json.loads(run("check_sad_structure.py", md, "--template", tpl, "--json").stdout)
+        return [x for x in got["notes"] if "一字不差" in x]
+    assert len(notes("| 摄像头断线 | 比较采样电压 |\n")) == 1
+    assert notes("| 加热丝开路 | 比较采样电压 |\n") == []

@@ -127,7 +127,7 @@ def design_items(h: Home, repo: Path) -> list[str]:
             ("gen_swdd", {"modules": mods}, {"results": {"swdd": {"modules": {"ModA": {"md": md.as_posix(), "tbd": 0}}}}}),
             ("done", {"modules": mods, "sad_doc": sad}, {"results": {"swdd": {"modules": {
                 "ModA": {"md": md.as_posix(), "docx": md.as_posix(), "tbd": 1, "units": 5, "deviations": [],
-                         "docx_notes": ["模板比 V1.4 多出章节「配置说明」"],
+                         "docx_notes": ["模板的章节「配置说明」SWDD 里没有，写了待补充"],
                          "summary": "生成了", "new_gaps": [{"item": "ASIL", "impact": "2.4.2"}], "notes": ""},
                 "ModB": {"md": md.as_posix(), "tbd": 0, "units": 2, "deviations": ["SAD 写接口 A，代码是 B"],
                          "summary": "", "new_gaps": [], "notes": "cscope 不可用"}},
@@ -539,11 +539,11 @@ def test_a_task_paused_at_the_limit_says_when_it_goes_on(server):
 
 
 def test_where_the_swdd_template_differs_is_on_the_task_page(server):
-    """User request 2026-12-29: the body of the SWDD stays, what its template has otherwise is named."""
+    """What the template asks for and the SWDD does not have is named."""
     base, ids, _ = server
     pages = [get(f"{base}/design/{i}")[1] for i in ids if i.startswith("DS-")]
-    body = next(b for b in pages if "多出章节「配置说明」" in b)
-    assert "所选模板与 SWDD 正文的结构有 1 处不同，请核对" in body and "Word 按所选模板做了" not in body
+    body = next(b for b in pages if "模板的章节「配置说明」SWDD 里没有" in b)
+    assert "Word 按所选模板排版，有 1 处和模板对不上，请核对" in body and "Word 按所选模板做了" not in body
 
 
 def test_only_the_trace_matrix_can_be_made_for_an_srs(server):

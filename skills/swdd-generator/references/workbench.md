@@ -46,9 +46,10 @@
   - `output.dir` + `output.md`：输出文件，图源放在 `output.dir/img/`；
   - `existing`：为 true 时这份 SWDD 已经存在，按增量更新模式原地更新，未改动函数的章节、Unit ID 和分支编号不变；
   - `sad`：SAD 路径，空字符串表示没有 SAD，不做设计偏差核对，也不要新建 SAD；
-  - `added`（有时才出现）：用户选的模板比 V1.4 多出的章节和小节，每项 `chapter`（所属的 V1.4 章，空字符串表示单独一章）/
-    `title` / `asks`（模板的编写说明、要的表和图）/ `parts`（它的小节）。逐项按 [export.md](export.md) 的「模板多出的章节」补写；
-    写完运行 `template_diff.py <template> --check <输出文件>` 核对。`template` 是模板路径；
+  - `template`（选了模板才有）：软件详细设计模板的路径。先运行 `template_diff.py <template> --show`，按 [export.md](export.md) 的「模板优先」写，
+    写完运行 `template_diff.py <template> --check <输出文件>`，errors 为空才算完成；
+  - `added`（有时才出现）：模板有、本 skill 的结构没有的章节和小节，每项 `chapter`（写在哪一章的最后，空字符串表示单独一章）/
+    `title` / `asks`（模板的编写说明、要的表和图）/ `parts`（它的小节）。逐项补写；
   - `inputs` 里 `key` 为 `supplements` 的是补充资料（如参考样例），只作参考。
 - **只读源码**：不得修改 `project_root` 下的任何文件，只写 `output.dir`。
 - **调用关系按表写**：`call_graph` 是工作台用本 skill 的 `scripts/call_graph.py` 生成的调用关系表，每个函数一条：

@@ -41,7 +41,7 @@ FORMS = {
                                                            "非易失性存储器", "行业要求")},
     "sad": {"form": "软件架构设计规格说明书 V2.1", "chapters": ("引言", "术语和缩写", "系统描述", "设计约束", "实时分析",
                                                              "备选方案", "架构设计", "软件组件", "时序管理")},
-    "swdd": {"form": "软件详细设计规格说明书 V1.4", "chapters": ("概述", "组件设计", "附录")},
+    "swdd": {"form": "软件详细设计规格说明书", "chapters": ("组件设计",)},
 }
 # the documents whose header keeps the form's 文件编号 (user request 2026-12-25: the SRS); the others leave it empty
 KEEP_NUMBER = ("srs",)
@@ -157,7 +157,8 @@ def unwritten(section: dict, own: list[str], below: list[str] = (), parent: bool
     words = [x.strip() for x in [*own, *below] if x.strip()]
     if not words:
         return "" if parent else "还没有内容"
-    said = [x for x in (_plain(re.sub(r"^批注：", "", g)) for g in section["guide"]) if len(x) >= 4]
+    said = [x for x in (_plain(re.sub(r"^批注：", "", g)) for g in section["guide"]
+                      if not g.rstrip().endswith((":", "："))) if len(x) >= 4]
     title = _plain(section["title"])
     for x in own:
         gap = re.search(r"TBD(?:-?待补充)?[:：-]?(.*)$", x)
@@ -170,6 +171,76 @@ def unwritten(section: dict, own: list[str], below: list[str] = (), parent: bool
     if table and not any(x.startswith("|") for x in words) and not re.search(r"TBD|\bNA\b|N/A|不涉及|不适用", " ".join(words)):
         return "缺编写说明里的表"
     return ""
+
+
+# A template mixes what it asks for with examples of it (user request 2026-12-30): an example shows which aspects to
+# write about and in what form; what it says belongs to another project.
+_LEADS = re.compile(r"(主要实现|mainly implements|例子|例如|示例|样例|比如|for example|examples?|e\.g\.)[^。；;]{0,12}[:：】\]]?\s*$", re.I)
+_CAPTION = re.compile(r"^(图|表|figure|table)\s*\d+([-.]\d+)*\b", re.I)
+_ASKING = re.compile(r"^(本节|本章|下表|下图(?!说明|显示|是)|请|注意|应|需|必须|如果|对于|这里|描述|说明|列出|总结|识别|标识|然后|每个|在所有|软件架构师|"
+                     r"this (section|chapter)|the following (table|figure)|note|please|describe|list|if )", re.I)
+
+
+def explain(section: dict) -> list[tuple[str, str]]:
+    """[("要求" or "示例", text)] of a section's instructions: what follows 「例子有:」 up to the next sentence that asks
+    for something is an example. Told by the wording only: in doubt the template itself is read."""
+    out, sample = [], False
+    for g in section["guide"]:
+        if sample and _ASKING.match(g):
+            sample = False
+        if _CAPTION.match(g):                        # what follows a sample figure explains that figure
+            sample = True
+        out.append(("示例" if sample and not g.startswith("批注：") else "要求", g))
+        if _LEADS.search(g):
+            sample = True
+    return out
+
+
+def sample_rows(rows: list[list[str]], head: int = 0) -> list[list[str]]:
+    """The filled-in rows of a template's table below its heading row; tool remarks (「<clear then add …>」) are none."""
+    return [r for r in rows[head + 1:] if sum(bool(c.strip()) for c in r) > 1
+            and not any(c.lstrip()[:1] in ("<", "＜", "{") for c in r if c.strip())]
+
+
+def shown_examples(section: dict) -> list[str]:
+    """Lines for `show`: the sample rows of the tables and how many sample figures there are."""
+    out = []
+    for t in section["tables"]:
+        for r in (t.get("samples") or [])[:3]:
+            text = " | ".join(r)
+            out.append("示例行：" + (text[:240] + "…" if len(text) > 240 else text))
+    if section.get("pictures"):
+        out.append(f"示例图：{section['pictures']} 张。打开模板看画了哪些元素、怎样标注，照它的画法画本项目的图")
+    return out
+
+
+HOW_TO_READ = ("要求：照做。表头、示例行、示例图：说明要写哪些方面、用什么格式；示例里的名称、数值、条目是别的项目的，不照搬，"
+               "本项目没有的方面不为了凑数去写。模板和 skill 自己的写法不同时，以模板为准。")
+
+
+def copied(section: dict, lines: list[str]) -> list[str]:
+    """Rows and lines of a document that say word for word what the template gives as an example."""
+    if re.search(r"术语|缩写|terms|abbreviation", section["title"], re.I):
+        return []                                    # the same abbreviation means the same everywhere
+    rows = {tuple(_plain(c) for c in r) for t in section["tables"] for r in t.get("samples") or []}
+    said = {_plain(g).lstrip("-•") for kind, g in explain(section) if kind == "示例"}
+    out = []
+    for n, x in enumerate(lines):
+        if x.lstrip().startswith("|") and (not n or not lines[n - 1].lstrip().startswith("|")) and re.search(
+                r"^\|[\s:|-]+$", lines[n + 1].strip() if n + 1 < len(lines) else "") and x.count("|") > 3:
+            continue                                 # the heading row is the template's by intent
+        cells = [c.strip() for c in x.strip().strip("|").split("|")] if x.lstrip().startswith("|") else [x.strip()]
+        plain = [_plain(c) for c in cells]
+        core = [c for c in plain if len(c) > 1 and not c.isdigit()]
+        if len(core) > 1 and any(sum(c in r for c in core) == len(core) for r in rows) \
+                or len(cells) == 1 and len(plain[0]) >= 6 and plain[0].lstrip("-•*") in said:
+            out.append(" | ".join(c for c in cells if c))
+    return out
+
+
+def copied_note(title: str, found: list[str]) -> str:
+    return (f"「{title}」有 {len(found)} 处和模板的示例一字不差：{'；'.join(x[:40] for x in found[:3])}"
+            + ("……" if len(found) > 3 else "") + "。示例只示范写哪些方面和格式，确认是不是本项目的内容，不是就改写或删掉")
 
 
 def lacking(section: dict, why: str) -> str:

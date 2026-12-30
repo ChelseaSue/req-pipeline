@@ -177,6 +177,7 @@ def _cells(row) -> list[str]:
 
 def _table_spec(t) -> dict:
     from docx.oxml.ns import qn
+    from template_shell import sample_rows
     rows = [_cells(r) for r in t.rows]
     grid = [int(c.get(qn("w:w")) or 0) for c in t._tbl.tblGrid]
     flat = [c for r in rows for c in r if c]
@@ -187,7 +188,7 @@ def _table_spec(t) -> dict:
         for r in rows:
             fields += [r[k] for k in range(0, len(r), 2) if r[k]]
         return {"kind": "requirement", "fields": fields, "widths": grid, "rows": rows}
-    return {"kind": "table", "rows": rows[:3], "columns": max(len(r) for r in rows), "widths": grid,
+    return {"kind": "table", "rows": rows[:3], "samples": sample_rows(rows)[:12], "columns": max(len(r) for r in rows), "widths": grid,
             "labels": [r[0] for r in rows if len(r) == 2 and r[0]] if len(grid) == 2 else []}
 
 
@@ -230,6 +231,9 @@ def read_sections(doc) -> list[dict]:
     sections: list[dict] = []
     started, comments = False, remarks(doc)
     for i, el in enumerate(doc.element.body):
+        drawn = sum(1 for tag in ("w:drawing", "w:pict", "w:object") for _ in el.iter(qn(tag)))
+        if drawn and sections:
+            sections[-1]["pictures"] = sections[-1].get("pictures", 0) + drawn
         if el.tag == qn("w:p"):
             p = Paragraph(el, doc)
             lv = outline_level(p)
@@ -258,6 +262,7 @@ def read_sections(doc) -> list[dict]:
             if prev and prev["kind"] == "table" and len(prev["rows"]) == 1 and prev["columns"] == spec.get("columns") \
                     and prev["body_index"] >= i - 2:
                 prev["body_from"] = i                # a header drawn as a table of its own, then the rows
+                prev["samples"] = [r for r in [spec["rows"][0], *spec["samples"]] if sum(bool(c) for c in r) > 1]
                 continue
             sections[-1]["tables"].append(spec)
     return sections
@@ -558,7 +563,8 @@ class TableWriter:
     @staticmethod
     def _fill(cell, text: str, sample: bool = True) -> None:
         from docx.oxml.ns import qn
-        parts = [re.sub(r"\*\*(.+?)\*\*|`(.+?)`", lambda m: m.group(1) or m.group(2), x).strip()
+        parts = [re.sub(r"\*\*(.+?)\*\*|`(.+?)`", lambda m: m.group(1) or m.group(2),
+                        re.sub(r"\\([*|_<>])", r"\1", x)).strip()
                  for x in re.split(r"<br\s*/?>", text or "")]
         first = cell.paragraphs[0]
         for p in cell.paragraphs[1:]:
@@ -754,7 +760,8 @@ def adapter(template: str | Path | None, workdir: str | Path | None = None):
 
 # ------------------------------------------------------------------ command line
 def show(spec: dict) -> str:
-    out = [f"模板规格：{spec.get('source') or '默认结构'}"]
+    from template_shell import HOW_TO_READ, explain, shown_examples
+    out = [f"模板规格：{spec.get('source') or '默认结构'}"] + ([HOW_TO_READ] if spec.get("source") else [])
     n: list[int] = []
     for s in spec["sections"]:
         lv = s["level"]
@@ -763,13 +770,14 @@ def show(spec: dict) -> str:
             n.append(0)
         n[lv - 1] += 1
         out.append(f"{'  ' * (lv - 1)}{'.'.join(map(str, n))} {s['title']}" + ("  ［默认结构没有］" if s.get("new") else ""))
-        for g in s["guide"]:
-            out.append(f"{'  ' * lv}要求：{g}")
+        for kind, g in explain(s):
+            out.append(f"{'  ' * lv}{kind}：{g}")
         for t in s["tables"]:
             if t["kind"] == "requirement":
                 out.append(f"{'  ' * lv}需求表字段：{' | '.join(t['fields'])}")
             else:
-                out.append(f"{'  ' * lv}表：" + " / ".join(" | ".join(r) for r in t["rows"][:3]))
+                out.append(f"{'  ' * lv}表：" + " / ".join(" | ".join(r) for r in t["rows"][:3 if not t.get("samples") else 1]))
+        out += ["  " * lv + x for x in shown_examples(s)]
         for c in s["captions"]:
             out.append(f"{'  ' * lv}题注：{c}")
     return "\n".join(out + [x for x in [new_ones(spec)] if x])

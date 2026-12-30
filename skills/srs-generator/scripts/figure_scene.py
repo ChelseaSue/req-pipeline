@@ -1,4 +1,5 @@
-"""What the figures drawn by scripts share (build_interface_figure.py, build_hardware_figure.py): text that is measured and
+"""What the figures drawn by scripts share (build_interface_figure.py, build_hardware_figure.py of srs-generator,
+build_context_figure.py, build_sad_figures.py of sad-generator; the file is the same in both skills): text that is measured and
 wrapped, a scene of boxes, lines and texts, written as PNG and as an editable Visio drawing, and its place in the SRS.
 The PNG carries a fingerprint of the data it was drawn from (`drawn_from`)."""
 from __future__ import annotations
@@ -61,8 +62,12 @@ def wrap(text: str, room: float, bold: bool = False) -> list[str]:
 class Scene:
     def __init__(self):
         self.boxes, self.lines, self.texts, self.double = [], [], [], set()
+        self.dashed, self.plain = set(), {}          # boxes with a dashed frame; lines without arrows {number: width}
+        self.dots = []
 
-    def box(self, x, y, w, h, text="", fill="#FFFFFF", ink="#FFFFFF", bold=True, top=False):
+    def box(self, x, y, w, h, text="", fill="#FFFFFF", ink="#FFFFFF", bold=True, top=False, dashed=False):
+        if dashed:
+            self.dashed.add(len(self.boxes))
         self.boxes.append((x, y, w, h, text, fill, ink, bold, top))
 
     def line(self, pts, colour=BLUE, both=False):
@@ -71,6 +76,15 @@ class Scene:
         self.lines.append((clean, colour))
         if both:
             self.double.add(len(self.lines) - 1)
+
+    def link(self, pts, colour=INK, weight=1.5):
+        """A line without arrows."""
+        self.line(pts, colour)
+        self.plain[len(self.lines) - 1] = weight
+
+    def dot(self, x, y, r=6, fill="#FFFFFF"):
+        """A circle around (x, y)."""
+        self.dots.append((x, y, r, fill))
 
     def text(self, lines, x, bottom, align="left", colour=INK):
         self.texts.append((lines, x, bottom, align, colour))
@@ -89,18 +103,29 @@ def draw_png(s: Scene, w: float, h: float, path: Path, mark: str) -> None:
             tw = f.getlength(t)
             left = x * k - (tw / 2 if align == "center" else tw if align == "right" else 0)
             d.text((left, (bottom - LH * j - 4) * k), t, fill=colour, font=f, anchor="ls")
-    for x, y, bw, bh, text, fill, ink, bold, top in s.boxes:
-        d.rectangle([x * k, y * k, (x + bw) * k, (y + bh) * k], fill=fill, outline=FRAME, width=k)
+    for n, (x, y, bw, bh, text, fill, ink, bold, top) in enumerate(s.boxes):
+        d.rectangle([x * k, y * k, (x + bw) * k, (y + bh) * k], fill=fill, outline=None if n in s.dashed else FRAME, width=k)
+        if n in s.dashed:
+            for a in range(0, round(bw), 12):
+                for yy in (y, y + bh):
+                    d.line([((x + a) * k, yy * k), (min(x + a + 7, x + bw) * k, yy * k)], fill=FRAME, width=k)
+            for a in range(0, round(bh), 12):
+                for xx in (x, x + bw):
+                    d.line([(xx * k, (y + a) * k), (xx * k, min(y + a + 7, y + bh) * k)], fill=FRAME, width=k)
         lines = text.split("\n") if "\n" in text else wrap(text, bw - 8, bold)
         end = y + LH * len(lines) + 6 if top else y + bh / 2 + LH * len(lines) / 2 + 1
         if text:
             put(lines, x + bw / 2, end, "center", ink, bold)
     for n, (pts, colour) in enumerate(s.lines):
-        d.line([(x * k, y * k) for x, y in pts], fill=colour, width=round(1.5 * k))
+        d.line([(x * k, y * k) for x, y in pts], fill=colour, width=round(s.plain.get(n, 1.5) * k))
+        if n in s.plain:
+            continue
         for (x0, y0), (x1, y1) in [(pts[-2], pts[-1])] + ([(pts[1], pts[0])] if n in s.double else []):
             dx, dy = (x1 > x0) - (x1 < x0), (y1 > y0) - (y1 < y0)
             d.polygon([(x1 * k, y1 * k), ((x1 - 9 * dx - 4.5 * dy) * k, (y1 - 9 * dy - 4.5 * dx) * k),
                        ((x1 - 9 * dx + 4.5 * dy) * k, (y1 - 9 * dy + 4.5 * dx) * k)], fill=colour)
+    for x, y, r, fill in s.dots:
+        d.ellipse([(x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k], fill=fill, outline=FRAME, width=round(1.5 * k))
     for lines, x, bottom, align, colour in s.texts:
         put(lines, x, bottom, align, colour, False)
     info = PngImagePlugin.PngInfo()
@@ -142,12 +167,12 @@ def draw_vsdx(s: Scene, w: float, h: float, path: Path, name: str) -> None:
         return cell(PinX=inch(x + bw / 2), PinY=inch(up(y + bh / 2)), Width=inch(bw), Height=inch(bh), LocPinX=inch(bw / 2),
                     LocPinY=inch(bh / 2), Angle=0, LeftMargin=0, RightMargin=0, TopMargin=0, BottomMargin=0)
 
-    for x, y, bw, bh, text, fill, ink, bold, top in s.boxes:
+    for n, (x, y, bw, bh, text, fill, ink, bold, top) in enumerate(s.boxes):
         W, H = inch(bw), inch(bh)
         look, t = words(text.split("\n") if "\n" in text else wrap(text, bw - 8, bold), ink, bold, 1)
         rows = "".join(f"<Row T='{'MoveTo' if i == 0 else 'LineTo'}' IX='{i + 1}'><Cell N='X' V='{a * W}' F='Width*{a}'/>"
                        f"<Cell N='Y' V='{b * H}' F='Height*{b}'/></Row>" for i, (a, b) in enumerate([(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]))
-        add(frame(x, y, bw, bh) + cell(FillForegnd=fill, FillPattern=1, LineColor=FRAME, LinePattern=1, LineWeight=inch(1),
+        add(frame(x, y, bw, bh) + cell(FillForegnd=fill, FillPattern=1, LineColor=FRAME, LinePattern=2 if n in s.dashed else 1, LineWeight=inch(1),
                                       VerticalAlign=0 if top else 1) + look
             + f"<Section N='Geometry' IX='0'><Cell N='NoFill' V='0'/><Cell N='NoLine' V='0'/>{rows}</Section>" + t)
     for n, (pts, colour) in enumerate(s.lines):
@@ -156,8 +181,14 @@ def draw_vsdx(s: Scene, w: float, h: float, path: Path, name: str) -> None:
                        for i, (x, y) in enumerate(pts))
         add(cell(PinX=inch(ax), PinY=inch(up(ay)), Width=inch(bx - ax), Height=inch(ay - by), LocPinX=0, LocPinY=0, Angle=0,
                  BeginX=inch(ax), BeginY=inch(up(ay)), EndX=inch(bx), EndY=inch(up(by)), LineColor=colour, LinePattern=1,
-                 LineWeight=inch(1.5), BeginArrow=4 if n in s.double else 0, BeginArrowSize=1, EndArrow=4, EndArrowSize=1, FillPattern=0)
+                 LineWeight=inch(s.plain.get(n, 1.5)), BeginArrow=4 if n in s.double else 0, BeginArrowSize=1,
+                 EndArrow=0 if n in s.plain else 4, EndArrowSize=1, FillPattern=0)
             + f"<Section N='Geometry' IX='0'><Cell N='NoFill' V='1'/><Cell N='NoLine' V='0'/>{rows}</Section>")
+    for x, y, r, fill in s.dots:
+        D = inch(2 * r)
+        add(frame(x - r, y - r, 2 * r, 2 * r) + cell(FillForegnd=fill, FillPattern=1, LineColor=FRAME, LinePattern=1, LineWeight=inch(1.5))
+            + "<Section N='Geometry' IX='0'><Cell N='NoFill' V='0'/><Cell N='NoLine' V='0'/><Row T='Ellipse' IX='1'>"
+            + cell(X=D / 2, Y=D / 2, A=D, B=D / 2, C=D / 2, D=D) + "</Row></Section>")
     for lines, x, bottom, align, colour in s.texts:
         tw, th = max(width(t) for t in lines) + 6, LH * len(lines)
         left = x - (tw / 2 if align == "center" else tw - 3 if align == "right" else 3)

@@ -1,3 +1,4 @@
 python-docx
 openpyxl
 matplotlib
+Pillow

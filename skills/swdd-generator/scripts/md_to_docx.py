@@ -2,10 +2,10 @@
 """
 Convert SWDD Markdown files to DOCX, replacing mermaid/plantuml code blocks with PNG images.
 
-With --template (the company form AU-QR-R&D-037, body aligned with V1.4, .doc or .docx; user decision 2026-12-19 "结构不动，只套壳")
-the template's cover, revision pages, contents, header / footer and styles are kept and the SWDD body goes in with
-its heading styles; the body's own structure and numbering stay as they are. Another version of the form stops with
-exit code 3 (template_shell.py).
+With --template (软件详细设计规格说明书, .doc or .docx) the template's cover, revision pages, contents, header / footer and
+styles are kept, and the body takes the template's chapters, order, titles and table columns (swdd_layout.py; user
+request 2026-12-30: the template decides). The Markdown keeps its own numbers. A template without a chapter
+组件设计 stops with exit code 3 (template_shell.py).
 
 Usage:
   python md_to_docx.py --swdd-root ./swdd [module_name ...]
@@ -264,7 +264,7 @@ def add_table_to_doc(doc, table_lines):
     for line in table_lines:
         stripped = line.strip()
         if stripped and not re.match(r'^\|[\s\-:|]+$', stripped):
-            cells = [c.strip() for c in stripped.strip('|').split('|')]
+            cells = [c.strip().replace('\\|', '|') for c in re.split(r'(?<!\\)\|', stripped.strip('|'))]
             data_lines.append(cells)
 
     if len(data_lines) < 1:
@@ -434,6 +434,30 @@ def add_image_to_doc(doc, img_path):
         run.add_text(f"[Image: {os.path.basename(img_path)}]")
 
 
+def on_template(blocks, template, module_dir):
+    """The blocks in the structure of the template, and what differs. Pictures and code are held by a mark meanwhile."""
+    import swdd_layout
+    from template_diff import is_it, outline
+    from template_shell import to_docx
+    held, lines = [], []
+    for kind, content in blocks:
+        if kind == "text":
+            lines.append(content)
+        else:
+            lines.append(f"{swdd_layout.MARK}{len(held)}")
+            held.append((kind, content))
+    chapters = outline(Document(str(to_docx(template, module_dir / ".template"))))
+    text, notes = swdd_layout.lay_out("\n".join(lines), module_dir.name, chapters, is_it)
+    out, buffer = [], []
+    for line in text.split("\n"):
+        if line.startswith(swdd_layout.MARK):
+            out += [("text", "\n".join(buffer)), held[int(line[1:])]]
+            buffer = []
+        else:
+            buffer.append(line)
+    return out + [("text", "\n".join(buffer))], notes
+
+
 def convert_module(module_dir, template=None, version="V0.1"):
     """Convert a single module's MD to DOCX (on the company template when one is given)."""
     md_files = list(module_dir.glob("*.md"))
@@ -448,6 +472,8 @@ def convert_module(module_dir, template=None, version="V0.1"):
 
     md_text = md_file.read_text(encoding='utf-8')
     blocks = parse_markdown_to_blocks(md_text, module_dir)
+    if template:
+        blocks, laid = on_template(blocks, template, module_dir)
 
     heading = None
     if template:
@@ -491,10 +517,8 @@ def convert_module(module_dir, template=None, version="V0.1"):
 
     doc.save(str(docx_path))
     print(f"  Done: {img_count} images embedded, {code_count} code blocks kept")
-    if template:                                  # the body follows V1.4: what this template has otherwise
-        from template_diff import differences
-        for x in differences(template, module_dir / ".template", md_text):
-            print(f"  - {x}")
+    for x in laid if template else []:            # what the template asks for and the SWDD lacks, or the other way round
+        print(f"  - {x}")
     return docx_path
 
 
@@ -513,7 +537,7 @@ def main():
     parser.add_argument(
         "--template", default=None,
         help="company template 软件详细设计规格说明书 (.doc/.docx): its cover, revision pages, contents and styles are kept, the body "
-             "follows V1.4 (where the template differs is printed)"
+             "takes its chapters, titles and table columns (what is missing is printed)"
     )
     parser.add_argument(
         "--version", default="V0.1",

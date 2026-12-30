@@ -1335,7 +1335,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     if fixed.get("not_done"):
                         remarks(f"agent 没有改的问题 {len(fixed['not_done'])} 处", [f"· {x}" for x in fixed["not_done"]], f"{title} not_done", warn=True)
                     if notes:
-                        remarks(f"所选模板与 SWDD 正文的结构有 {len(notes)} 处不同，请核对" if "deviations" in res
+                        remarks(f"Word 按所选模板排版，有 {len(notes)} 处和模板对不上，请核对" if "deviations" in res
                                 else f"Word 按所选模板做了 {len(notes)} 处调整，请核对", [f"· {x}" for x in notes], f"{title} docx", warn=True)
                     if gaps:
                         remarks(f"新发现的缺口 {len(gaps)} 项（已标 TBD）", [f"· {g.get('item', '')} —— {g.get('impact', '')}" for g in gaps],

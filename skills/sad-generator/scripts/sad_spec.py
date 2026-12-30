@@ -546,7 +546,8 @@ def adapter(template: str | Path, workdir: str | Path | None = None):
 
 # ------------------------------------------------------------------ command line
 def show(spec: dict) -> str:
-    out, n = [f"模板规格：{spec['source'] or '默认结构'}"], []
+    from template_shell import HOW_TO_READ, explain, shown_examples
+    out, n = [f"模板规格：{spec['source'] or '默认结构'}"] + ([HOW_TO_READ] if spec["source"] else []), []
     for s in spec["sections"]:
         lv = s["level"]
         del n[lv:]
@@ -555,11 +556,11 @@ def show(spec: dict) -> str:
         pad = "  " * lv
         out.append(f"{pad[2:]}{'.'.join(map(str, n))} {s['title']}" + ("  ［默认结构没有］" if s.get("new") else "")
                    + ("（示例标题：换成本项目的名称，按需要重复）" if PLACEHOLDER.search(s["title"]) else ""))
-        guide = [g for g in s["guide"] if CJK.search(g)] or s["guide"]       # a bilingual template asks everything twice
-        out += [f"{pad}要求：{g}" for g in guide]
+        guide = [(k, g) for k, g in explain(s) if CJK.search(g)] or explain(s)  # a bilingual template asks everything twice
+        out += [f"{pad}{k}：{g}" for k, g in guide]
         for t, r in headed(s):
             out.append(f"{pad}表头：" + " | ".join(t["rows"][r]))
-        out += [f"{pad}题注：{c}" for c in s["captions"]]
+        out += [pad + x for x in shown_examples(s)] + [f"{pad}题注：{c}" for c in s["captions"]]
     return "\n".join(out + [x for x in [ts.new_ones(spec)] if x])
 
 

@@ -35,6 +35,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor, Twips
+from docx.table import _Cell
 
 # ------------------------------------------------------------------ the layout of each document (from the forms)
 # spacing in twips (1 pt = 20 twips), indents in twips, sizes in pt; None = not set (Word's default)
@@ -257,11 +258,15 @@ def front_matter(doc: docx.Document, layout: dict, meta: dict) -> None:
 
 
 # ------------------------------------------------------------------ the body
+ESCAPED = "*|_<>"                             # `\\*` in the Markdown is a plain asterisk, not a mark
+
+
 def strip_inline(s: str) -> str:
+    s = re.sub(r"\\([*|_<>])", lambda m: chr(0xe000 + ESCAPED.index(m.group(1))), s)
     s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)
     s = re.sub(r"\*(.+?)\*", r"\1", s)
     s = re.sub(r"`(.+?)`", r"\1", s)
-    return s.strip()
+    return re.sub(r"[\ue000-\ue004]", lambda m: ESCAPED[ord(m.group()) - 0xe000], s).strip()
 
 
 def parse_table_block(lines: list[str], start: int) -> tuple[list[str], list[list[str]], int]:
@@ -270,9 +275,9 @@ def parse_table_block(lines: list[str], start: int) -> tuple[list[str], list[lis
         line = line.strip()
         if line.startswith("|"):
             line = line[1:]
-        if line.endswith("|"):
+        if line.endswith("|") and not line.endswith("\\|"):
             line = line[:-1]
-        return [c.strip() for c in line.split("|")]
+        return [c.strip() for c in re.split(r"(?<!\\)\|", line)]
     header = split_row(lines[start])
     i = start + 1
     if i < len(lines) and re.match(r"^\s*\|?[\s:|-]+\|?\s*$", lines[i]) and "-" in lines[i]:
@@ -295,22 +300,100 @@ def _named(doc: docx.Document, name: str, fallback: str = "Normal"):
     return doc.styles[fallback] if fallback else None
 
 
+def _text_width(s: str, pt: float = 10) -> int:
+    """About how wide a text is, in twips: a CJK character is a full em, a Latin one a bit over half."""
+    return int(sum(20 if ord(c) > 0x2e7f else 11.6 for c in s) * pt)
+
+
+def _least_width(s: str, pt: float, cjk: int) -> int:
+    """The longest piece Word does not break (identifiers, numbers); for CJK text, room for `cjk` characters a line."""
+    words = [_text_width(w, pt) for w in re.findall(r"[^\s\-\u2e80-\uffff]+-?", s)]
+    return max(words + [min(_text_width(s, pt), int(20 * cjk * pt)) if re.search(r"[\u2e80-\uffff]", s) else 0])
+
+
+def column_widths(texts: list[list[str]], full: int, pt: float = 10) -> list[int]:
+    """Column widths that add up to `full`: each column first gets what its text needs at least, the rest goes by amount
+    of text. When even that is too much, only the widest columns give way (their identifiers break)."""
+    pad = 240                                                        # the cell's left and right margins
+    columns = list(zip(*texts))
+    for cjk in (6, 4, 3):                                            # the heading is bold: a little wider
+        least = [max([_least_width(c, pt, cjk) for c in col[1:]] + [int(_least_width(col[0], pt, cjk) * 1.12)]) + pad
+                 for col in columns]
+        if sum(least) <= full:
+            break
+    if sum(least) > full:
+        low, high = 0, full
+        while high - low > 1:
+            cap = (low + high) // 2
+            low, high = (cap, high) if sum(min(w, cap) for w in least) <= full else (low, cap)
+        widths = [min(w, low) for w in least]
+    else:
+        want = [max(_text_width(line, pt) for c in col for line in c.split("\n")) + pad for col in columns]
+        extra = [max(w - m, 0) ** 0.7 for w, m in zip(want, least)]
+        room, total = full - sum(least), sum(extra)
+        widths = [m + (int(room * e / total) if total else room // len(least)) for m, e in zip(least, extra)]
+    widths[-1] += full - sum(widths)
+    return widths
+
+
+def set_widths(t, widths: list[int]) -> None:
+    """Fixed column widths: Word otherwise widens a table for its longest word, beyond the page."""
+    for g, w in zip(t._tbl.tblGrid, widths):
+        g.set(qn("w:w"), str(w))
+    t.autofit = False
+    for el in t._tbl.tblPr.findall(qn("w:tblW")):
+        el.set(qn("w:type"), "dxa")
+        el.set(qn("w:w"), str(sum(widths)))
+    for tr in t._tbl.tr_lst:
+        k = 0
+        for tc in tr.tc_lst:
+            span = tc.grid_span
+            tcw = tc.get_or_add_tcPr().get_or_add_tcW()
+            tcw.set(qn("w:type"), "dxa")
+            tcw.set(qn("w:w"), str(sum(widths[k:k + span])))
+            k += span
+
+
+def keep_on_page(doc: docx.Document, t) -> None:
+    """A table copied from the template keeps its widths unless it is wider than the page: then all shrink alike."""
+    full = int(usable_width(doc) / 635)
+    grid = [int(g.get(qn("w:w")) or 0) for g in t._tbl.tblGrid]
+    if grid and all(grid) and sum(grid) > full + 250:                # a table may stand out by its cell margins
+        set_widths(t, [w * full // sum(grid) for w in grid])
+
+
 def add_table(doc: docx.Document, header: list[str], rows: list[list[str]]) -> None:
-    t = doc.add_table(rows=1, cols=len(header))
+    n = len(header)
+    texts = [[re.sub(r"<br\s*/?>", "\n", strip_inline(r[j])) if j < len(r) else "" for j in range(n)]
+             for r in [header] + rows]
+    t = doc.add_table(rows=len(texts), cols=n)
     grid = _named(doc, "Table Grid", "")
     if grid is not None:
         t.style = grid
-    for j, h in enumerate(header):
-        cell = t.rows[0].cells[j]
-        cell.text = strip_inline(h)
-        _cell_shading(cell, "D9D9D9")
-        for p in cell.paragraphs:
-            for run in p.runs:
-                run.bold = True
-    for row in rows:
-        cells = t.add_row().cells
-        for j in range(len(header)):
-            cells[j].text = strip_inline(row[j]) if j < len(row) else ""
+    pt = 8 if n >= 7 else 9
+    for i, (tr, values) in enumerate(zip(t._tbl.tr_lst, texts)):
+        for tc, value in zip(tr.tc_lst, values):
+            cell = _Cell(tc, t)
+            cell.text = value
+            if i == 0:
+                _cell_shading(cell, "D9D9D9")
+            for p in cell.paragraphs:                                # not the body text's indent and justification
+                fmt = p.paragraph_format
+                fmt.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                fmt.left_indent = fmt.right_indent = fmt.first_line_indent = Pt(0)
+                for el in p._p.pPr.findall(qn("w:ind")):             # an indent counted in characters wins over Pt(0)
+                    el.set(qn("w:firstLineChars"), "0")
+                    el.set(qn("w:leftChars"), "0")
+                fmt.space_before = fmt.space_after = Pt(2)
+                for run in p.runs:
+                    run.font.size = Pt(pt)
+                    if i == 0:
+                        run.bold = True
+                fmt.keep_with_next = True if i == 0 else None        # no heading row alone at the foot of a page
+        if max(map(len, values)) < 200:
+            tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+    t._tbl.tr_lst[0].get_or_add_trPr().append(OxmlElement("w:tblHeader"))    # again on every page
+    set_widths(t, column_widths(texts, int(usable_width(doc) / 635), pt))
     doc.add_paragraph("")
 
 
@@ -411,6 +494,8 @@ def render_markdown(doc: docx.Document, md_text: str, img_base: str, out_dir: st
             header, rows, i = parse_table_block(lines, i)
             if not (tables and tables(doc, chapter, header, rows)):
                 add_table(doc, header, rows)
+            else:
+                keep_on_page(doc, doc.tables[-1])
             continue
         mc = CAPTION.match(stripped)
         if mc:

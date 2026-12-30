@@ -94,3 +94,44 @@ def test_a_picture_with_a_caption_line_gets_one_caption(tmp_path, skill):
     assert "甲说明" not in said and any("甲图" in x for x in said)
     assert [x for x in said if "说明" in x] == ["乙说明", "丙说明", "丁说明"]      # no `Figure:` line under them: still their caption
     assert len(doc.inline_shapes) == 4
+
+
+def builder():
+    sys.path.insert(0, str(SKILLS / "sad-generator" / "scripts"))
+    try:
+        import docx_builder
+        return docx_builder
+    finally:
+        sys.path.pop(0)
+
+
+def test_tables_stay_within_the_page_and_keep_escaped_characters():
+    b = builder()
+    doc = docx.Document()
+    ident = "MODULE_enuGetVeryLongInterfaceNameOfTheComponent"
+    b.render_markdown(doc, f"""| 接口ID | 接口名 | 原型 | 说明 | 使用者 | 类型 | 状态 |
+|---|---|---|---|---|---|---|
+| X-SWAD-P-APP-00002 | {ident} | void {ident}(void) | 启动时基并开始调度，由主循环反复调用 | 启动编排 | 函数 | 未改变 |
+| X | A \\| B | \\* 号 | 甲<br>乙 | | | |
+
+\\* 数值越大优先级越低
+""", "", "")
+    t = doc.tables[0]
+    widths = [int(g.get(qn("w:w"))) for g in t._tbl.tblGrid]
+    assert sum(widths) == int(b.usable_width(doc) / 635)
+    assert widths[3] >= 700                                              # the Chinese column is not one character wide
+    assert [c.text for c in t.rows[2].cells][:4] == ["X", "A | B", "* 号", "甲\n乙"]
+    assert t.rows[0]._tr.trPr.find(qn("w:tblHeader")) is not None
+    fmt = t.rows[1].cells[3].paragraphs[0].paragraph_format
+    assert fmt.first_line_indent == 0 and fmt.alignment == 0
+    assert "* 数值越大优先级越低" in [p.text for p in doc.paragraphs]
+
+
+def test_a_template_table_wider_than_the_page_is_scaled():
+    b = builder()
+    doc = docx.Document()
+    t = doc.add_table(rows=1, cols=2)
+    b.set_widths(t, [9000, 6000])
+    b.keep_on_page(doc, t)
+    widths = [int(g.get(qn("w:w"))) for g in t._tbl.tblGrid]
+    assert sum(widths) <= int(b.usable_width(doc) / 635) and widths[0] > widths[1]

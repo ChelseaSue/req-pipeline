@@ -49,7 +49,7 @@ AUTOSAR 架构图需要 matplotlib 与中文字体。WSL2 可安装 `fonts-noto-
 - 输入：一份 SRS（优先 Markdown，其次 docx，**主输入**）+ 用户的软件架构模板（.doc/.docx，可选，见「模板优先」）+
   通信矩阵（CAN/LIN，供时序图标注真实信号）+ **已有代码根（可选，只在其他输入都没写明时用来补充，见第 4.5 步）**
   + 同项目其它文档（本 skill 自动发现）。
-- 中间产物：**中文 Markdown 版 SAD**，所有图以 **PlantUML 源码**内嵌（```plantuml``` 代码块）。
+- 中间产物：**中文 Markdown 版 SAD**，图以 **PlantUML 源码**内嵌（```plantuml``` 代码块）；软件上下文图由脚本生成 PNG 和可编辑的 `.vsdx`。
 - 最终产物（按需）：渲染好图的 `.docx`（给了模板按模板，没给按内置版式）。
 - 语言：正文用中文；**标题、表头照模板原文**（模板是中英双语就写双语）。没给模板时标题按默认结构写。
 
@@ -78,6 +78,12 @@ python3 scripts/check_sad_structure.py <sad.md> [--template <模板>]           
 - **模板新增的章节**（`show` 标了［默认结构没有］）本 skill 没有写法，只有模板说了怎么写：先读该章的「要求」（正文说明、批注、示例表和图的题注），
   按要求从输入里找内容写，要表给表（表头照模板）、要图给图。没有依据的写 `【TBD-待补充：具体缺什么】`，不适用的写 `NA` 并说明原因；
   不照抄说明文字，不留空，不只写"待补充"。检查脚本会逐章核对，并在差异里附上编写说明。
+- **读模板分清三样**（`show` 已分开标）：
+  - **要求**：逐条照做。
+  - **格式**（标题、表头、表的行名、图的画法）：照它的列、顺序和写法来。
+  - **示例**（示例、示例行、示例图）：只告诉你这一章要写哪些方面、写到多细。里面的名称、数值、条目是别的项目的，换成本项目从输入里得来的内容；
+    本项目没有的方面就不写，**不为了和示例对齐补一行「不使用」「NA」**，编写要求明确说要写明不适用的除外。本项目有、示例没提到的照样要写。
+  - `show` 按措辞区分要求和示例，拿不准时打开模板看原文和图。检查脚本会提示和示例一字不差的内容，逐处确认是不是本项目的。
 - 模板里的示例标题（`<子系统名 #1>`、`<组件名 #1>`）只示范层级和写法，换成本项目的子系统、组件，按需要重复；组件下的小节照模板的写。
   组件小节里保留一行「依赖：<组件ID>…」，`layer_check.py` 靠它核对。
 - 除此之外不加章节、不改标题。觉得缺内容时写进已有章节，或在交付说明里提建议。模板标题有明显笔误可以改正（检查脚本列为「笔误更正」）。
@@ -91,7 +97,7 @@ python3 scripts/check_sad_structure.py <sad.md> [--template <模板>]           
 3. **分层自洽且可机器校验**——分层规则（单向、不越层、层内隔离、平级隔离、横切任意可用）必须在 7.2.1
    写成**规则表 + 合法结构边表**；7.2.3 组件表的依赖列、第 8 章各组件的依赖行必须与之一致。
    用 `layer_check.py` 核验：违规为 0、三处表述一致。
-4. **三类必含图**——① 软件分层架构图（→7.2.1）② 软件状态机图（→5.3/5.4）③ 各功能动态
+4. **模板用图说明的地方都要有图**（示例图示范画哪些元素、怎样标注，图里画的是本项目的内容；清单和画法见 `references/diagram-guide.md`），其中三类任何模板都必含——① 软件分层架构图（→7.2.1）② 软件状态机图（→5.3/5.4）③ 各功能动态
    时序图，**标注实际使用的通信信号名+报文ID+收发方向**（→第 9 章）。
 
 ## 工作流（6 步，按顺序做，第 2 步不可跳过）
@@ -206,8 +212,16 @@ python3 scripts/trace_check.py --srs <srs.md> --sad <sad.md> --reverse \
 **不要自行判断"代码写错了"就按理想架构写文档**，也不要反过来把代码里的违规照抄成架构。
 
 ### 5. 生成 Markdown SAD
-按「模板优先」取得的规格逐章输出中文 Markdown，**所有图用 PlantUML 源码**
-（```plantuml``` 或 `@startuml`）。画法见 `references/diagram-guide.md`：
+**先读 `references/chapter-guide.md`**：每章必须写到什么、表里填什么、要什么图；写完按它逐章核对，章节齐全不等于内容写到。
+按「模板优先」取得的规格逐章输出中文 Markdown，**图用 PlantUML 源码**（```plantuml``` 或 `@startuml`；软件上下文图、
+按表画的图和 AUTOSAR 主图由脚本生成）。画法见 `references/diagram-guide.md`：
+- **参考文档**（1.4）：「文档」列填实际文档名，「参考文献」列只填文档上写明的编号，没有就留空（`references/template-structure.md`「参考文档表」）。
+- **软件上下文图**（3.4，必有）：先写好 3.5 的接口表，把同样的接口写成 `<图片目录>/软件上下文图.json`，再运行
+  `scripts/build_context_figure.py <sad.md> --data <该 JSON> --images <图片目录>`。脚本画图、放进 3.4，并核对图和 3.5 是否一致；有「待处理」就改到没有。
+  信号名和引脚以本项目的原理图为准。
+- **按表画的图**：分层架构图、层间接口图、每个组件的外部服务图、内存映射图、故障检测和反应时间图，表都写完后运行
+  `scripts/build_sad_figures.py <sad.md> --images <图片目录>`，画完逐张看。表改了重新运行。
+- **数据流图**（7.2.4）：PlantUML，从输入到输出经过哪些组件、传什么数据。
 - **软件分层架构图**（7.2.1）：按第 4 步定下的层模型分层，各 SWC 落层、画出结构边；
   AUTOSAR 项目的主图用 `scripts/draw_autosar_arch.py <arch.json> --out <png>` 出（先 `--example` 导出示例配置再
   按项目改；相对平台方案的补充项设 `star`），PlantUML 只保留层间依赖块；出图后必须查看图片，修正贴边/重叠；
@@ -306,7 +320,7 @@ python3 scripts/build_trace_matrix.py --sad <sad.md> --srs <srs.md> --template <
 - **不扫描目录、不另找输入、不替换输入**。只读 `inputs` 里列出的文件和目录，以及 `template`。需要的东西不在清单里，就按缺口处理。
 - **不停下来提问**。没有提供的输入按 `decisions` 处理，设计决定按下面的「设计决定从输入确定」自己确定；第 2 步的缺口清单不再输出给用户。
 - **生成中发现的新缺口**（清单和决定都没覆盖到的）：写 `【TBD-待补充：…】` 继续，不中断；在结果的 `new_gaps` 里逐条列出（缺什么、影响哪一章）。
-- **只写 Markdown**：写到 `output.dir/output.md`；从源文档抽出的图放进 `output.dir/output.images_dir/`，在 Markdown 里用相对路径引用。不渲染图、不生成 docx：工作台随后用本 skill 的 `render_diagrams.py` 和 `build_*_docx.py` 完成。
+- **只写 Markdown**：写到 `output.dir/output.md`；从源文档抽出的图放进 `output.dir/output.images_dir/`，在 Markdown 里用相对路径引用。软件上下文图和按表画的图照常用 `build_context_figure.py`、`build_sad_figures.py` 生成到这个子目录；其余的图不渲染，也不生成 docx：工作台随后用本 skill 的 `render_diagrams.py` 和 `build_*_docx.py` 完成。
 - 其余照常：第 3～5 步的解析、映射、交付物口吻、TBD 写法都不变。
 
 **完成后**按调用方给的格式返回：输出文件路径、摘要、TBD 条数、`new_gaps`、`conflicts`（没有冲突时为空）、`proposals`（没有建议时为空）、`platform`、门禁结果。
@@ -426,6 +440,7 @@ python3 scripts/build_trace_matrix.py --sad <sad.md> --srs <srs.md> --template <
 
 **本 skill 的补充**：
 - 组件 ID 冻结：已有组件改名、改职责时 ID 不变；新增组件的 ID 顺延。
+- 改了软件外部接口后，同步改 `软件上下文图.json` 并重新运行 `build_context_figure.py`；改了分层、组件、接口、内存段或故障时间的表，重新运行 `build_sad_figures.py`。
 - 改了分层、组件或接口后，分层图、组件表和组件章节三处要一致；修改后照常跑 `trace_check.py --reverse` 和 `layer_check.py` 门禁，
   不通过的在 `notes` 里写明原因。有模板时再跑 `check_sad_structure.py --template <模板>`，这一轮的修改不能带来新的差异，原有的差异不顺手改。
 
@@ -471,6 +486,8 @@ python3 scripts/build_trace_matrix.py --sad <sad.md> --srs <srs.md> --template <
 | 修改组件 | 原地改职责、接口、依赖；组件表、分层图、第 8 章该组件小节三处同步 |
 | 删除组件 | 不物理删除：标 `【已废弃：<变更编号>】`，组件 ID 不复用；从分层图和依赖边中移除 |
 | 接口 | 接口表按方案增改；新接口的接口ID 在全文最大号后顺延；被废弃的接口标注废弃、编号不复用，不直接删除，除非方案明确要求删除且已无调用方 |
+| 软件外部接口 | 改了接口表就同步改 `软件上下文图.json`，用 `build_context_figure.py` 重画；原图不是脚本画的不覆盖，在变更摘要里说明要改哪里 |
+| 按表画的图 | 改了分层、组件、接口、内存段、故障时间的表就运行 `build_sad_figures.py`；文档里原来没有这些图的，用 `--only` 只画本次涉及且已有的，不顺手新增 |
 | 状态机 / 时序图 | 原地修改受影响的图；图与状态说明表、状态转移条件表同步，连线序号保持一一对应；新增的状态机 / 时序小节编号（DB-）顺延，已有编号不动 |
 | 条目编号 | 已有的编号一律冻结，保持原格式（包括旧的 C- / IF- / DB- / RC- / PR-），新条目在同一格式下顺延；现有文档还没有编号时，按「条目编号」规则补齐并写进修订记录（只补编号，不改其他内容） |
 | 分层 | 新增依赖必须符合分层规则表；方案确需新的结构边时，补进合法结构边表并在架构决策记录写明理由；违反分层规则的依赖不要写进文档，在变更摘要里指出 |
@@ -494,6 +511,7 @@ cross_cutting / architecture_edges）。有了它，代码生成阶段不必再�
 
 ## 参考资料（按需读）
 - `references/default-spec.json` — 没给模板时的默认结构（`sad_spec.py show` 可读形式）。
+- `references/chapter-guide.md` — **动笔前必读**：各章填写要求，每张表、每张图必须写到什么，写完怎样核对。
 - `references/template-structure.md` — 默认章节树、架构内容放在哪里 + 组件定义表/组件 API 表/内存映射表/追溯矩阵的字段 schema。
 - `references/diagram-guide.md` — 三类 PlantUML 图（分层架构/状态机/带 CAN 信号的时序图）的画法、骨架与约定。
 - `references/input-checklist.md` — 每章需要什么、为什么、从哪来、缺了如何提示、能否 TBD 兜底 + 提示输出范例。
@@ -511,4 +529,6 @@ cross_cutting / architecture_edges）。有了它，代码生成阶段不必再�
 - `trace_check.py` — 追溯门禁：正向（需求→架构）、`--reverse`（组件→需求）、`--code-root`（文档↔代码漂移，只在用户要求架构对账时用）。
 - `build_trace_matrix.py` — 按 AU-QR-R&D-044 模板输出追溯矩阵 xlsx（软件需求 ↔ 架构组件，正向 + 反向 + 覆盖率）。
 - `render_diagrams.py` / `build_sad_docx.py` / `fix_heading_numbering.py` — 渲图、出 docx（按模板或内置版式）、修编号。
+- `build_context_figure.py` — 软件上下文图（PNG 和可编辑的 `.vsdx`），并与「软件外部接口」的表核对（`--example` 导出数据示例；`figure_scene.py` 是与 srs-generator 共用的绘图部分，两份必须一致）。
+- `build_sad_figures.py` — 按文档里的表画分层架构图、层间接口图、组件外部服务图、内存映射图、故障检测和反应时间图。
 - `draw_autosar_arch.py` — AUTOSAR 分层版面图（JSON 配置驱动；`--example` 导出示例配置）。

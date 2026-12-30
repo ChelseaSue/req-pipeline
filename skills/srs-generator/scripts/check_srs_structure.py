@@ -31,7 +31,7 @@ from docx_builder import parse_table_block, split_history, split_title  # noqa: 
 import hsi_pins  # noqa: E402
 import visio_figure  # noqa: E402
 from trace_common import html_tables, split_cover, two_columns  # noqa: E402
-from template_shell import lacking, unwritten  # noqa: E402
+from template_shell import copied, copied_note, lacking, unwritten  # noqa: E402
 from template_spec import (PARTS, SpecError, _md_features, _norm_row, feature_parts, feature_range,  # noqa: E402
                            feature_titles, field_concept, find_table, is_requirement, load, norm, parse_md,
                            requirement_table, similar)
@@ -299,6 +299,9 @@ def check(text: str, spec: dict, folder: Path | None = None, srs: Path | None = 
             errors.append(lacking(s, "") if s.get("new") else f"缺少模板章节「{s['title']}」")
             continue
         used.add(k)
+        found = copied(s, have[k]["lines"])
+        if found:
+            notes.append(copied_note(f"{have[k]['number']} {have[k]['title']}".strip(), found))
         if s.get("new"):
             at = next(n for n, x in enumerate(tpl) if x is s)
             why = unwritten(s, have[k]["lines"], whole(have, k), at + 1 < len(tpl) and tpl[at + 1]["level"] > s["level"])

@@ -166,7 +166,7 @@ INPUTS: dict[str, dict[str, Any]] = {
     "swdd_trace_template": {"label": "软件详细设计追溯矩阵模板", "docs": ("swdd",), "required": (), "trace_only": True,
                             "cats": {}, "exts": (".xlsx",)},
     # the company forms the Word files are built on (user decision 2026-12-19): the SRS and the SAD take
-    # the template's structure (`template` in the job, 2026-12-28 / -29), the SWDD only its shell; shown only when Word
+    # the template's structure (`template` in the job, 2026-12-28 / -29), and so does the SWDD (2026-12-30); shown only when Word
     # is asked for, optional (none: the skill's built-in layout), never one of the agent's inputs
     "srs_template": {"label": "软件需求规格说明书模板", "docs": ("srs",), "required": (), "word_only": True,
                      "form": "srs", "cats": {"srs": "srs_template"}, "exts": (".docx", ".doc"),
@@ -176,7 +176,7 @@ INPUTS: dict[str, dict[str, Any]] = {
                      "missing_text": "按内置版式生成", "hint": "章节、标题和表头都按所选模板；适配不了时会说明原因"},
     "swdd_template": {"label": "软件详细设计规格说明书模板", "docs": ("swdd",), "required": (), "word_only": True,
                       "form": "swdd", "cats": {}, "exts": (".docx", ".doc"),
-                      "missing_text": "按内置版式生成", "hint": "保留模板的封面、修订页、目录和样式，正文结构按 V1.4 不变；模板与 V1.4 不同的地方会列在任务页"},
+                      "missing_text": "按内置版式生成", "hint": "Word 的章节、标题和表头都按所选模板；对不上的地方会列在任务页"},
 }
 TEMPLATE_KEY = {"srs": "srs_template", "sad": "sad_template", "swdd": "swdd_template"}
 FORM_SKILL = {"srs": "srs-generator", "sad": "sad-generator", "swdd": "swdd-generator"}
@@ -1223,7 +1223,7 @@ def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path
                    added: list[dict[str, Any]] | None = None, call_graph: str = "") -> dict[str, Any]:
     """design_job.json of one module of a 软件详细设计 task. `path_map`: links without spaces that stand for source
     folders with spaces in cscope.files ({link: real folder}); `left_out`: sources cscope could not take; `added`: what the chosen template
-    has besides the form the SWDD follows (template_diff.py --added); `call_graph`: the module's call table (callgraph.py)."""
+    has besides the skill's own sections (template_diff.py --added); `call_graph`: the module's call table (callgraph.py)."""
     inputs = task.get("inputs") or {}
     sad = next(iter((inputs.get("sad_doc") or {}).get("paths") or []), "")
     md = swdd_md(task, module)
@@ -1237,7 +1237,7 @@ def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path
             "module": {"name": module, "path": source}, "prefix": doc_prefix(task),
             "ids": {**projects.id_scheme(task), "prefix": projects.id_prefix(task, "SWDD", module)},
             "sad": sad, "existing": md.is_file(), "inputs": job_inputs, "decisions": [],
-            **({"template": doc_template(task, "swdd"), "added": added} if added else {}),
+            **({"template": doc_template(task, "swdd")} if doc_template(task, "swdd") else {}), **({"added": added} if added else {}),
             **({"call_graph": call_graph} if call_graph else {}),
             "cscope": {"files": (run_dir / "cscope.files").as_posix(), "db": (run_dir / "cscope.out").as_posix(),
                        "path_map": path_map or {}, "left_out": left_out or []},
@@ -1245,13 +1245,13 @@ def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path
 
 
 def swdd_fix_prompt(md: str, found: list[str], template: str, context: str) -> str:
-    return (f"{context}\n\n软件详细设计 `{md}` 刚写完，用户选的模板 `{template}` 比 V1.4 多出的章节有下面 {len(found)} 处没有写好。"
-            "使用 `swdd-generator` skill 的规则（references/export.md 的「模板多出的章节」）逐条补好：\n"
+    return (f"{context}\n\n软件详细设计 `{md}` 刚写完，和用户选的模板 `{template}` 对照，有下面 {len(found)} 处没有写好。"
+            "使用 `swdd-generator` skill 的规则（references/export.md 的「模板优先」）逐条补好：\n"
             + "\n".join(f"{i}. {x}" for i, x in enumerate(found, 1))
             + "\n\n要求：\n"
             "- 按编写说明从源码、SAD 和补充资料里找内容写，要表给表、要图给图；没有依据的写【TBD-待补充：具体缺什么】，"
-            "不照抄说明文字，不编造。\n"
-            "- 多出的小节写在所属章的最后，多出的章写在文末；已有章节的内容和编号、Unit ID、分支编号都不变。\n"
+            "不照抄说明文字和示例，不编造。表里缺的列补在原来的表里。\n"
+            "- 补写的小节写在所属章的最后，补写的章写在文末；已有章节的内容和编号、Unit ID、分支编号都不变。\n"
             f"- 只改这一个文件（新画的图源放在同目录的 img/）。改完运行 `template_diff.py {template} --check {md}` 确认。\n"
             "- 不要提问。缺少依据写不了的，写进 `not_done` 并说明理由。\n\n"
             "完成后按要求的 JSON 返回：`summary` 一句话说明；`changes` 逐条列出改动；`not_done` 没有改的问题和理由，没有就给空数组。")
@@ -1281,8 +1281,11 @@ def swdd_prompt(task: dict[str, Any], module: str, job_path: Path, added: list[d
             "- 只读源码：不要修改工程里的任何文件，只写输出目录；cscope 索引已经建好，不要重建，也不要往工程目录里写。"
             "cscope 结果里的路径如果以任务文件 `cscope.path_map` 的某个键开头，它就是对应的真实目录"
             "（cscope 读不了带空格的路径，工作台换成了不带空格的链接），写进文档时用真实路径。\n"
-            + (f"- 用户选的模板比 V1.4 多出 {len(added)} 个章节或小节（{'、'.join(a['title'] for a in added)}），任务文件的 `added` "
-               "列了每个的位置和编写说明：按说明逐个补写，没有依据的写【TBD-待补充：具体缺什么】，不照抄说明，V1.4 原有的编号不变。\n"
+            + (f"- 用户选了模板 `{doc_template(task, 'swdd')}`，以它为准：先运行 `template_diff.py <模板> --show` 看每章的要求、表头和示例，"
+               "按 skill references/export.md 的「模板优先」写。示例只说明写哪些方面、用什么格式，内容写本模块自己的，不照搬。\n"
+               if doc_template(task, "swdd") else "")
+            + (f"- 模板有、skill 的结构没有的章节或小节 {len(added)} 个（{'、'.join(a['title'] for a in added)}），任务文件的 `added` "
+               "列了每个的位置和编写说明：按说明逐个补写，没有依据的写【TBD-待补充：具体缺什么】，不照抄说明，已有章节的编号不变。\n"
                if added else "")
             + "- 不渲染图、不生成 Word（工作台随后完成）。\n"
             f"{PROGRESS_NOTE}\n\n"
@@ -1989,7 +1992,7 @@ class DesignFlow(quota.Pausable):
             self._fail(task, step, f"模块 {name}：agent 报告完成，但没有找到输出文件 {got.as_posix()}")
             return
         autofix: dict[str, Any] = {}
-        if added:
+        if doc_template(task, "swdd"):
             stopped = False
 
             def fix(found: list[str], k: int) -> dict[str, Any] | None:
@@ -2054,7 +2057,7 @@ class DesignFlow(quota.Pausable):
                 "output": difference_text("SWDD 和源码的函数调用关系", r["errors"]) if r["errors"] else ""}
 
     def _swdd_added(self, task: dict[str, Any]) -> list[dict[str, Any]]:
-        """What the chosen template has besides the form the body of the SWDD follows, with its instructions."""
+        """What the chosen template has besides the skill's own sections, with its instructions."""
         tpl = doc_template(task, "swdd")
         if not tpl:
             return []
@@ -2062,7 +2065,7 @@ class DesignFlow(quota.Pausable):
         return (_json_in(out).get("added") or []) if code == 0 else []
 
     def _swdd_unwritten(self, task: dict[str, Any], md: Path) -> list[str] | None:
-        """Those of them the SWDD does not have, or not by their instructions; None when the script did not run."""
+        """What the template asks for and the SWDD does not have (sections, columns); None when the script did not run."""
         code, out = self.scripts.run("swdd-generator", "template_diff.py", [doc_template(task, "swdd"), "--check", str(md)])
         return _json_in(out).get("errors") if code in (0, 1) else None
 

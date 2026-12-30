@@ -706,7 +706,7 @@ class SwddScripts(FakeScripts):
             folder = Path(args[args.index("--swdd-root") + 1]) / args[-1]
             for md in folder.glob("*.md"):
                 md.with_suffix(".docx").write_bytes(b"docx")
-            return 0, "已生成\n  - 模板比 V1.4 多出章节「配置说明」"
+            return 0, "已生成\n  - 模板的章节「配置说明」SWDD 里没有，写了待补充"
         return 0, ""
 
 
@@ -829,7 +829,7 @@ def test_swdd_retry_goes_on_with_the_modules_not_done_and_word_uses_the_skill_sc
     assert ("extract_diagrams.py", "ModA") in used and ("md_to_docx.py", "ModB") in used
     assert all(c[3] == "C:/shim" for c in scripts.calls if c[1] == "extract_diagrams.py")
     assert Path(t["results"]["swdd"]["modules"]["ModA"]["docx"]).is_file()
-    assert [m["docx_notes"] for m in t["results"]["swdd"]["modules"].values()] == [["模板比 V1.4 多出章节「配置说明」"], []]   # listed once
+    assert [m["docx_notes"] for m in t["results"]["swdd"]["modules"].values()] == [["模板的章节「配置说明」SWDD 里没有，写了待补充"], []]   # listed once
     again = flow.update_draft(task["id"])                                          # 重新生成 starts from scratch
     flow.confirm(again["id"], {})
     assert store.load(task["id"])["results"] == {}
@@ -876,7 +876,7 @@ def test_what_the_swdd_template_adds_is_written_and_the_rest_given_back(tmp_path
     assert t["status"] == "paused" and t["pause"]["step"] == "gen_swdd", t.get("fail_reason")
     job = json.loads((h.runs / t["id"] / "swdd_ModA_job.json").read_text(encoding="utf-8"))
     assert job["added"] == added and job["template"] == tpl.as_posix()
-    assert "多出 1 个章节或小节（配置说明）" in prompts[0] and lack in prompts[1]
+    assert "章节或小节 1 个（配置说明）" in prompts[0] and "以它为准" in prompts[0] and lack in prompts[1]
     flow.go_on(t["id"])
     run_all(flow)
     t = store.load(t["id"])
