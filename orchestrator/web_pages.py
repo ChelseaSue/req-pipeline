@@ -314,8 +314,10 @@ def register_pages(backend: Any) -> None:
         lines = used_models(runs, label_of, backend.agent_names())
         if lines:
             ui.label("使用的模型").classes("wb-label mt-2")
-            for stage, text in lines:
-                ui.label(f"{stage} · {text}").classes("wb-small")
+            with ui.element("div").classes("wb-facts small"):
+                for stage, text in lines:
+                    ui.label(stage).classes("k")
+                    ui.label(text).classes("v")
 
     def readonly_box(text: str) -> None:
         ui.label(text or "—").classes("wb-readonly")
@@ -358,8 +360,10 @@ def register_pages(backend: Any) -> None:
         return chosen or None
 
     def confirm_dialog(title: str, lines: list[str], ok: str, on_ok: Any, tone: str = "primary",
-                       note: dict[str, str] | None = None, note_label: str = "备注") -> None:
-        """A confirmation: title, explanation, optional note field, 返回 / ok."""
+                       note: dict[str, str] | None = None, note_label: str = "备注",
+                       other: tuple[str, Any] | None = None) -> None:
+        """A confirmation: title, explanation, optional note field, 返回 / ok. `other`: a second way to go on, as
+        (button, action), beside ok."""
         with ui.dialog() as dlg, ui.card().classes("wb-card gap-4").style("max-width:720px;width:92vw"):
             ui.label(title).classes("wb-h2 text-2xl")
             for i, line in enumerate(lines):
@@ -372,12 +376,14 @@ def register_pages(backend: Any) -> None:
             with ui.row().classes("w-full justify-end gap-3"):
                 btn("返回", dlg.close)
 
-                async def go() -> None:
+                async def go(action: Any = on_ok) -> None:
                     dlg.close()
-                    r = on_ok()
+                    r = action()
                     if inspect.isawaitable(r):
                         await r
-                btn(ok, go, "danger" if tone == "danger" else "primary")
+                if other:
+                    btn(other[0], lambda: go(other[1]))
+                btn(ok, lambda: go(), "danger" if tone == "danger" else "primary")
         dlg.open()
 
     # ---------------------------------------------------------- form fields (entry and 修改任务信息)

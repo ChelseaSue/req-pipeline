@@ -84,7 +84,7 @@ def make_task(store, root, kind="joint", word=False, out=None):
                         output_dir=str(out or root / "design"), word=word, inputs=inputs)
 
 
-def run_all(flow, limit=20, accept=True):
+def run_all(flow, limit=20, accept=True, push=False):
     """Tick until nothing is left to do; then, with `accept`, a person accepts every task waiting in 待验收
     (2026-12-25) -- the tests of the review itself are in test_design_review.py. A refused acceptance (the commit
     could not be made) leaves the task in review with accept_error."""
@@ -96,7 +96,7 @@ def run_all(flow, limit=20, accept=True):
         for t in flow.store.all():
             if t["status"] == "review":
                 try:
-                    flow.accept(t["id"])
+                    flow.accept(t["id"], push=push)
                 except ActionError:
                     pass
 

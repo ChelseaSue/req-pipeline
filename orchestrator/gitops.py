@@ -209,17 +209,27 @@ def task_worktree(repo: Path, branch: str, wt: Path) -> str:
     return commit
 
 
+def _has_content(repo: Path | str, ref: str, rel: str, data: bytes) -> bool:
+    """The file is at `ref` with this very content (as git would store it: line endings by the path's rules)."""
+    at = git(repo, "rev-parse", "-q", "--verify", f"{ref}:{rel}", check=False).stdout.strip()
+    if not at:
+        return False
+    p = subprocess.run(["git", "-C", str(repo), "hash-object", f"--path={rel}", "--stdin"], input=data, capture_output=True)
+    return p.returncode == 0 and p.stdout.decode().strip() == at
+
+
 def commit_onto(repo: Path, branch: str, files: dict[str, bytes], message: str, base: str) -> tuple[str, list[str]]:
     """commit_files for a task that worked from `base` (where its worktree started): (new tip, []), or ("", problems)
     without committing when the branch changed the same files since `base`, or when the branch is checked out (the
     repository folder) with uncommitted changes to them other than this very content (placing.py puts the documents
     there before they are accepted). Nothing a person did is overwritten. Commits on the branch
-    meanwhile that touch other files are fine: these files go on top of them."""
+    meanwhile that touch other files are fine: these files go on top of them. So is one that has this very content
+    (2026-12-30: this task's own commit, when the push after it was interrupted; or the person committed the file)."""
     for attempt in range(3):
         tip = rev(repo, branch)
         if base and tip != base:
             changed = set(out(repo, "-c", "core.quotepath=false", "diff", "--name-only", base, tip).splitlines())
-            same = sorted(changed & set(files))
+            same = sorted(f for f in changed & set(files) if not _has_content(repo, tip, f, files[f]))
             if same:
                 return "", [f"分支 {branch} 上这些文件在任务开始后有了别的提交：{'、'.join(same[:10])}"
                             + (f" 等 {len(same)} 个" if len(same) > 10 else "")]

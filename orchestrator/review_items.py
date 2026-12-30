@@ -17,6 +17,14 @@ CODE_RULE = ("- 冲突只指输入文件之间的，代码不算（以前的清�
              "这类问题由测试发现；同时有输入文件互相矛盾、或一份文件自己前后矛盾的保留。某个输入文件写明了、当时却按代码写的，"
              "正文改成输入文件的写法，`adopted` 一起更新（`confirmed` 是保持的不动）。\n")
 
+SELF_RE = re.compile(r"(?:前后|自身|自相|互相|相互)(?:说法)?(?:不一致|矛盾|不同)")
+
+
+def code_only(c: dict[str, Any]) -> bool:
+    """An entry from before 2026-12-30 that only says the code does it differently: nothing to confirm. A document that
+    contradicts itself is kept, whatever it says of the code."""
+    return bool(c.get("code")) and not c.get("document") and not SELF_RE.search(f"{c.get('srs', '')} {c.get('adopted', '')}")
+
 
 def _row(**fields: Any) -> dict[str, Any]:
     return {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}}
@@ -56,7 +64,7 @@ def job(before: dict[str, Any]) -> dict[str, Any]:
         for name, mark, fields in (("conflicts", "", CONFLICT), ("proposals", "p", ("id", *PROPOSAL))):
             out[name] += [{"key": f"{d}:{mark}{i}", "doc": d, **{k: c.get(k, "") for k in fields},
                            **({"code": c["code"]} if c.get("code") else {}), "confirmed": said(f"{d}:{mark}{i}")}
-                          for i, c in enumerate(r[name])]
+                          for i, c in enumerate(r[name]) if not code_only(c)]
         out["gaps"] += [{"doc": d, "item": g.get("item", ""), "impact": g.get("impact", "")} for g in r["new_gaps"]]
     return out
 
@@ -86,8 +94,8 @@ def merge(task: dict[str, Any], before: dict[str, Any], data: dict[str, Any], rn
         lists = {}
         for name, mark, fields in (("conflicts", "", CONFLICT), ("proposals", "p", PROPOSAL)):
             word = "设计建议" if mark else "冲突"
+            gone = {str(k) for k in data.get(f"{name}_gone") or []} | {f"{d}:{mark}{i}" for i, c in enumerate(r[name]) if code_only(c)}
             r[name] = [{k: v for k, v in c.items() if k != "code"} for c in r[name]]
-            gone = {str(k) for k in data.get(f"{name}_gone") or []}
             changed = {c.get("key"): c for c in data.get(f"{name}_changed") or []}
             new = [{k: v for k, v in c.items() if k != "doc"} for c in data.get(f"{name}_new") or [] if (c.get("doc") or first) == d]
             taken, kept = {_number(c.get("id")) for c in new} if mark else set(), []

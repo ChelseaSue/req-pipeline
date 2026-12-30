@@ -43,6 +43,61 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
         box.props.update({"data-keep": key, "tabindex": "0"})
         return box
 
+    # ---- the document card of a task page (user request 2026-12-30: 整洁一点): files, checks, then what is to be read
+    def part(title: str) -> None:
+        ui.label(title).classes("wb-part")
+
+    @contextmanager
+    def rows_box():
+        with ui.element("div").classes("wb-rows") as box:
+            yield box
+
+    def doc_file(path: str, kind: str, acts: Any, chip_: tuple[str, str] | None = None) -> None:
+        """A produced file: mark of its type | name, what it is | state | actions. acts: (text, function)."""
+        text, cls = FILE_MARK.get(Path(path).suffix.lower(), ("▤", "text"))
+        with ui.element("div").classes("wb-row wb-docfile"):
+            ui.label(text).classes(f"wb-out-mark {cls}")
+            with ui.element("div").classes("wb-file-text"):
+                ui.label(Path(path).name).classes("wb-file-name").tooltip(path)
+                ui.label(kind).classes("wb-file-dir")
+            if chip_:
+                chip(*chip_)
+            with ui.element("div").classes("wb-item-acts wb-actions"):
+                for name, fn in acts:
+                    btn(name, fn, "link")
+
+    def check_row(name: str, ok: bool | None, text: str = "", detail: str = "") -> None:
+        """One check: mark | name | result, and what is wrong below it. ok None: it was not run."""
+        icon, tone = {True: ("check_circle", "green"), None: ("remove_circle", "grey")}.get(ok, ("cancel", "red"))
+        with ui.element("div").classes("wb-row wb-check"):
+            ui.icon(icon).classes(f"wb-check-{tone}")
+            ui.label(name).classes("wb-check-name")
+            ui.label(text or {True: "通过", None: "未运行"}.get(ok, "未通过")).classes("wb-check-text" + (" bad" if ok is False else ""))
+            if detail:
+                ui.label(detail).classes("wb-check-detail")
+
+    @contextmanager
+    def fold(title: str, open_: bool = False, warn: bool = False):
+        """Remarks behind their title (with the count in it): the card shows what there is, a click shows the text."""
+        with ui.expansion(title, value=open_).classes("wb-row wb-remarks" + (" warn" if warn else "")) as box:
+            yield box
+
+    def facts(rows: Any) -> None:
+        """任务信息: names in one column as wide as the longest, values in the other."""
+        with ui.element("div").classes("wb-facts"):
+            for k, v in rows:
+                ui.label(k).classes("k")
+                ui.label(str(v)).classes("v")
+
+    def timeline(items: list[tuple[str, str]]) -> None:
+        """(heading, note) from the newest on, in one unbroken line."""
+        with ui.element("div").classes("w-full"):
+            for head, note in items:
+                with ui.element("div").classes("wb-tl-item"):
+                    ui.label(head).classes("head")
+                    if note:
+                        ui.label(note).classes("note")
+
     def help_icon(text: str) -> None:
         """An explanation behind a ? next to a label or a title."""
         if text:
@@ -305,4 +360,5 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
     return dict(help_icon=help_icon, step=step, group=group, item=item, file_text=file_text, file_line=file_line,
                 ask_version=ask_version, out_file=out_file, tile=tile, action_bar=action_bar, id_line=id_line,
                 submit_button=submit_button, ask_uncommitted=ask_uncommitted, activity_log=activity_log, stop_reason=stop_reason,
-                paused_banner=paused_banner, scroll_box=scroll_box)
+                paused_banner=paused_banner, scroll_box=scroll_box,
+                part=part, rows_box=rows_box, doc_file=doc_file, check_row=check_row, fold=fold, facts=facts, timeline=timeline)

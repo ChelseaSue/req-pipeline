@@ -3,7 +3,10 @@ up with the remote one (others' pushes are read); after the commit it is pushed,
 重新推送. 新建项目 lists the remote's branches too: choosing one makes the local branch that follows it."""
 from pathlib import Path
 
+import pytest
+
 from orchestrator import gitops
+from orchestrator.design import ActionError
 from orchestrator.web import Backend
 from tests.test_branch_projects import NO_HARA, git, sad_task, two_branches
 from tests.test_design import run_all
@@ -39,7 +42,7 @@ def test_a_design_task_starts_from_the_remotes_latest_and_pushes_its_commit(tmp_
     flow.tick()                                                                   # started: caught up first
     started = store.load(t["id"])
     assert started["work"]["base"] == theirs and "开始前已把本地 develop 快进到 origin/develop" in started["work"]["sync"]
-    run_all(flow)
+    run_all(flow, push=True)
     t = store.load(t["id"])
     assert t["status"] == "done" and not t["push_pending"]
     pub = t["results"]["published"]
@@ -58,7 +61,7 @@ def test_a_push_that_fails_is_tried_again_and_others_pushes_meanwhile_are_merged
     bare = remote_of(tmp_path, r)
     t = sad_task(store, cfg, "fw-feature")
     flow.confirm(t["id"], NO_HARA)
-    run_all(flow)
+    run_all(flow, push=True)
     t = store.load(t["id"])
     assert t["status"] == "done" and t["push_pending"] and t["results"]["published"]["push_error"]
     assert "没有推送到 origin" in t["history"][-1]["note"]
@@ -79,10 +82,76 @@ def test_without_a_remote_nothing_is_pushed(tmp_path):
     r, h, cfg, store, flow = two_branches(tmp_path)
     t = sad_task(store, cfg, "fw-develop")
     flow.confirm(t["id"], NO_HARA)
-    run_all(flow)
+    run_all(flow, push=True)
     t = store.load(t["id"])
     assert t["status"] == "done" and not t.get("push_pending") and "pushed" not in t["results"]["published"]
     assert "推送" not in t["history"][-1]["note"]
+
+
+def test_an_acceptance_interrupted_while_pushing_can_be_given_again_and_pushes_the_commit(tmp_path, monkeypatch):
+    """User request 2026-12-30: with a repository 验收通过 pushes. The workbench closed during the push: the commit is on
+    the local branch, the task still waits; accepted again it is pushed and closed, not refused, not left unpushed."""
+    r, h, cfg, store, flow = two_branches(tmp_path)
+    bare = remote_of(tmp_path, r)
+    git(r, "checkout", "-q", "develop"); write(r / "notes.txt", "mine\n")
+    git(r, "add", "-A"); git(r, "commit", "-qm", "my own commit"); git(r, "checkout", "-q", "main")
+    t = sad_task(store, cfg, "fw-develop")
+    flow.confirm(t["id"], NO_HARA)
+    run_all(flow, accept=False)
+
+    def closed(*a, **k):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(gitops, "push", closed)
+        with pytest.raises(KeyboardInterrupt):
+            flow.accept(t["id"], push=True)
+    t, tip = store.load(t["id"]), git(r, "rev-parse", "develop")
+    assert t["status"] == "review" and Path(t["work"]["worktree"]).is_dir()
+    assert t["id"] in git(r, "log", "-1", "--format=%s", "develop") and git(bare, "rev-parse", "develop") != tip
+    flow.accept(t["id"], push=True)
+    t = store.load(t["id"])
+    assert t["status"] == "done" and t["results"]["published"]["pushed"] == "origin/develop"
+    assert git(bare, "rev-parse", "develop") == git(r, "rev-parse", "develop") == tip              # one commit only
+    note = t["history"][-1]["note"]
+    assert "没有新提交，已推送到 origin" in note
+    assert "原有的 1 个未推送提交" in note and "my own commit" in note                       # not the task's own
+
+
+def test_without_a_project_acceptance_only_closes_the_task(tmp_path):
+    r, h, cfg, store, flow = two_branches(tmp_path)
+    remote_of(tmp_path, r)
+    t = sad_task(store, cfg, "fw-develop")
+    flow.confirm(t["id"], NO_HARA)
+    run_all(flow, accept=False)
+    before = git(r, "rev-parse", "develop")
+    t = store.load(t["id"])
+    t["project"] = ""
+    store.save(t)
+    flow.accept(t["id"])
+    t = store.load(t["id"])
+    assert t["status"] == "done" and not t.get("push_pending") and "published" not in t["results"]
+    assert git(r, "rev-parse", "develop") == before and "提交到" not in t["history"][-1]["note"]
+
+
+def test_the_person_chooses_not_to_push_and_can_do_it_later(tmp_path):
+    """User request 2026-12-30: nothing is pushed by itself any more. Not pushed is no failure: the task is closed, not
+    marked 未推送, and its page still offers the push."""
+    r, h, cfg, store, flow = two_branches(tmp_path)
+    bare = remote_of(tmp_path, r)
+    before = git(bare, "rev-parse", "develop")
+    t = sad_task(store, cfg, "fw-develop")
+    flow.confirm(t["id"], NO_HARA)
+    run_all(flow, accept=False)
+    assert "按你的选择没有推送到 origin" in flow.accept(t["id"])
+    t = store.load(t["id"])
+    pub = t["results"]["published"]
+    assert t["status"] == "done" and pub["commit"] == git(r, "rev-parse", "develop") and pub["push_declined"]
+    assert not t.get("push_pending") and git(bare, "rev-parse", "develop") == before
+    assert flow.repush(t["id"]) == "已推送到 origin/develop"
+    t = store.load(t["id"])
+    assert git(bare, "rev-parse", "develop") == pub["commit"] and "push_declined" not in t["results"]["published"]
+    with pytest.raises(ActionError):
+        flow.repush(t["id"])
 
 
 def test_a_new_project_offers_the_remotes_branches_and_makes_the_local_one(tmp_path):

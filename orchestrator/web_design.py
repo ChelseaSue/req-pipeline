@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,8 @@ def push_text(t: dict[str, Any]) -> str:
         text = f"，已推送到 {pub['pushed']}"
     elif t.get("push_pending"):
         text = f"，推送失败：{pub.get('push_error', '')}"
+    elif pub.get("push_declined"):
+        text = "，按你的选择没有推送到远程"
     else:
         text = "，没有推送（工程没有远程，或设置了不推送）"
     return text + "".join("；" + n for n in ((t.get("work") or {}).get("sync") or []) + (pub.get("sync") or []))
@@ -894,17 +897,28 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                               "正在生成时会先结束 agent。"],
                              "确认取消", lambda: (ui.notify(flow().cancel(did), type="info"), body.refresh()), "danger")
 
+        def publishes(t: dict[str, Any]) -> tuple[str, str]:
+            """Where 验收通过 can put the documents: the branch and the remote, "" when there is none (without a
+            repository the task is just closed, with a remote the person chooses whether to push, 2026-12-30)."""
+            p = flow().project(t)
+            branch = ((t.get("work") or {}).get("branch") or p.get("target_branch") or "") if p else ""
+            return branch, (projects.project_remote(p) or "") if branch else ""
+
         def accept() -> None:
             t = store().load(did)
-            branch = (t.get("work") or {}).get("branch") or ""
-            what = (f"文档提交到开发分支 {branch}，并推送到远程；新的 SRS / SAD 登记到项目信息。任务随后关闭。" if branch
-                    else "任务随后关闭（没有所属工程：文档已在输出目录，不提交）。")
+            branch, remote = publishes(t)
+            to = "" if remote else "（工程没有远程仓库，或设置了不推送：只提交到本地）"
+            what = (f"文档提交到本地开发分支 {branch}{to}；新的 SRS / SAD 登记到项目信息。任务随后关闭。" if branch
+                    else "任务直接关闭（没有所属工程：文档已在输出目录，不提交）。")
+            ask = ([f"请选择是否同时推送到远程 {remote}。推送时，本地 {branch} 上其他还没推送的提交也会一起推送；"
+                    "现在不推送，以后可以在任务页点「推送到远程」。"] if remote else [])
 
-            async def go() -> None:
+            async def go(push: bool = False) -> None:
                 live["hold"] = True                    # the 5 s check must not redraw this dialog's place meanwhile
-                said = ui.notification("正在提交并推送…", spinner=True, timeout=None, type="ongoing")
+                said = ui.notification("正在提交并推送…" if push else "正在提交…" if branch else "正在关闭任务…", spinner=True, timeout=None,
+                                       type="ongoing")
                 try:
-                    ui.notify(await run.io_bound(flow().accept, did), type="positive", multi_line=True)
+                    ui.notify(await run.io_bound(flow().accept, did, "", push), type="positive", multi_line=True)
                 except dz.ActionError as e:
                     ui.notify(str(e), type="warning", multi_line=True)
                 finally:
@@ -914,7 +928,23 @@ def register_design_pages(backend: Any, w: Any) -> None:
             news = flow().srs_news(t)
             older = [f"注意：软件需求已有新版本（{srs_update.names(news)}），这份架构文档还是按原来的版本写的。"
                      "要跟上新版，先点「按新版更新」。"] if news and news["changes"] else []
-            w.confirm_dialog(f"验收通过 {did}", ["确认文档没有问题？", *older, what], "验收通过", go)
+            lines = ["确认文档没有问题？", *older, what, *ask]
+            if remote:
+                w.confirm_dialog(f"验收通过 {did}", lines, "提交并推送", lambda: go(True), other=("只提交，不推送", go))
+            else:
+                w.confirm_dialog(f"验收通过 {did}", lines, "验收通过", go)
+
+        async def push_now() -> None:
+            live["hold"] = True
+            said = ui.notification("正在推送…", spinner=True, timeout=None, type="ongoing")
+            try:
+                ui.notify(await run.io_bound(flow().repush, did), type="info", multi_line=True)
+            except dz.ActionError as e:
+                ui.notify(str(e), type="warning", multi_line=True)
+            finally:
+                said.dismiss()
+                live.pop("hold", None)
+            body.refresh()
 
         def place_again() -> None:
             try:
@@ -1018,11 +1048,15 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                        ).props("outlined dense").classes("w-full")
                 held["box"].set_visibility(c["choice"] in hints)
 
-            def row(title: str, lines: tuple[tuple[str, str], ...]) -> None:
-                ui.label(title).classes("font-bold").style("overflow-wrap:anywhere")
-                for k, v in lines:
-                    if v:
-                        ui.label(f"{k}：{v}").classes("wb-small").style("overflow-wrap:anywhere")
+            several = len({c["label"] for c in items + props}) > 1         # one document: its name need not be on every point
+
+            def row(c: dict[str, Any], lines: tuple[tuple[str, str], ...]) -> None:
+                ui.label(f"{c['label']} · {c['item']}" if several else c["item"]).classes("wb-point-title")
+                with ui.element("div").classes("wb-facts small mb-1"):
+                    for k, v in lines:
+                        if v:
+                            ui.label(k).classes("k")
+                            ui.label(v).classes("v")
 
             def suggestions() -> None:
                 heading(f"需要确认的设计建议（{len(props)} 条）", props)
@@ -1030,12 +1064,17 @@ def register_design_pages(backend: Any, w: Any) -> None:
                          "agent 按你写的改；暂时定不了的选「保留待定」，正文改标 TBD。全部确认后才能验收通过。").classes("wb-small")
                 with w.scroll_box("proposals"):
                     for c in props:
-                        with ui.element("div").classes("w-full").style("border-top:1px solid var(--line);padding-top:10px"):
-                            row(f"{c['label']} · {c['item']}", (("所在章节", c["section"]), ("建议", c["proposal"]), ("理由", c["reason"])))
+                        with ui.element("div").classes("wb-point"):
+                            row(c, (("所在章节", c["section"]), ("建议", c["proposal"]), ("理由", c["reason"])))
                             decide(c, {"ok": "采用", "change": "需要修改", "hold": "保留待定"},
                                    {"ok": ("已采用", "green"), "change": ("需要修改", "amber"), "hold": ("保留待定", "amber")},
                                    {"change": "要改成什么，例如：用 RTOS，任务周期 5 ms / 10 ms", "hold": "还缺什么（可以不填），例如：等平台组确定"})
-            with w.card("gap-3"):
+            waiting = editable and any(not c["choice"] for c in items + props)
+            head = "、".join(f"{len(x)} {unit}" for x, unit in ((items, "处冲突"), (props, "条设计建议")) if x)
+            # nothing to do here now: one line, the points behind it (user request 2026-12-30)
+            done = "已确认" if all(c["choice"] for c in items + props) else "待确认"
+            with w.card("gap-3"), nullcontext() if waiting else ui.expansion(f"{done}的事项：{head}").props(
+                    'header-class="wb-h2"').classes("w-full wb-fold"):
                 if at_step(t) == "revise":
                     ui.label("下面是这一轮修改之前的清单。agent 正按新的输入和修改意见重新核对，改完后更新：不再成立的去掉，"
                              "内容变了的和新增的再请你确认。").classes("wb-small wb-warn")
@@ -1048,10 +1087,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                              "全部确认后才能验收通过。").classes("wb-small")
                 with w.scroll_box("conflicts"):
                     for c in items:
-                        with ui.element("div").classes("w-full").style(
-                                "border-top:1px solid var(--line);padding-top:10px"):
-                            row(f"{c['label']} · {c['item']}", (("软件需求", c["srs"]), ("代码", c["code"]), ("其他文档", c["document"]),
-                                                                ("文档采用", c["adopted"])))
+                        with ui.element("div").classes("wb-point"):
+                            row(c, (("软件需求", c["srs"]), ("其他文档", c["document"]), ("文档采用", c["adopted"])))
                             decide(c, {"ok": "确认（保持现在的写法）", "change": "需要修改"},
                                    {"ok": ("确认保持", "green"), "change": ("需要修改", "amber")},
                                    {"change": "要改成什么，例如：超时按系统需求写 300 ms"})
@@ -1092,14 +1129,15 @@ def register_design_pages(backend: Any, w: Any) -> None:
 
         def review_block(t: dict[str, Any], shown: dict[str, Any]) -> None:
             """待人工验收: two choices, 验收通过 or 继续修改 (user request 2026-12-29: 修改配置 is no answer here)."""
-            wk = t.get("work") or {}
+            branch, remote = publishes(t)
             folders = "、".join(dict.fromkeys(dz.out_dir(shown, d) for d in dz.docs_of(t["kind"])))
             in_project = placing.is_placed(t)
-            where = (f"文档已放到 {folders}，还没有提交。" if in_project or not placing.worktree(t)
+            where = (f"文档已放到 {folders}{'，还没有提交' if branch else ''}。" if in_project or not placing.worktree(t)
                      else f"文档还在临时工作目录 {folders}，没有放进项目文件夹。")
             open_ = sum(1 for c in dz.conflict_items(t) if not c["choice"]), sum(1 for c in dz.proposal_items(t) if not c["choice"])
             first = "、".join(f"{n} {unit}" for n, unit in zip(open_, ("处冲突", "条设计建议")) if n)
-            with w.banner("待人工验收", where + "请打开文档检查。\n没问题：点「验收通过」" + ("，提交、推送并关闭任务" if wk else "，关闭任务")
+            with w.banner("待人工验收", where + "请打开文档检查。\n没问题：点「验收通过」"
+                          + ("，选择是否推送，然后关闭任务" if remote else "，提交到本地分支并关闭任务" if branch else "，关闭任务")
                           + (f"（先在下面确认 {first}）" if first else "")
                           + "。\n有问题：点「继续修改」填写修改建议，agent 在这份文档上改，改完再请你验收。", "amber"):
                 w.btn("验收通过", accept, "primary")
@@ -1123,36 +1161,39 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 ui.label(f"验收记录（{len(rounds)} 轮意见）").classes("wb-h2")
                 with w.scroll_box("rounds"):
                     for fb in reversed(rounds):
-                        ui.label(f"第 {fb['round']} 轮意见 · {hm(fb.get('time', ''))}").classes("font-bold")
-                        ui.label(fb.get("text", "")).classes("wb-pre")
-                        for f in fb.get("files") or []:
-                            with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
-                                ui.label(Path(f).name).classes("grow wb-small").style("overflow-wrap:anywhere;min-width:0")
-                                w.btn("下载", lambda _=None, p=f: ui.download(p), "link")
-                        reply = fb.get("reply")
-                        if not reply:
-                            ui.label("修改中" if t["status"] in ("queued", "revise") else "还没有修改").classes("wb-muted")
-                        else:
-                            if reply.get("summary"):
-                                ui.label("修改：" + reply["summary"]).classes("wb-small")
-                            for x in reply.get("changes") or []:
-                                ui.label(f"· {x}").classes("wb-small")
-                            for x in reply.get("items") or []:
-                                ui.label(f"冲突和建议 · {x}").classes("wb-small")
-                            for x in reply.get("not_done") or []:
-                                ui.label(f"⚠ 没有照做：{x}").classes("wb-small wb-warn")
-                            if reply.get("notes"):
-                                ui.label(reply["notes"]).classes("wb-small")
-                        ui.separator()
+                        with ui.column().classes("wb-point gap-1"):
+                            ui.label(f"第 {fb['round']} 轮意见 · {hm(fb.get('time', ''))}").classes("wb-point-title")
+                            ui.label(fb.get("text", "")).classes("wb-pre")
+                            for f in fb.get("files") or []:
+                                with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
+                                    ui.label(Path(f).name).classes("grow wb-small").style("overflow-wrap:anywhere;min-width:0")
+                                    w.btn("下载", lambda _=None, p=f: ui.download(p), "link")
+                            reply = fb.get("reply")
+                            if not reply:
+                                ui.label("修改中" if t["status"] in ("queued", "revise") else "还没有修改").classes("wb-muted")
+                            else:
+                                if reply.get("summary"):
+                                    ui.label("修改：" + reply["summary"]).classes("wb-small")
+                                for x in reply.get("changes") or []:
+                                    ui.label(f"· {x}").classes("wb-small")
+                                for x in reply.get("items") or []:
+                                    ui.label(f"冲突和建议 · {x}").classes("wb-small")
+                                for x in reply.get("not_done") or []:
+                                    ui.label(f"⚠ 没有照做：{x}").classes("wb-small wb-warn")
+                                if reply.get("notes"):
+                                    ui.label(reply["notes"]).classes("wb-small")
 
         def doc_cards(t: dict[str, Any]) -> None:
             res = t.get("results") or {}
             if dz.is_trace(t["kind"]):
                 trace_card(t, res.get(dz.TRACE_KINDS[t["kind"]]) or {})
                 return
+            # the first summary counts what was there then: after a round of changes, what that round did
+            last = next((fb for fb in reversed(t.get("feedback") or []) if (fb.get("reply") or {}).get("summary")), None)
+            said = f"第 {last['round']} 轮修改：{last['reply']['summary']}" if last else ""
             for doc in dz.docs_of(t["kind"]):
                 if doc != "swdd":
-                    doc_card(dz.DOC_NAME[doc], res.get(doc) or {})
+                    doc_card(dz.DOC_NAME[doc], res.get(doc) or {}, said=said)
                     continue
                 mods = (res.get("swdd") or {}).get("modules") or {}
                 for name, src in dz.module_list(t):
@@ -1177,13 +1218,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     return
                 if r.get("summary"):
                     ui.label(r["summary"]).classes("wb-pre")
-                for d in dz.written_docs(t):            # SWDD: one 追溯整理 per module
-                    with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
-                        ui.label("追溯整理").classes("wb-inline-label").style("min-width:80px")
-                        ui.label(Path(d["md"]).name).classes("grow").style("overflow-wrap:anywhere;min-width:0"
-                                                                           ).tooltip(d["md"])
-                        w.btn("预览", lambda _=None, p=d["md"]: preview(p), "link")
-                        w.btn("打开文件夹", lambda _=None, p=d["md"]: open_folder(p), "link")
+                with w.rows_box():
+                    for d in dz.written_docs(t):            # SWDD: one 追溯整理 per module
+                        file_row(d["md"], "追溯整理", look=True, load=False)
                 if r.get("trace"):
                     trace_block(r["trace"])
                 else:
@@ -1192,26 +1229,38 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 if r.get("notes"):
                     ui.label(r["notes"]).classes("wb-small")
 
-        def trace_block(tr: dict[str, Any]) -> None:
-            """The 追溯矩阵 of a document: the file, the coverage, and what is not traced (to fix in the Markdown)."""
-            with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
-                ui.label("追溯矩阵").classes("wb-inline-label").style("min-width:80px")
-                ui.label(Path(tr["xlsx"]).name).classes("grow").style("overflow-wrap:anywhere;min-width:0").tooltip(tr["xlsx"])
-                w.btn("下载", lambda _=None, p=tr["xlsx"]: ui.download(p), "link")
-                w.btn("打开文件夹", lambda _=None, p=tr["xlsx"]: open_folder(p), "link")
-            for line in tr.get("lines") or []:
-                ui.label(line).classes("wb-small")
-            if tr.get("gap_count"):
-                with ui.expansion(f"未追溯 {tr['gap_count']} 项（回到文档补追溯关系后重新生成）").classes("w-full"), w.scroll_box(tr["xlsx"], lines=True):
-                    for x in tr.get("gaps") or []:
-                        ui.label(f"· {x}").classes("wb-small")
-            elif tr.get("lines"):
-                w.chip("双向追溯完整", "green")
-            for x in tr.get("warnings") or []:
-                ui.label(f"⚠ {x}").classes("wb-small wb-warn")
+        def file_row(path: str, kind: str, chip_: tuple[str, str] | None = None, look: bool = False, load: bool = True) -> None:
+            w.doc_file(path, kind, [*([("预览", lambda _=None: preview(path))] if look else []),
+                                    *([("下载", lambda _=None: ui.download(path))] if load else []),
+                                    ("打开文件夹", lambda _=None: open_folder(path))], chip_)
 
-        def doc_card(title: str, res: dict[str, Any], source: str = "") -> None:
-            with w.card("gap-2"):
+        def remarks(title: str, lines: list[str], key: str, warn: bool = False, open_: bool = False) -> None:
+            with w.fold(title, open_, warn), w.scroll_box(key, lines=True):
+                for x in lines:
+                    ui.label(x).classes("wb-small wb-pre")
+
+        def trace_check(tr: dict[str, Any]) -> None:
+            """The coverage of a 追溯矩阵 as one of the checks."""
+            if tr.get("lines") or tr.get("gap_count"):
+                w.check_row("追溯覆盖", not tr.get("gap_count"), "\n".join(tr.get("lines") or []) or f"未追溯 {tr['gap_count']} 项")
+
+        def trace_remarks(tr: dict[str, Any]) -> None:
+            """What is not traced, to fix in the Markdown."""
+            if tr.get("gap_count"):
+                remarks(f"未追溯 {tr['gap_count']} 项（回到文档补追溯关系后重新生成）", tr.get("gaps") or [], tr["xlsx"], warn=True)
+            if tr.get("warnings"):
+                remarks(f"追溯矩阵的提示 {len(tr['warnings'])} 条", tr["warnings"], tr["xlsx"] + " warnings", warn=True, open_=True)
+
+        def trace_block(tr: dict[str, Any]) -> None:
+            with w.rows_box():
+                file_row(tr["xlsx"], "追溯矩阵")
+                trace_check(tr)
+                trace_remarks(tr)
+
+        def doc_card(title: str, res: dict[str, Any], source: str = "", said: str = "") -> None:
+            """A document of the task (user request 2026-12-30, 整洁一点): what it is, its files, the checks one per line,
+            and what the agent and the scripts remarked, folded. `said`: what the last round of changes did."""
+            with w.card("gap-3"):
                 with ui.row().classes("w-full items-center gap-3"):
                     ui.label(title).classes("wb-h2")
                     ui.space()
@@ -1224,84 +1273,61 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 if not res.get("md"):
                     ui.label("等待生成").classes("wb-muted")
                     return
-                if res.get("summary"):
-                    ui.label(res["summary"]).classes("wb-pre")
-                for label, key in (("Markdown", "md"), ("Word", "docx")):
-                    if res.get(key):
-                        with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
-                            ui.label(label).classes("wb-inline-label").style("min-width:80px")
-                            ui.label(Path(res[key]).name).classes("grow").style(
-                                "overflow-wrap:anywhere;min-width:0").tooltip(res[key])
-                            if key == "md":
-                                w.btn("预览", lambda _=None, p=res[key]: preview(p), "link")
-                            w.btn("下载", lambda _=None, p=res[key]: ui.download(p), "link")
-                            w.btn("打开文件夹", lambda _=None, p=res[key]: open_folder(p), "link")
-                if res.get("conflict_list"):
-                    with ui.row().classes("items-center gap-2 no-wrap w-full wb-actions"):
-                        ui.label("冲突清单").classes("wb-inline-label").style("min-width:80px")
-                        ui.label(Path(res["conflict_list"]).name).classes("grow").style(
-                            "overflow-wrap:anywhere;min-width:0").tooltip(res["conflict_list"])
-                        n = len(res.get("conflicts") or [])
-                        w.chip(f"{n} 处冲突" if n else "没有冲突", "amber" if n else "green")
-                        w.btn("下载", lambda _=None, p=res["conflict_list"]: ui.download(p), "link")
-                        w.btn("打开文件夹", lambda _=None, p=res["conflict_list"]: open_folder(p), "link")
+                if said or res.get("summary"):
+                    ui.label(said or res["summary"]).classes("wb-pre")
+                tr = res.get("trace") or {}
+                w.part("文件")
+                with w.rows_box():
+                    file_row(res["md"], "Markdown 源文件", look=True)
+                    if res.get("docx"):
+                        file_row(res["docx"], "Word 交付文档")
+                    if res.get("conflict_list"):
+                        n = sum(1 for c in res.get("conflicts") or [] if not dz.review_items.code_only(c))
+                        file_row(res["conflict_list"], "冲突清单", (f"{n} 处冲突", "amber") if n else ("没有冲突", "green"))
+                    if tr:
+                        file_row(tr["xlsx"], "追溯矩阵")
                 if res.get("conflict_list_error"):
                     ui.label(res["conflict_list_error"]).classes("wb-small wb-warn")
-                if res.get("trace"):
-                    trace_block(res["trace"])
-                for g in res.get("gates") or []:
-                    with ui.row().classes("items-center gap-2"):
-                        w.chip(g["name"] + ("：通过" if g["ok"] else "：未运行" if g["ok"] is None else "：未通过"),
-                               "green" if g["ok"] else "grey" if g["ok"] is None else "red")
-                    if g["ok"] is not True and g.get("output"):   # failed, or not run and why
-                        ui.label(g["output"] if g.get("full") else g["output"][-600:]).classes("wb-mono")
-                    if g.get("hints"):                   # what the automatic correction left
-                        ui.label(f"需求、输入输出表、接口图和硬件环境图还有 {len(g['hints'])} 处问题").classes("wb-label mt-2 wb-warn")
-                        with w.scroll_box(f"{title} {g['name']}", lines=True):
-                            for x in g["hints"]:
-                                ui.label(f"· {x}").classes("wb-small")
-                fixed = res.get("autofix") or {}
-                if fixed.get("figure"):
-                    ui.label(fixed["figure"]).classes("wb-small wb-warn")
-                if fixed.get("stopped"):
-                    ui.label(f"自动核对没有做完：{fixed['stopped']}").classes("wb-small wb-warn")
-                if fixed.get("changes"):
-                    with ui.expansion(f"自动核对时改了 {len(fixed['changes'])} 处").classes("w-full"), w.scroll_box(f"{title} changes", lines=True):
-                        for x in fixed["changes"]:
-                            ui.label(f"· {x}").classes("wb-small")
-                if fixed.get("not_done"):
-                    ui.label("agent 对没有改的问题的说明").classes("wb-label mt-2")
-                    with w.scroll_box(f"{title} not_done", lines=True):
-                        for x in fixed["not_done"]:
-                            ui.label(f"· {x}").classes("wb-small")
-                if res.get("docx_notes"):                # Word differs from the Markdown here: never silent
-                    n = len(res["docx_notes"])
-                    ui.label(f"所选模板与 SWDD 正文的结构有 {n} 处不同，请核对" if "deviations" in res
-                             else f"Word 按所选模板做了 {n} 处调整，请核对").classes("wb-label mt-2 wb-warn")
-                    with w.scroll_box(f"{title} docx", lines=True):
-                        for x in res["docx_notes"]:
-                            ui.label(f"· {x}").classes("wb-small")
-                if res.get("conflicts"):                 # confirmed in 需要确认的冲突 above (2026-12-25)
-                    ui.label(f"输入冲突 {len(res['conflicts'])} 处，见上方「需要确认的冲突」").classes("wb-small wb-warn")
-                if res.get("proposals"):
-                    ui.label(f"设计建议 {len(res['proposals'])} 条，见上方「需要确认的设计建议」").classes("wb-small wb-warn")
-                if "deviations" in res:
-                    if res["deviations"]:
-                        ui.label(f"与 SAD 的设计偏差 {len(res['deviations'])} 项，见上方「需要确认的冲突」"
-                                 ).classes("wb-small wb-warn")
-                    elif t_sad_checked():
-                        w.chip("与 SAD 核对：无偏差", "green")
-                if res.get("new_gaps"):
-                    ui.label("生成中发现的新缺口（已标 TBD）").classes("wb-label mt-2")
-                    with w.scroll_box(f"{title} gaps", lines=True):
-                        for gp in res["new_gaps"]:
-                            ui.label(f"· {gp.get('item', '')} —— {gp.get('impact', '')}").classes("wb-small")
-                if res.get("render_warnings"):
-                    with ui.expansion("出图提示").classes("w-full"), w.scroll_box(f"{title} render", lines=True):
-                        for x in res["render_warnings"]:
-                            ui.label(x).classes("wb-small")
-                if res.get("notes"):
-                    ui.label(res["notes"]).classes("wb-small")
+                gates = res.get("gates") or []
+                no_deviation = res.get("deviations") == [] and t_sad_checked()
+                if gates or tr.get("lines") or no_deviation:
+                    w.part("检查结果")
+                    with w.rows_box():
+                        trace_check(tr)
+                        for g in gates:                      # failed, or not run: with the reason
+                            out = "" if g["ok"] is True else g.get("output") or ""
+                            w.check_row(g["name"], g["ok"], detail=out if g.get("full") else out[-600:])
+                        if no_deviation:
+                            w.check_row("与 SAD 核对", True, "没有偏差")
+                fixed, gaps = res.get("autofix") or {}, res.get("new_gaps") or []
+                notes = res.get("docx_notes") or []          # Word differs from the Markdown here: never silent
+                hints = [(g["name"], g["hints"]) for g in gates if g.get("hints")]      # what the automatic correction left
+                if not (fixed or gaps or notes or hints or tr.get("gap_count") or tr.get("warnings") or res.get("render_warnings")
+                        or res.get("notes")):
+                    return
+                w.part("核对与说明")
+                with w.rows_box():
+                    trace_remarks(tr)
+                    for name, left in hints:
+                        remarks(f"需求、输入输出表、接口图和硬件环境图还有 {len(left)} 处问题", [f"· {x}" for x in left], f"{title} {name}", warn=True)
+                    if fixed.get("figure"):
+                        remarks("功能间接口图", [fixed["figure"]], f"{title} figure", warn=True, open_=True)
+                    if fixed.get("stopped"):
+                        remarks("自动核对没有做完", [fixed["stopped"]], f"{title} stopped", warn=True, open_=True)
+                    if fixed.get("not_done"):
+                        remarks(f"agent 没有改的问题 {len(fixed['not_done'])} 处", [f"· {x}" for x in fixed["not_done"]], f"{title} not_done", warn=True)
+                    if notes:
+                        remarks(f"所选模板与 SWDD 正文的结构有 {len(notes)} 处不同，请核对" if "deviations" in res
+                                else f"Word 按所选模板做了 {len(notes)} 处调整，请核对", [f"· {x}" for x in notes], f"{title} docx", warn=True)
+                    if gaps:
+                        remarks(f"新发现的缺口 {len(gaps)} 项（已标 TBD）", [f"· {g.get('item', '')} —— {g.get('impact', '')}" for g in gaps],
+                                f"{title} gaps", warn=True)
+                    if fixed.get("changes"):
+                        remarks(f"自动核对时改了 {len(fixed['changes'])} 处", [f"· {x}" for x in fixed["changes"]], f"{title} changes")
+                    if res.get("render_warnings"):
+                        remarks(f"出图提示 {len(res['render_warnings'])} 条", res["render_warnings"], f"{title} render")
+                    if res.get("notes"):
+                        remarks("agent 的说明", [res["notes"]], f"{title} notes", open_=True)
 
         def t_sad_checked() -> bool:
             return bool(((store().load(did).get("inputs") or {}).get("sad_doc") or {}).get("paths"))
@@ -1355,15 +1381,17 @@ def register_design_pages(backend: Any, w: Any) -> None:
                              else "文档已写到 " + "、".join(dict.fromkeys(dz.out_dir(t, d) for d in dz.docs_of(t["kind"]))))
                     text = (where
                             + (f"，已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + push_text(t) if pub.get("commit")
-                               else "，内容和开发分支里的一样，没有新提交")
+                               else "，内容和开发分支里的一样，没有新提交"
+                               + (push_text(t) if pub.get("pushed") or t.get("push_pending") or pub.get("push_declined") else ""))
                             + ("；已登记到项目信息：" + "、".join(pub["registered"]) if pub.get("registered") else "")
                             + (f"；改前的版本备份在 {pub['backup']}" if pub.get("backup") else "")
                             + (f"\n{pub['note']}" if pub.get("note") else "") + "。")
                 with w.banner("已完成" + ("，推送失败" if t.get("push_pending") else ""), text,
                               "amber" if t.get("push_pending") else "blue"):
                     if t.get("push_pending"):
-                        w.btn("重新推送", lambda: (ui.notify(flow().repush(did), type="info", multi_line=True),
-                                                body.refresh()), "primary")
+                        w.btn("重新推送", push_now, "primary")
+                    elif pub and pub.get("push_declined"):   # none for a task without a project
+                        w.btn("推送到远程", push_now)
                     w.btn("重新生成", lambda: ui.navigate.to(f"/design/new/{new_kind(t)}?from={did}"))
             if s != "draft":
                 with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):
@@ -1384,11 +1412,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             live["log"] = w.activity_log(
                                 lambda: backend.task_log(did, t.get("created_at", ""), s if s in dz.AUTO else ""),
                                 lambda x: dz.STATUS_LABEL.get(x, x))
-                            for h in reversed(t["history"][-8:]):
-                                with ui.element("div").classes("wb-tl-item"):
-                                    ui.label(f"{hm(h['time'])} {dz.STATUS_LABEL.get(h['to'], h['to'])}").classes("head")
-                                    if h.get("note"):
-                                        ui.label(h["note"]).classes("note")
+                            w.timeline([(f"{hm(h['time'])} {dz.STATUS_LABEL.get(h['to'], h['to'])}", h.get("note", ""))
+                                        for h in reversed(t["history"][-8:])])
                             w.models_used(t.get("runs") or [], lambda s: dz.STATUS_LABEL.get(s, s))
                         with w.card():
                             ui.label("任务信息").classes("wb-h2")
@@ -1412,13 +1437,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             if dz.task_note(t):
                                 info.append(("补充说明", dz.task_note(t)))
                             if dz.code_roots(t):
-                                info.append(("只作补充的代码", "、".join(Path(p).name or p for p in dz.code_roots(t))))
+                                info.append(("补充代码", "、".join(Path(p).name or p for p in dz.code_roots(t))))
                             if t["kind"] != "swdd" and not dz.is_trace(t["kind"]):
-                                info.append(("标 TBD 的缺口", f"{sum(1 for r in dz.gap_rows(t) if r['choice'] == 'tbd')} 项"))
-                            for k, v in info:
-                                with ui.row().classes("gap-3 no-wrap"):
-                                    ui.label(k).classes("wb-muted").style("min-width:96px")
-                                    ui.label(v).classes("font-bold").style("overflow-wrap:anywhere")
+                                info.append(("TBD 缺口", f"{sum(1 for r in dz.gap_rows(t) if r['choice'] == 'tbd')} 项"))
+                            w.facts(info)
                             work_open_button(w, t)
 
         with w.page("loose"):

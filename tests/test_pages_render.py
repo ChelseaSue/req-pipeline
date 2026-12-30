@@ -504,9 +504,23 @@ def test_several_versions_of_one_document_are_chosen_on_the_page(server):
 def test_what_the_template_changed_and_the_structure_check_are_on_the_task_page(server):
     base, ids, _ = server
     body = get(base + "/design/DS-005")[1]                  # the finished SRS task of design_items
-    for text in ("Word 按所选模板做了 1 处调整", "没有写入（含正文）", "SRS 结构（所选模板）：未通过", "缺少模板章节「范围」",
+    for text in ("Word 按所选模板做了 1 处调整", "没有写入（含正文）", "SRS 结构（所选模板）", "未通过", "缺少模板章节「范围」",
                  "还有 1 处问题", "接口「供电电压」只在一侧", "自动核对时改了 1 处", "图没有图源"):              # shown though that check passed
         assert text in body, text
+
+
+def test_the_task_page_is_in_parts_and_what_is_settled_is_folded(server):
+    """User request 2026-12-30 (整洁一点): files, checks and remarks each in one list; what a round of changes did stands
+    in place of the first summary; points that are confirmed, or cannot be confirmed now, are one line."""
+    base, ids, _ = server
+    pages = [get(f"{base}/design/{i}")[1] for i in ids if i.startswith("DS-")]
+    body = next(b for b in pages if "srs-review" in b)
+    for text in ("文件", "Markdown 源文件", "第 1 轮修改：改了 3.2 节", "需要确认的冲突（1 处）"):
+        assert text in body, text
+    assert "待确认的事项" not in body and "见上方" not in "".join(pages) and "双向追溯完整" not in "".join(pages)
+    sent = next(b for b in pages if "sad-sent-back" in b)
+    assert "待确认的事项：1 处冲突" in sent and "wb-fold" in sent
+    assert any("追溯覆盖" in b and "未追溯 1 项" in b and "检查结果" in b and "核对与说明" in b for b in pages)
 
 
 def test_a_task_paused_at_the_limit_says_when_it_goes_on(server):
@@ -760,7 +774,7 @@ def test_architecture_and_detailed_design_can_make_only_their_trace_matrix(serve
     srs = next(i for i in ids if i.startswith("DS-") and "srs-done" in get(base + f"/design/{i}")[1])
     body = get(base + f"/design/{srs}")[1]
     assert re.search(r"data-keep\W{1,8}conflicts", body)                        # a long list scrolls in its own box (2026-12-30)
-    assert "需要确认的冲突（1 处）" in body and "app.c:Timeout() 用 500 ms" in body and "1 处待确认" in body
+    assert "需要确认的冲突（1 处）" in body and "app.c:Timeout() 用 500 ms" not in body and "1 处待确认" in body
     assert "已有源码目录" in get(base + "/design/new/srs")[1]
 
 

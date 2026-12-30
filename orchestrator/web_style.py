@@ -197,6 +197,27 @@ a{color:var(--primary)}
 .wb-scroll>*{flex-shrink:0}
 .wb-scroll.lines{max-height:260px;gap:4px}
 
+/* the document card of a task page: files, checks, remarks; each a bordered list of rows of one kind */
+.wb-part{font-weight:700;font-size:15px;color:var(--muted);margin-top:8px;margin-bottom:-4px}
+.wb-rows{border:1px solid var(--line);border-radius:12px;width:100%;overflow:hidden}
+.wb-row{width:100%;border-bottom:1px solid var(--line)} .wb-row:last-child{border-bottom:0}
+.wb-docfile{display:flex;align-items:center;gap:14px;padding:12px 18px}
+.wb-docfile .wb-out-mark{width:34px;height:34px;border-radius:8px;font-size:12px} .wb-docfile .wb-file-dir{font-size:13px;margin-top:0}
+.wb-check{display:grid;grid-template-columns:20px 176px minmax(0,1fr);gap:2px 12px;align-items:center;padding:11px 18px}
+.wb-check>.q-icon{font-size:20px} .wb-check-green{color:#1E8E4E} .wb-check-red{color:var(--red)} .wb-check-grey{color:var(--muted)}
+.wb-check-name{font-size:15px;color:var(--text)} .wb-check-text{font-size:14px;color:var(--muted);white-space:pre-line;overflow-wrap:anywhere}
+.wb-check-text.bad{color:var(--red);font-weight:700}
+.wb-check-detail{grid-column:2/-1;font-size:14px;line-height:1.7;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;padding:4px 0 2px}
+.wb-remarks>.q-expansion-item__container>.q-item{padding:10px 18px;min-height:46px;font-size:15px;color:var(--text)}
+.wb-remarks.warn>.q-expansion-item__container>.q-item .q-item__label:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
+  background:#E08A00;margin-right:10px;vertical-align:middle}
+.wb-remarks .nicegui-expansion-content{padding:2px 18px 14px;gap:4px}
+/* one point to confirm: what each side says, the names in one column */
+.wb-point{border-top:1px solid var(--line);padding-top:14px;width:100%} .wb-point-title{font-weight:700;overflow-wrap:anywhere;margin-bottom:6px}
+.wb-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:12px 22px;width:100%;font-size:15px;line-height:1.6}
+.wb-facts>.k{color:var(--muted);white-space:nowrap} .wb-facts>.v{color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
+.wb-facts.small{font-size:14px;gap:4px 16px}
+
 /* timeline */
 .wb-log{width:100%;max-height:420px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:12px 14px;
   font-size:13px;line-height:1.7;overflow-wrap:anywhere;color:var(--text);background:var(--bg)}
@@ -337,6 +358,8 @@ a{color:var(--primary)}
   .wb-loose{gap:18px} .wb-loose .wb-card{padding:20px 18px}
   .wb-loose .wb-fields,.wb-tiles{grid-template-columns:1fr!important} .wb-loose .wb-fields>.wb-field{grid-column:1/-1}
   .wb-step-head{flex-wrap:wrap} .wb-item-head{grid-template-columns:24px minmax(0,1fr) auto;row-gap:10px}
+  .wb-check{grid-template-columns:20px minmax(0,1fr)} .wb-check-text{grid-column:2}
+  .wb-docfile{flex-wrap:wrap} .wb-docfile .wb-item-acts{width:100%;padding-left:48px;justify-content:flex-start}
   .wb-item-sum,.wb-item-acts{grid-column:2/-1;grid-row:auto} .wb-item-state{grid-row:1;grid-column:3} .wb-item-acts{justify-content:flex-start}
   .wb-item-body{padding-left:18px} .wb-out{flex-wrap:wrap}
 }

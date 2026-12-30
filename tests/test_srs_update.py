@@ -253,3 +253,24 @@ def test_what_the_code_does_is_no_part_of_the_conflicts():
         ri.merge(t, before, {"conflicts_gone": [f"{d}:1"], "conflicts_changed": [{**same, "key": f"{d}:0"}],
                              "conflicts_new": [{**same, "item": "N", "doc": d}]}, 1)
         assert t["results"][d]["conflicts"] == [same, {**same, "item": "N"}] and t["conflict_review"] == {f"{d}:0": {"choice": "ok"}}
+
+
+def test_an_old_entry_that_only_names_the_code_is_not_asked_about(tmp_path):
+    """User report 2026-12-30: a task already waiting for acceptance still asked about the code. No round of changes is
+    needed for it; what stays keeps its key, and a document that contradicts itself is still a person's to settle."""
+    import openpyxl
+    from orchestrator.design import write_conflict_list
+    code = {"code": "app.c 用 500 ms", "document": "", "srs": "300 ms", "adopted": "300 ms，按软件需求"}
+    own = {**code, "item": "S", "adopted": "软件需求前后不一致，采用需求条目的写法"}
+    docs = {**code, "item": "D", "document": "HSI 写 400 ms"}
+    t = {"id": "DS-9", "title": "x", "kind": "sad", "results": {"sad": {"md": "x", "conflicts": [{**code, "item": "C"}, own, docs]}}}
+    assert [(c["key"], c["item"]) for c in conflict_items(t)] == [("sad:1", "S"), ("sad:2", "D")]
+    assert "code" not in conflict_items(t)[0]
+    write_conflict_list(t, tmp_path / "list.xlsx")
+    ws = openpyxl.load_workbook(tmp_path / "list.xlsx").active
+    assert "共 2 处" in ws["A2"].value and "app.c" not in str([[c.value for c in r] for r in ws.iter_rows()])
+    t["conflict_review"] = {"sad:2": {"choice": "ok"}}
+    before = ri.snapshot(t)
+    assert [c["key"] for c in ri.job(before)["conflicts"]] == ["sad:1", "sad:2"]
+    assert "不再成立，已去掉 1 条：冲突「C」" in ri.merge(t, before, {}, 1)[0]
+    assert [c["item"] for c in t["results"]["sad"]["conflicts"]] == ["S", "D"] and t["conflict_review"] == {"sad:1": {"choice": "ok"}}

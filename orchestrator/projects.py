@@ -583,26 +583,46 @@ def push_task_branch(task: dict[str, Any], project: dict[str, Any] | None) -> st
     """After a design / verification task committed to the project's branch: catch up with the remote (others may
     have pushed meanwhile) and push the branch (user request 2026-12-24). Recorded in results.published (pushed,
     push_error, sync) and task["push_pending"]; a failure does not fail the task: 重新推送 tries again.
+    Without a new commit (its content is on the branch already: an acceptance interrupted after the commit) the branch
+    is pushed all the same when the remote does not have it (2026-12-30).
     Returns what to add to the task's note, "" when there is nothing to push."""
     pub = (task.get("results") or {}).get("published") or {}
     remote, branch = project_remote(project), pub.get("branch") or ""
-    if not remote or not branch or not (pub.get("commit") or task.get("push_pending")):
+    due = bool(pub.get("commit") or task.get("push_pending"))
+    if not remote or not branch or not (due or pub.get("files")):
         return ""
     repo, notes, sync = Path(project["repo"]), [], {}
     gitops.catch_up(repo, remote, branch, notes, sync, when="推送前")
     try:
+        if not due and gitops.is_ancestor(repo, branch, f"refs/remotes/{remote}/{branch}"):
+            pub["sync"] = notes
+            return "".join("；" + n for n in notes)
         gitops.push(repo, remote, branch)
     except gitops.GitError as e:
         pub.update(push_error=str(e), sync=notes)
         task["push_pending"] = True
         return f"；没有推送到 {remote}（{e}），可点「重新推送」" + "".join("；" + n for n in notes)
-    own = sync.get("local_commits") or []
+    mine = f" [req-pipeline] {task.get('id')} "           # the task's own commit was not there before it
+    own = [c for c in sync.get("local_commits") or [] if mine not in c]
     if own:
         notes.append(f"本地 {branch} 上原有的 {len(own)} 个未推送提交一起推送了：" + "，".join(own))
     pub.update(pushed=f"{remote}/{branch}", sync=notes)
     pub.pop("push_error", None)
     task["push_pending"] = False
     return f"，已推送到 {remote}" + "".join("；" + n for n in notes)
+
+
+def keep_local(task: dict[str, Any], project: dict[str, Any] | None) -> str:
+    """The person chose not to push (user request 2026-12-30): recorded in results.published.push_declined, so that the
+    task page says so and offers the push. Nothing is asked of the remote. Returns what to add to the task's note."""
+    pub = (task.get("results") or {}).get("published") or {}
+    remote, branch = project_remote(project), pub.get("branch") or ""
+    if not remote or not branch or not (pub.get("commit") or pub.get("files")):
+        return ""
+    if not pub.get("commit") and gitops.is_ancestor(project["repo"], branch, f"refs/remotes/{remote}/{branch}"):
+        return ""
+    pub["push_declined"] = True
+    return f"，按你的选择没有推送到 {remote}"
 
 
 def drop_task_workspace(task: dict[str, Any], project: dict[str, Any] | None) -> list[str]:

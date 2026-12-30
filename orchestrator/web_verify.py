@@ -962,11 +962,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                         seen["log"] = w.activity_log(
                             lambda: backend.task_log(vid, t.get("created_at", ""), s if s in vz.AUTO else ""),
                             lambda x: vz.STATUS_LABEL.get(x, x), who=True)
-                        for x in reversed(t["history"][-10:]):
-                            with ui.element("div").classes("wb-tl-item"):
-                                ui.label(f"{hm(x['time'])} {vz.STATUS_LABEL.get(x['to'], x['to'])}").classes("head")
-                                if x.get("note"):
-                                    ui.label(x["note"]).classes("note")
+                        w.timeline([(f"{hm(x['time'])} {vz.STATUS_LABEL.get(x['to'], x['to'])}", x.get("note", ""))
+                                    for x in reversed(t["history"][-10:])])
                         w.models_used(t.get("runs") or [], lambda s: vz.STATUS_LABEL.get(s, s))
                     with w.card():
                         ui.label("任务信息").classes("wb-h2")
@@ -991,10 +988,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                 info.append(("上一轮记录", Path(t["regression"].get("previous", "")).name))
                         if projects.id_ready({"ids": st_.get("ids")}):
                             info.append(("ID 规则", " / ".join(projects.id_scheme({"ids": st_.get("ids")}).values())))
-                        for k, v in info:
-                            with ui.row().classes("gap-3 no-wrap"):
-                                ui.label(k).classes("wb-muted").style("min-width:96px")
-                                ui.label(str(v)).classes("font-bold").style("overflow-wrap:anywhere")
+                        w.facts(info)
                         work_open_button(w, t)
 
         with w.page("loose"):

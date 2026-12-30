@@ -1317,12 +1317,13 @@ def conflict_items(task: dict[str, Any]) -> list[dict[str, Any]]:
 
     def add(key: str, label: str, c: dict[str, Any]) -> None:
         r = review.get(key) or {}
-        out.append({"key": key, "label": label, "item": c.get("item", ""), "srs": c.get("srs", ""), "code": c.get("code", ""),
+        out.append({"key": key, "label": label, "item": c.get("item", ""), "srs": c.get("srs", ""),
                     "document": c.get("document", ""), "adopted": c.get("adopted", ""),
                     "choice": r.get("choice", ""), "text": r.get("text", ""), "applied": r.get("applied", 0)})
     for doc in ("srs", "sad"):
         for i, c in enumerate((res.get(doc) or {}).get("conflicts") or []):
-            add(f"{doc}:{i}", DOC_NAME[doc], c)
+            if not review_items.code_only(c):                    # the key stays the position in the whole list
+                add(f"{doc}:{i}", DOC_NAME[doc], c)
     for name, m in ((res.get("swdd") or {}).get("modules") or {}).items():
         for i, x in enumerate(m.get("deviations") or []):
             add(f"swdd:{name}:{i}", f"SWDD · {name}", {"item": x, "document": "与 SAD 不一致",
@@ -1411,15 +1412,23 @@ def write_conflict_list(task: dict[str, Any], path: str | Path) -> None:
     items = conflict_items(task)
     ws.append([f"{task['title']} 输入冲突清单"])
     ws.append([f"任务 {task['id']}　共 {len(items)} 处　采用规则：以软件需求为准；软件需求没写到的按其他输入文件"])
-    code = any(c["code"] for c in items)             # a list from before 2026-12-30
-    head = (("序号", 6), ("文档", 20), ("冲突项", 28), ("软件需求的写法", 36), *([("代码的实现", 36)] if code else []),
-            ("其他文档的写法", 36), ("文档采用", 36), ("人工确认", 14), ("修改意见", 32))
+    head = (("序号", 6), ("文档", 20), ("冲突项", 28), ("软件需求的写法", 36), ("其他文档的写法", 36),
+            ("文档采用", 36), ("人工确认", 14), ("修改意见", 32))
     ws.append([h for h, _ in head])
     for n, c in enumerate(items, 1):
         said = {"ok": "保持", "change": f"修改（第 {c['applied']} 轮）" if c["applied"] else "需要修改"}.get(c["choice"], "待确认")
-        ws.append([n, c["label"], c["item"], c["srs"], *([c["code"]] if code else []), c["document"], c["adopted"], said, c["text"]])
+        ws.append([n, c["label"], c["item"], c["srs"], c["document"], c["adopted"], said, c["text"]])
     if not items:
         ws.append(["", "", "没有发现输入之间的冲突"])
+    # the same list is not written again: a workbook has the time in it, so it would count as a changed file
+    def cells(sheet: Any) -> list[list[Any]]:
+        return [["" if v is None else v for v in row] for row in sheet.iter_rows(values_only=True)]
+    try:
+        old = openpyxl.load_workbook(path)
+        if old.sheetnames == ["冲突清单"] and cells(old.active) == cells(ws):
+            return
+    except Exception:                                # not there yet, or not a workbook: written
+        pass
     line = Border(*[Side(style="thin", color="BFC5D2")] * 4)
     for row in ws.iter_rows(min_row=3, max_row=ws.max_row, max_col=len(head)):
         for cell in row:
@@ -2287,9 +2296,10 @@ class DesignFlow(quota.Pausable):
         except OSError as e:                          # open in Excel: the page has the conflicts all the same
             res["conflict_list_error"] = f"冲突清单没有写成（文件可能正在 Excel 里打开）：{e}"
 
-    def accept(self, did: str, note: str = "") -> str:
-        """验收通过 (user request 2026-12-25): commit the documents to the project's branch, push, register a new SRS /
-        SAD in 项目信息, then the task is done. When the commit cannot be made the task stays 待验收 with the reason."""
+    def accept(self, did: str, note: str = "", push: bool = False) -> str:
+        """验收通过 (user request 2026-12-25): commit the documents to the project's branch, register a new SRS / SAD in
+        项目信息, then the task is done. Pushed only when the person chose so (`push`, user request 2026-12-30). When the
+        commit cannot be made the task stays 待验收 with the reason."""
         task = self.store.load(did)
         if task["status"] != "review":
             raise ActionError(f"{did} 不在待验收状态")
@@ -2307,7 +2317,7 @@ class DesignFlow(quota.Pausable):
         newer = newer if newer and newer["changes"] else None
         self._list_conflicts(task)
         problems = self._place(task) if placing.folder(task, self.project(task)) else []
-        problems = problems or self._publish(task)
+        problems = problems or self._publish(task, push)
         if problems:
             task["accept_error"] = "；".join(problems)
             self.store.save(task)
@@ -2327,7 +2337,7 @@ class DesignFlow(quota.Pausable):
         if pub.get("commit"):
             done += f"；已提交到开发分支 {pub['branch']}（{pub['commit'][:10]}）" + (pub.get("push_note") or "")
         elif pub.get("files"):
-            done += "；内容和开发分支里的一样，没有新提交"
+            done += "；内容和开发分支里的一样，没有新提交" + (pub.get("push_note") or "")
         if newer:
             done += f"；软件需求已有新版本（{srs_update.names(newer)}），文档仍按原来的版本"
         done += "".join("；" + n for n in (task.get("work") or {}).get("sync") or [])
@@ -2379,7 +2389,7 @@ class DesignFlow(quota.Pausable):
             return "已保存确认，已全部确认，可以验收通过"
         bad, prop = [c for c in change if "proposal" not in c], [c for c in change if "proposal" in c]
         text = "\n".join((["以下输入冲突，验收人确认要修改（其余冲突保持文档现在的写法）："] if bad else []) + [
-            f"- {c['label']} · {c['item']}：改为 {c['text']}" + (f"（代码：{c['code']}）" if c["code"] else "") for c in bad]
+            f"- {c['label']} · {c['item']}：改为 {c['text']}" for c in bad]
             + (["以下设计建议，验收人的决定（其余建议不动，正文里的【待评审-编号】标记由工作台处理）："] if prop else []) + [
             f"- {c['label']} · {c['section']} {c['item']}" + (f"（标记【待评审-{c['id']}】）" if c["marked"] else "") + "："
             + (f"改为 {c['text']}，写成正式的设计结论并去掉标记" if c["choice"] == "change" else
@@ -2490,8 +2500,8 @@ class DesignFlow(quota.Pausable):
                 out += [f for f in img.rglob("*") if f.is_file()] if img.is_dir() else []   # _media: from a Word file
         return [p for p in out if p.is_file()]
 
-    def _publish(self, task: dict[str, Any]) -> list[str]:
-        """The documents into the project's development branch (pushed too, 2026-12-24), and a new SRS / SAD registered in
+    def _publish(self, task: dict[str, Any], push: bool = False) -> list[str]:
+        """The documents into the project's development branch (pushed too with `push`), and a new SRS / SAD registered in
         项目信息 (user decisions 2026-12-23). docs.commit changes with the SRS / SAD, so development items in
         progress start over by the existing rule. A project written in projects.yaml is not changed here."""
         name, p = task.get("project") or "", self.project(task)
@@ -2542,20 +2552,25 @@ class DesignFlow(quota.Pausable):
             else:
                 pub["registered"] = []
                 pub["note"] = f"工程 {name} 写在 projects.yaml 里：文档已提交，但没有改它的登记，请手动更新 docs"
+        # pushed first (2026-12-24), the worktree removed after it: a push takes up to minutes, and a workbench closed
+        # meanwhile leaves a task that can still be accepted again (2026-12-30)
+        pub["push_note"] = projects.push_task_branch(task, p) if push else projects.keep_local(task, p)
         if task.get("work"):
             self._keep_outputs(task, p)
-            note = projects.push_task_branch(task, p)           # to the remote too (user request 2026-12-24)
-            task["results"]["published"]["push_note"] = note   # relocate made task["results"] anew: not `pub`
         return []
 
     def repush(self, did: str) -> str:
-        """重新推送 a task that finished with its commit not pushed (no connection then)."""
+        """Push a finished task's commit: the push failed then (重新推送), or the person chose not to (推送到远程)."""
         task = self.store.load(did)
-        if task["status"] != "done" or not task.get("push_pending"):
+        pub = (task.get("results") or {}).get("published") or {}
+        if task["status"] != "done" or not (task.get("push_pending") or pub.get("push_declined")):
             raise ActionError(f"{did} 没有待推送的内容")
+        if not projects.project_remote(self.project(task)):
+            raise ActionError("工程没有远程仓库，或设置了不推送")
+        task["push_pending"] = True                       # asked for now: pushed, or shown as 未推送
+        pub.pop("push_declined", None)
         projects.push_task_branch(task, self.project(task))
         self.store.save(task)
-        pub = task["results"]["published"]
         return f"仍未推送：{pub.get('push_error', '')}" if task.get("push_pending") else f"已推送到 {pub.get('pushed', '')}"
 
     def _keep_outputs(self, task: dict[str, Any], p: dict[str, Any]) -> None:

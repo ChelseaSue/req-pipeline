@@ -1094,6 +1094,8 @@ class VerifyFlow(quota.Pausable):
                            f"{wt.as_posix()}：处理后点「重试」")
                 return True
             pub["commit"] = sha
+        # before the worktree is removed (2026-12-30): interrupted here, the task can still be run on
+        pub["push_note"] = projects.push_task_branch(task, p)  # to the remote too (user request 2026-12-24)
         dest = self.runs / task["id"] / "output"
         for rel in files:
             (dest / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -1102,8 +1104,6 @@ class VerifyFlow(quota.Pausable):
         task["root"] = Path(p["repo"]).as_posix()
         w["kept"] = dest.as_posix()
         projects.drop_task_workspace(task, p)
-        note = projects.push_task_branch(task, p)           # to the remote too (user request 2026-12-24)
-        task["results"]["published"]["push_note"] = note   # relocate made task["results"] anew: not `pub`
         return False
 
     @staticmethod

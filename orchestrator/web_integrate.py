@@ -561,12 +561,6 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         html.append("</div>")
         ui.html("".join(html), sanitize=False).classes("w-full")
 
-    def kv(rows: list[tuple[str, str]]) -> None:
-        for k, v in rows:
-            with ui.row().classes("gap-3 no-wrap"):
-                ui.label(k).classes("wb-muted").style("min-width:96px")
-                ui.label(str(v)).classes("font-bold").style("overflow-wrap:anywhere")
-
     @ui.page("/integrate/{iid}")
     def integrate_task(iid: str) -> None:
         w.frame(iid, "/")
@@ -671,25 +665,22 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                         seen["log"] = w.activity_log(
                             lambda: backend.task_log(iid, t.get("created_at", ""), s if s in iz.AUTO else ""),
                             lambda x: iz.STATUS_LABEL.get(x, x), who=True)
-                        for x in reversed(t["history"][-12:]):
-                            with ui.element("div").classes("wb-tl-item"):
-                                ui.label(f"{hm(x['time'])} {iz.STATUS_LABEL.get(x['to'], x['to'])}").classes("head")
-                                if x.get("note"):
-                                    ui.label(x["note"]).classes("note")
+                        w.timeline([(f"{hm(x['time'])} {iz.STATUS_LABEL.get(x['to'], x['to'])}", x.get("note", ""))
+                                    for x in reversed(t["history"][-12:])])
                         w.models_used(t.get("runs") or [], lambda s: iz.STATUS_LABEL.get(s, s))
                     with w.card():
                         ui.label("任务信息").classes("wb-h2")
                         st_ = t.get("settings") or {}
-                        kv([("目标分支", inp.get("target", "")), ("集成分支", work.get("branch", "（开始后创建）")),
-                            ("要合并的分支", "、".join(inp.get("branches") or [])),
-                            ("上个版本", f"{inp.get('base_ref', '')}（{(inp.get('base_commit') or '')[:10]}）"),
-                            ("版本号", st_.get("version", "")), ("文档版本", st_.get("doc_version", "V0.1")),
-                            ("测试记录", "跳过集成测试" if st_.get("skip_it") else
-                             Path(inp.get("previous_record") or "").name or "未选（全部用例）"),
-                            ("交付模板", (f"{inp.get('release_kind') or iz.RELEASE_KINDS[0]}：{inp['deliver_templates']}"
-                                         if inp.get("deliver_templates") else "内置版式")),
-                            ("上版交付", inp.get("prev_deliver") or ("—" if not inp.get("deliver_templates") else "未选（用模板库）")),
-                            ("worktree", work.get("worktree", ""))])
+                        w.facts([("目标分支", inp.get("target", "")), ("集成分支", work.get("branch", "（开始后创建）")),
+                                 ("要合并的分支", "、".join(inp.get("branches") or [])),
+                                 ("上个版本", f"{inp.get('base_ref', '')}（{(inp.get('base_commit') or '')[:10]}）"),
+                                 ("版本号", st_.get("version", "")), ("文档版本", st_.get("doc_version", "V0.1")),
+                                 ("测试记录", "跳过集成测试" if st_.get("skip_it") else
+                                  Path(inp.get("previous_record") or "").name or "未选（全部用例）"),
+                                 ("交付模板", (f"{inp.get('release_kind') or iz.RELEASE_KINDS[0]}：{inp['deliver_templates']}"
+                                              if inp.get("deliver_templates") else "内置版式")),
+                                 ("上版交付", inp.get("prev_deliver") or ("—" if not inp.get("deliver_templates") else "未选（用模板库）")),
+                                 ("worktree", work.get("worktree", ""))])
 
         def review_card(t: dict[str, Any]) -> None:
             """集成测试没有通过：每个问题选处理方式（user decision 2026-12-22)."""
