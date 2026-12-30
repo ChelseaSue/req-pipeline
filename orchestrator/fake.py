@@ -109,6 +109,15 @@ def _fake_trace(job: dict) -> list[str]:
                 "| 需求 ID | 标题 | 实现组件ID | 状态 |", "|---|---|---|---|", "| FAKE_SRS_APP_001 | 假需求 | C-APP | ✅ |"]
     if job["doc"] == "swdd":
         m = job["module"]["name"]
+        if job.get("call_graph"):                  # the units as the call table has them
+            import json
+            fns = json.load(open(job["call_graph"], encoding="utf-8")).get("functions") or []
+            units = [(f["name"], f["scope"] or "Internal") for f in fns if f["state"] == "active" and not f["dead"]]
+            if units:
+                return ["| Component ID | Unit ID | Unit name | External/Internal Function |", "|---|---|---|---|",
+                        *[f"| {m} | {m}_unit_{i:02d} | {n} | {s} |" for i, (n, s) in enumerate(units, 1)], "",
+                        "| SAD Component ID | SAD Component Name | Unit ID | Unit Name |", "|---|---|---|---|",
+                        *[f"| C-APP | 假组件 | {m}_unit_{i:02d} | {n} |" for i, (n, s) in enumerate(units, 1)]]
         return ["| Component ID | Unit ID | Unit name | External/Internal Function |", "|---|---|---|---|",
                 f"| {m} | {m}_unit_01 | {m}_Main | External |", "",
                 "| SAD Component ID | SAD Component Name | Unit ID | Unit Name |", "|---|---|---|---|",

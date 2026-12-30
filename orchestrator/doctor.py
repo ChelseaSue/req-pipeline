@@ -146,7 +146,7 @@ def check(h: Home, which: Callable[[str], str | None] = shutil.which,
         add("设计板块（Word 输出）", tool, OK if ok else WARN, note,
             "" if ok else "只影响设计板块的 Word 输出，Markdown 不受影响")
     for tool, ok, note in gen_tools_status(""):
-        add("设计板块（软件详细设计）", tool, OK if ok else WARN, note, "")
+        add("软件详细设计（设计、开发、集成）", tool, OK if ok else WARN, note, "")
 
     # ---- desktop shortcut
     lnk = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop" / "软件研发工作台.lnk"

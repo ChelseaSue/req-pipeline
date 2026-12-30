@@ -73,5 +73,5 @@ def run(h: Home, *, skills: bool = True, shortcut: bool = True, cscope: bool = T
             try:
                 out += ["cscope  " + x for x in cscope_tool.install()]
             except cscope_tool.CscopeError as e:
-                out.append(f"cscope 未安装（只影响软件详细设计找调用关系）：{e}")
+                out.append(f"cscope 未安装（生成软件详细设计必需，其他功能不受影响；任务开始时会再自动安装一次）：{e}")
     return out

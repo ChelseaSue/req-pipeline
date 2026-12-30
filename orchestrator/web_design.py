@@ -754,9 +754,27 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     tools = [x for x in dz.tools_status(backend.home, backend.cfg(), kind) if not x[1]]
                     if tools:
                         w.banner("Word 输出缺少工具", "；".join(f"{t}：{n}" for t, _, n in tools), "amber")
-                for t_, ok_, n_ in dz.gen_tools_status(kind):
-                    if not ok_:
-                        w.banner(f"缺少 {t_}", n_, "amber")
+                tried = {"said": ""}
+
+                @ui.refreshable
+                def needed() -> None:                 # cscope for a SWDD: required, installed here or when the task starts
+                    for t_, ok_, n_ in dz.gen_tools_status(kind):
+                        if ok_:
+                            continue
+                        with w.banner(f"缺少 {t_}", tried["said"] or n_, "red" if tried["said"] else "amber"):
+                            if os.name != "nt":
+                                continue
+
+                            async def install() -> None:
+                                from orchestrator import cscope_tool
+                                now.props("loading")
+                                done, said = await run.io_bound(cscope_tool.ensure)
+                                tried["said"] = "" if done else said          # stays on the page: it says what to do
+                                ui.notify(f"已装好，可以用了：{said}" if done else "没有装上，原因见页面上的提示",
+                                          type="positive" if done else "negative")
+                                needed.refresh()
+                            now = w.btn("再试一次" if tried["said"] else "现在安装", install, "primary", "download")
+                needed()
             ui.label(("追溯矩阵覆盖输出目录下的全部模块。提交后按顺序为每个模块生成一份 SWDD，已有的原地更新。")
                      if kind == "swdd" else
                      (f"提交后 agent 只整理{dz.TRACE_SKILL_TEXT.get(kind, '')}里已经写明的追溯关系（不推断、不改文档），"
@@ -1296,7 +1314,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                         trace_check(tr)
                         for g in gates:                      # failed, or not run: with the reason
                             out = "" if g["ok"] is True else g.get("output") or ""
-                            w.check_row(g["name"], g["ok"], detail=out if g.get("full") else out[-600:])
+                            w.check_row(g["name"], g["ok"], g.get("text", ""), detail=out if g.get("full") else out[-600:])
                         if no_deviation:
                             w.check_row("与 SAD 核对", True, "没有偏差")
                 fixed, gaps = res.get("autofix") or {}, res.get("new_gaps") or []

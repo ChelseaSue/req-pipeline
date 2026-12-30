@@ -124,7 +124,9 @@ python -c "import docx, PIL, cairosvg, openpyxl; print('OK')"
 | `GRAPHVIZ_DOT` | Path to Graphviz dot executable (optional if in PATH) | `D:/tools/Graphviz/bin/dot.exe` |
 | `PUPPETEER_EXECUTABLE_PATH` | Path to Chrome/Chromium (optional if auto-detected) | `C:/Program Files/Google/Chrome/Application/chrome.exe` |
 
-## 6. cscope
+## 6. cscope (required)
+
+The skill stops without it; text search is no substitute. `scripts/call_graph.py` builds the call table of a module from it (see `references/cscope_usage.md`).
 
 `cscope` is used for accurate C source analysis — **function definition lookup, symbol references, caller/callee relationships**. The SKILL mandates cscope over `grep` because it understands C syntax, distinguishes definitions from calls, and has a pre-built index for whole-project queries in milliseconds.
 

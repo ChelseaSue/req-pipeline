@@ -765,6 +765,8 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                             ui.label(f"· {p}").classes("wb-small")
                         for x in r.get("design_deviation") or []:
                             ui.label(f"· SWDD 与 SAD 不一致（提醒）：{x}").classes("wb-small wb-muted")
+                        for x in r.get("graph_notes") or []:
+                            ui.label(f"· {x}").classes("wb-small wb-warn")
             rounds = work.get("it_rounds") or []
             if (res.get("it") or {}).get("skipped"):
                 with w.card("gap-2"):

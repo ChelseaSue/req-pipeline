@@ -62,7 +62,7 @@ grep -rn '#include "{头文件名}"' {项目根}/ | grep -v "{模块路径}/"
 - 有跨目录引用 → 对外 API 头文件（`External` 作用域）
 - 仅本目录内引用 → 私有头文件（`Internal` 作用域）
 
-**函数对外/内部分类**：通过 cscope 而不是通过头文件归属判断：
+**函数对外/内部分类**：直接用调用关系表的 `scope`（`call_graph.py`，见 [cscope_usage.md](cscope_usage.md)）；为空的手工查。按调用者判断，不按头文件归属：
 ```bash
 # 查某函数的所有调用者文件
 cscope -dL -3 函数名 | awk '{print $1}' | sort -u

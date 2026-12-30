@@ -112,7 +112,25 @@ cscope -dL -3 AINCU_bInclOutRange | awk '{print $1}' | sort -u
 
 **数据库时效性**：每次源码变更后必须重新 `cscope -bqk`，否则查询返回过时结果。建议在 SWDD 生成开始前强制重建一次。
 
-## cscope 的限制（必须人工补救）
+## 调用关系表（先做这一步）
+
+一次查完模块里全部函数的上下游，不用逐个函数查：
+
+```bash
+python scripts/call_graph.py --files cscope.files --db cscope.out --module <模块目录> --root <工程根目录> --out call_graph.json
+python scripts/call_graph.py --check <SWDD.md> --graph call_graph.json     # 写完文档后核对，有差异返回 1
+```
+
+- `cscope.files` 用绝对路径或相对当前目录的路径；索引不存在时自动建，源码变了加 `--rebuild`；`--module` 可以给多个。
+- `--root` 下找到编译这个模块的工程文件（IAR `.ewp`、Keil `.uvprojx`、`.cproject`、Makefile）时，用其中的宏定义和源文件清单判断条件编译；
+  没有工程文件时用 `--define 宏=值` 给出。一个宏有多种取值、或者算不出来时标 `unknown`，不猜。
+- 目录名带空格时先建不带空格的链接，用 `--path-map` 给出 `{链接: 真实目录}` 的 JSON。
+- 每个函数的字段：`scope`（External / Internal，空表示不能确定）、`callers` / `callees`（`state`：active / inactive / unknown，
+  `via` 经过的宏，`kind` 为 register 是登记到函数表或回调）、`dead`（没有任何有效使用）、`review`（要人工或 agent 看源码确认的原因）。
+
+退出码 2 表示 cscope 不能用或输入有误，先解决再继续。
+
+## cscope 的限制（调用关系表已处理前两项，第 3 项给出登记处；手工查询时要自己补）
 
 1. **不理解 `#if 0` / `#ifdef MACRO` 未启用分支** —— cscope 会把这些分支中的调用也算进结果。找到 caller 后必须用 Read 工具查看上下文确认是否在有效编译路径内。
 2. **宏函数链** —— `#define FOO BAR` 这种宏函数 cscope 只能定位到 `#define`/`#undef`。宏链追踪必须手动沿链逐层 `-3` 查询。

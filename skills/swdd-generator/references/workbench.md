@@ -8,7 +8,9 @@
   模块目录有多个 `.c` 时（§0 步骤 5），按 SAD 的组件划分处理；SAD 没有区分子组件就视为单组件，不询问。
 - **输出位置**：`<SWDD 输出根目录>/<模块名>/<文档前缀>_<模块名>_Software_Detailed_Design_Document_EN.md`，
   图源放在同目录的 `img/`。**只出 Markdown 和图源**（Mermaid / PlantUML），不渲染 PNG、不转 docx。
-- **cscope**：在工程根目录用 `cscope -bqk` 重建数据库后再分析。`cscope.out*` 是临时文件，不属于交付物。
+- **调用关系**：调用方给了调用关系表（`call_graph.json`）时直接用，规则见「工作台调用模式」的同名条目；没给时先运行
+  `scripts/call_graph.py` 生成（见 [cscope 说明](cscope_usage.md)）。索引和表是临时文件，放在工程外，不属于交付物。
+  没有 cscope 时停止，写明原因，不用文本搜索代替。
 - **已有 SWDD 时原地更新**：
   - 未改动的函数：章节、Unit ID、流程图和分支编号保持不变；
   - 改动的函数：按现行源码重画流程图、重新编号分支、更新函数属性表（Branch No 等）；
@@ -49,12 +51,19 @@
     写完运行 `template_diff.py <template> --check <输出文件>` 核对。`template` 是模板路径；
   - `inputs` 里 `key` 为 `supplements` 的是补充资料（如参考样例），只作参考。
 - **只读源码**：不得修改 `project_root` 下的任何文件，只写 `output.dir`。
-- **cscope 数据库不写进工程**：源文件清单已在 `cscope.files`，用
-  `cscope -bqk -i <cscope.files> -f <cscope.db>` 建库，用 `cscope -d -f <cscope.db> -L3 <函数名>` 查调用者。
-  cscope 读不了带空格的路径，工作台已把这类目录换成不带空格的链接：结果里的路径以 `cscope.path_map` 的某个键开头时，
-  换回对应的真实目录再写进文档；`cscope.left_out` 里的文件（文件名本身带空格）不在库里，要用 Grep / Read 补查。
-  在 PowerShell 里运行时 `-q` 可能提示 `ignoring -q option`，不影响查询。
-  cscope 不可用时改用 Grep 搜索调用关系，并在结果的 `notes` 里说明。
+- **调用关系按表写**：`call_graph` 是工作台用本 skill 的 `scripts/call_graph.py` 生成的调用关系表，每个函数一条：
+  - `scope`：External / Internal，直接采用；`callers` / `callees`：上下游，`state` 为 `active` 的才画进静态图和动态图，
+    `inactive` 是没有编译的，不写；`via` 是中间经过的宏；`kind` 为 `register` 的是登记到函数表或回调，`used_in` 是使用这张表的函数；
+  - `state` 为 `inactive` 的函数没有编译，不列为单元；
+  - `dead` 为 true：没有任何有效的使用。读源码确认后按死代码规则处理；
+  - `review` 不为空：脚本判断不了（条件编译的宏取值不明、回调从哪里调用等）。读所列位置的源码确认，自己定 External / Internal，
+    把结论写进结果的 `notes`（函数、结论、依据），确认不了的写进 `new_gaps`。
+  - 写完运行 `python <本 skill>/scripts/call_graph.py --check <输出文件> --graph <call_graph>`，列出的差异改到没有为止；
+    提示（hints）逐条看，确实漏画的补上。
+- **索引不写进工程**：工作台已建好索引 `cscope.db`，需要另外查时用 `cscope -d -f <cscope.db> -L0 <符号>`，不要重建。
+  cscope 读不了带空格的路径，工作台已把这类目录换成不带空格的链接：查询结果里的路径以 `cscope.path_map` 的某个键开头时，
+  换回对应的真实目录再写进文档（调用关系表里已经是真实路径）；`cscope.left_out` 里的文件（文件名本身带空格）不在索引里，要用 Read 补查。
+  cscope 运行不了时停止，把原因写进 `notes` 返回，不用文本搜索代替。
 - **多个 `.c` 的模块**：按 SAD 的组件划分处理；没有 SAD 或 SAD 没有区分子组件时视为单组件，不询问。
 - **推不出的信息标 TBD**：源码里得不到的内容（如 ASIL 等级、3.3 追溯的需求编号、标定参数的来源）写 `【TBD-待补充：…】`，
   在结果的 `new_gaps` 里逐条列出，不要编造。
@@ -96,6 +105,7 @@
 
 **本 skill 的补充**：
 - 每个模块一份 `documents` 项；意见只涉及部分模块时，其余模块不动。
+- `call_graph`（有时才出现）：每个模块的调用关系表 `{模块名: 路径}`，改到调用关系、单元划分时按它写，改完用 `call_graph.py --check` 核对。
 - 源码只读：SWDD 必须与代码一致。意见要求写成与代码不同的行为时不改，写进 `not_done`，说明代码实际怎样。
 - 未改动函数的 Unit ID 和分支编号不变；改了流程图时，按「强制规范」重新编号该函数的分支，其余函数不动。
 

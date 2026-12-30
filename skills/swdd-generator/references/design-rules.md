@@ -212,7 +212,7 @@ grep -n "//.*extern" {模块路径}/*.h
 
 **类型3 - 定义了但无调用方（最重要！）：**
 
-**⚠️ 必须使用 cscope 而非 grep 做调用方查询。** 详细命令见 [references/cscope_usage.md](cscope_usage.md)。
+**⚠️ 先看调用关系表里 `dead` 为 true 的函数，再按下面的方法手工确认；必须使用 cscope 而非 grep 做调用方查询。** 详细命令见 [references/cscope_usage.md](cscope_usage.md)。
 
 ```bash
 # 查找某函数的所有调用者（caller）
@@ -326,7 +326,9 @@ done
 
 ## 函数关系分析工具 — cscope（独立生成）
 
-以下索引要求适用于独立生成。工作台指定索引位置或明确允许回退时，优先执行工作台章节的调用分析规则。
+**先用脚本生成调用关系表**：`scripts/call_graph.py` 用 cscope 查出每处使用，再判断条件编译是否生效、沿宏链找到真正的调用方、
+查出函数表和回调的登记处，并给出 External / Internal。按表写，只对标了 `review` / `dead` 的函数按下面的规则手工确认。
+用法见 [cscope_usage.md](cscope_usage.md)。工作台已给出表时不用再生成。没有 cscope 时先安装，不用文本搜索代替。
 
 **规则**：所有函数定义查找、引用查找、调用关系（caller/callee）分析必须使用 `cscope`，**禁止用 `grep -rn "函数名"` 做调用分析**。grep 仅用于非 C 语义的搜索（markdown/mmd/puml 格式校验、`#ifdef` 宏名扫描等）。
 

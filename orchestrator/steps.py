@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects, quota, scope, srs_check
+from orchestrator import callgraph, control, gitops, projects, quota, scope, srs_check
 from orchestrator.models import run_fields
 from orchestrator.agents import (QUOTA, STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, fail_text,
                                  run_agent, short_fail, spec_from_config)
@@ -974,6 +974,11 @@ class AgentSteps:
             basis = ("**本工程没有 SAD**：SWDD 按代码如实描述，不做设计偏差核对。下面的选定方案只作背景，"
                      "代码与方案原文不同的地方写进 `notes`，不算设计偏差。")
             deviation_field = "本工程没有 SAD，固定为空列表。"
+        try:                                        # no cscope, no SWDD: a person sees to it before an agent is started
+            tables = callgraph.in_worktree(Path(p["repo"]), wt, paths)
+        except callgraph.CallGraphError as e:
+            return Outcome("blocked", message=f"{e}\n解决后点「处理后继续」，从这一步接着做。")
+        swdd_step += callgraph.step_note(tables)
         common = dict(context=self._context(req, workspace), modules=module_lines, swdd_dir=swdd_dir,
                       prefix=req["project"], ut_root=ut_root, swdd_step=swdd_step, basis=basis,
                       deviation_field=deviation_field, selected=sel, review_comment=req["review_comment"] or "（无）",
@@ -993,6 +998,7 @@ class AgentSteps:
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"], codex_sandbox="workspace-write")
         n = sum(1 for r in req["runs"] if r["step"] == step) + 1
         res, run = self._call(step, req, prompt, rules, schema, wt, policy, log_name=f"{step}.{n}")
+        graph_notes = callgraph.finish(wt, tables, swdd_dir)
 
         # Only SWDD and unit-test files may change (only SWDD when SWE.4 is skipped); source fixes belong to develop.
         changed = gitops.dirty_files(wt)
@@ -1004,6 +1010,8 @@ class AgentSteps:
             return self._failed(res, run)
 
         d = dict(res.data or {})
+        if graph_notes:                             # the document, not the code: said, not sent back to develop
+            d["notes"] = list(d.get("notes") or []) + graph_notes
         reported = {m["module"]: m for m in d["modules"]}
         problems: list[str] = []
         baseline: list[str] = []

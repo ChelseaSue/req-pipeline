@@ -47,7 +47,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects, quota, srs_check
+from orchestrator import callgraph, control, gitops, projects, quota, srs_check
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError
@@ -794,7 +794,8 @@ class IntegrateFlow(quota.Pausable):
             self.store.transition(task, "gen_it", "orchestrator", "没有需要重跑单元测试的模块")
             return
         ut_root, swdd_dir = projects.unit_test_root(p), projects.swdd_dir(p, wt, "HEAD")
-        gitops.ensure_excludes(Path(p["repo"]), [f"{ut_root}/*/build/", f"{ut_root}/*/report/coverage/", "cscope.*",
+        repo = Path(p["repo"])
+        gitops.ensure_excludes(repo, [f"{ut_root}/*/build/", f"{ut_root}/*/report/coverage/", "cscope.*",
                                                  "cppcheck-addon-ctu-file-list"])
         build = projects.effective_build(p)[0]
         # the SAD is for the SWDD part (SWE.3: SWDD <-> SAD traceability), not for the unit tests, which trace to the
@@ -807,6 +808,11 @@ class IntegrateFlow(quota.Pausable):
         lines = "\n".join(f"- `{Path(m).name}`：源码 `{m}/`；改动的文件："
                           + ("、".join(f"`{f}`" for f in sorted(changed) if f.startswith(m + "/")) or "（无）")
                           for m in need)
+        try:                                    # no cscope, no SWDD: a person sees to it before an agent is started
+            tables = callgraph.in_worktree(repo, wt, {Path(m).name: m for m in need})
+        except callgraph.CallGraphError as e:
+            self._block(task, "unit_verify", str(e))
+            return
         prompt = (f"你在软件研发工作台的集成任务 {task['id']}（版本 {task['settings']['version']}）里做合并后的"
                   "详细设计更新和单元验证。\n\n"
                   f"当前目录是集成分支 `{w['branch']}` 的 worktree，多个分支已合并并通过编译。下面这些模块合并后的代码"
@@ -814,7 +820,7 @@ class IntegrateFlow(quota.Pausable):
                   f"{lines}\n\n"
                   "对每个模块：\n"
                   f"1. 使用 `swdd-generator` skill 的「增量更新模式」更新 `{swdd_dir}/<模块>/` 下的 SWDD（以代码为准）"
-                  f"{sad_rule}\n"
+                  f"{sad_rule}{callgraph.step_note(tables)}\n"
                   f"2. 使用 `swuv` skill 的「非交互模式」在 `{ut_root}/<模块>/` 下更新并执行单元测试，"
                   f"**只对本次改动的代码判定**（相对集成开始时目标分支的提交 `{w['start'][:10]}`）；"
                   "`coverage.json` 必须用 `collect_coverage.py` 生成。\n"
@@ -823,6 +829,7 @@ class IntegrateFlow(quota.Pausable):
                   "完成后按要求的 JSON 返回（字段含义同单元验证步骤）。")
         rules = render(prompt_file("rules_verify.md"), swdd_dir=swdd_dir, ut_root=ut_root)
         res = self._agent(task, "unit_verify", prompt, schema_file("unit_verify.json"), wt, build, rules=rules)
+        graph_notes = callgraph.finish(wt, tables, swdd_dir)
         if res is None:
             return
         task = self.store.load(task["id"])
@@ -849,6 +856,7 @@ class IntegrateFlow(quota.Pausable):
         res_all.setdefault("rounds", []).append({"modules": [Path(m).name for m in need], "problems": problems,
                                                  "summary": d.get("summary", ""), "commit": sha or "",
                                                  "design_deviation": list(d.get("design_deviation") or []),
+                                                 "graph_notes": graph_notes,
                                                  "stray_discarded": stray, "time": now_iso()})
         if problems:
             self._need_fix(task, "ut", "单元测试未通过：\n" + "\n".join(f"- {x}" for x in problems)

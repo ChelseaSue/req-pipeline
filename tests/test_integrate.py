@@ -637,3 +637,28 @@ def test_changing_the_sad_edits_the_original_file_and_tests_it_as_an_architectur
     job = json.loads(sorted((e["h"].runs / t["id"]).glob("it_job.2.json"))[0].read_text(encoding="utf-8"))
     assert job["mode"] == "sad-change"                                       # new and changed anchors get cases
     assert not t["results"].get("fixes")                                     # no code change was chosen
+
+
+def test_without_cscope_the_merged_modules_are_not_verified_until_it_is_installed(env, monkeypatch, call_graph_script):
+    """Lesson 162. The call tables are given to the agent and what the SWDD says differently is noted, not failed."""
+    from orchestrator import cscope_tool
+    steps = []
+
+    def runner(agent, spec, prompt, **kw):
+        steps.append((Path(kw["log_base"]).name, prompt))
+        return fake_integrate_runner(agent, spec, prompt, **kw)
+    e = env
+    flow = iz.IntegrateFlow(e["store"], e["cfg"], runner=runner, scripts=FakeIntegrateScripts())
+    monkeypatch.setattr(cscope_tool, "ensure", lambda say=None: (False, "找不到 cscope。处理办法：运行 req cscope"))
+    iid = new_task(e)["id"]
+    flow.submit(iid)
+    t = run_until(flow, iid)
+    assert t["status"] == "blocked" and t["blocked_step"] == "unit_verify" and "req cscope" in t["block_reason"]
+    assert not any(n.startswith("unit_verify") for n, _ in steps)
+    monkeypatch.setattr(cscope_tool, "ensure", lambda say=None: (True, "cscope 15.9"))
+    call_graph_script.said = [["Btn_Run：总览表写 Internal，按源码是 External"]]
+    flow.resume(iid)
+    t = run_until(flow, iid)
+    assert t["status"] == "pending_confirm", t.get("block_reason") or t.get("fail_reason")
+    assert "`.callgraph/call_graph_button.json`" in next(p for n, p in steps if n.startswith("unit_verify"))
+    assert not (flow._wt(t) / ".callgraph").exists()

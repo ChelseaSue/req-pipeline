@@ -6,7 +6,8 @@
 - [ ] 死代码：未被调用或空函数（需移除）
 
 ### 调用关系检查
-- [ ] **使用 cscope（非 grep）确认每个函数的实际调用者**：`cscope -dL -3 <函数名>` 查 caller，`cscope -dL -2 <函数名>` 查 callee，详见 [references/cscope_usage.md](cscope_usage.md)
+- [ ] **`call_graph.py --check` 没有差异**：单元划分、External / Internal、模块外调用方和源码一致；表里标 `review` / `dead` 的函数已逐个看过源码
+- [ ] **手工确认时使用 cscope（非 grep）**：`cscope -dL -3 <函数名>` 查 caller，`cscope -dL -2 <函数名>` 查 callee，详见 [references/cscope_usage.md](cscope_usage.md)
 - [ ] 数据库已最新构建（`cscope -bqk`）
 - [ ] 明确写出具体模块名，不用"其他模块"等模糊表述
 

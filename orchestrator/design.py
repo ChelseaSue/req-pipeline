@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update
+from orchestrator import callgraph, control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.models import run_fields
@@ -927,9 +927,9 @@ def gen_tools_status(kind: str) -> list[tuple[str, bool, str]]:
         return []
     from orchestrator import cscope_tool
     ok, why = cscope_tool.check()
-    fix = "运行 req cscope 安装" if os.name == "nt" else "用系统包管理器安装 cscope"
-    return [("cscope", ok, f"可以分析函数调用关系（{why}）" if ok else f"{why}：agent 改用文本搜索找调用关系，"
-             f"函数对外 / 内部的划分可能不准；{fix}")]
+    then = ("任务开始时会自动安装，装不上时任务停下并说明原因" if os.name == "nt" else
+            "请先用系统包管理器安装 cscope，没有时任务会停下")
+    return [("cscope", ok, f"可以分析函数调用关系（{why}）" if ok else f"{why}。软件详细设计必须用它分析函数调用关系；{then}")]
 
 
 # ------------------------------------------------------------------ the flow
@@ -1220,10 +1220,10 @@ def trace_prompt(task: dict[str, Any], job_path: Path, md: Path) -> str:
 
 def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path,
                    path_map: dict[str, str] | None = None, left_out: list[str] | None = None,
-                   added: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                   added: list[dict[str, Any]] | None = None, call_graph: str = "") -> dict[str, Any]:
     """design_job.json of one module of a 软件详细设计 task. `path_map`: links without spaces that stand for source
     folders with spaces in cscope.files ({link: real folder}); `left_out`: sources cscope could not take; `added`: what the chosen template
-    has besides the form the SWDD follows (template_diff.py --added)."""
+    has besides the form the SWDD follows (template_diff.py --added); `call_graph`: the module's call table (callgraph.py)."""
     inputs = task.get("inputs") or {}
     sad = next(iter((inputs.get("sad_doc") or {}).get("paths") or []), "")
     md = swdd_md(task, module)
@@ -1238,6 +1238,7 @@ def build_swdd_job(task: dict[str, Any], module: str, source: str, run_dir: Path
             "ids": {**projects.id_scheme(task), "prefix": projects.id_prefix(task, "SWDD", module)},
             "sad": sad, "existing": md.is_file(), "inputs": job_inputs, "decisions": [],
             **({"template": doc_template(task, "swdd"), "added": added} if added else {}),
+            **({"call_graph": call_graph} if call_graph else {}),
             "cscope": {"files": (run_dir / "cscope.files").as_posix(), "db": (run_dir / "cscope.out").as_posix(),
                        "path_map": path_map or {}, "left_out": left_out or []},
             "output": {"dir": md.parent.as_posix(), "md": md.name, "images_dir": "img"}}
@@ -1256,14 +1257,28 @@ def swdd_fix_prompt(md: str, found: list[str], template: str, context: str) -> s
             "完成后按要求的 JSON 返回：`summary` 一句话说明；`changes` 逐条列出改动；`not_done` 没有改的问题和理由，没有就给空数组。")
 
 
+def swdd_graph_fix_prompt(md: str, found: list[str], graph: str, context: str) -> str:
+    return (f"{context}\n\n软件详细设计 `{md}` 和源码的函数调用关系对照，有下面 {len(found)} 处不一致。调用关系表 `{graph}` 是脚本从源码"
+            "分析出来的。使用 `swdd-generator` skill 的规则逐条改好：\n"
+            + "\n".join(f"{i}. {x}" for i, x in enumerate(found, 1))
+            + "\n\n要求：\n"
+            "- 先读所列位置的源码确认，再改文档：单元总览表、2.4 静态图、函数说明和相关的动态图一起改，前后一致。\n"
+            "- 已有单元的 Unit ID、分支编号不变；补写的函数接在最大号之后，按 skill 写完整。\n"
+            f"- 只改这一个文件，不改源码。改完运行 `call_graph.py --check {md} --graph {graph}` 确认。\n"
+            "- 不要提问。看过源码后认为文档没有错的，写进 `not_done` 并说明依据。\n\n"
+            "完成后按要求的 JSON 返回：`summary` 一句话说明；`changes` 逐条列出改动；`not_done` 没有改的问题和理由，没有就给空数组。")
+
+
 def swdd_prompt(task: dict[str, Any], module: str, job_path: Path, added: list[dict[str, Any]] | None = None) -> str:
     md = swdd_md(task, module)
     return (f"你在软件研发工作台的设计任务 {task['id']}（{task['title']}）里生成模块 {module} 的软件详细设计（SWDD）。\n\n"
             "使用 `swdd-generator` skill，按其中的「工作台调用模式（设计任务，按模块生成）」执行。\n"
-            f"- 任务文件：{job_path.as_posix()}。先读它：模块、源码目录、文档前缀、SAD、cscope 文件位置都在里面；"
+            f"- 任务文件：{job_path.as_posix()}。先读它：模块、源码目录、文档前缀、SAD、函数调用关系表都在里面；"
             "不要提问，不要另找模块或输入文件。\n"
+            "- 函数的上下游、External / Internal 按任务文件 `call_graph` 指定的调用关系表写（工作台用脚本从源码分析好的），"
+            "只对表里标了 `review` 和 `dead` 的函数读源码确认，结论写进 `notes`。\n"
             f"- 输出：{md.as_posix()}；图源放在同目录的 img/。这份文档已经存在时原地更新，未改动函数的编号不变。\n"
-            "- 只读源码：不要修改工程里的任何文件，只写输出目录；cscope 数据库建在任务文件指定的位置，不要写进工程目录。"
+            "- 只读源码：不要修改工程里的任何文件，只写输出目录；cscope 索引已经建好，不要重建，也不要往工程目录里写。"
             "cscope 结果里的路径如果以任务文件 `cscope.path_map` 的某个键开头，它就是对应的真实目录"
             "（cscope 读不了带空格的路径，工作台换成了不带空格的链接），写进文档时用真实路径。\n"
             + (f"- 用户选的模板比 V1.4 多出 {len(added)} 个章节或小节（{'、'.join(a['title'] for a in added)}），任务文件的 `added` "
@@ -1506,6 +1521,8 @@ def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
                if task["kind"] in ("sad", "joint") else "")
             + ("- 工程里有代码（inputs 里的 `code_root`）：SRS 仍按系统需求、TSR、安全机制表的顺序取值，代码只补充这些文档没写明的内容，"
                "和代码不同不用注明。\n" if code_roots(task) and "srs" in docs_of(task["kind"]) else "")
+            + ("- 任务文件的 `call_graph` 是各模块的函数调用关系表（按现在的源码分析）：改到单元划分、静态图、上下游关系时按它写，"
+               "改完用 `call_graph.py --check` 核对，这一轮的修改不能带来新的差异。\n" if task["kind"] == "swdd" else "")
             + check + (review_items.RULE + (review_items.CODE_RULE if task["kind"] != "swdd" else "") if fb.get("before") else "")
             + (f"- SRS 的追溯清单 {side} 随 SRS 同步更新：涉及的需求编号、标题、覆盖关系、状态和 SRS 保持一致。\n" if side else "")
             + f"- 不要修改输入文件和附件，不改上面这些文档以外的文件（文档引用的图片目录{'、上面的追溯清单' if side else ''}除外）；"
@@ -1939,21 +1956,22 @@ class DesignFlow(quota.Pausable):
         except OSError as e:
             self._fail(task, step, f"不能创建输出目录 {md.parent.as_posix()}：{e}")
             return
-        from orchestrator import cscope_tool
-        links, path_map, left_out = d / "cs", {}, []
-        if task.get("root") and Path(task["root"]).is_dir():      # the agent builds cscope.out here, not in the project
-            files, path_map, left_out = cscope_tool.link_spaced_dirs(source_files(task["root"]), links)
-            (d / "cscope.files").write_text("\n".join(files) + "\n", encoding="utf-8")
+        try:                                          # no cscope, no SWDD: said before an agent is started
+            tables = self._call_tables(task, {name: source})
+        except callgraph.CallGraphError as e:
+            self._fail(task, step, str(e))
+            return
+        graph = tables.paths[name]
         job_path = d / f"swdd_{safe_filename(name) or 'module'}_job.json"
         added = self._swdd_added(task)
-        self._write_job(did, job_path, build_swdd_job(task, name, source, d, path_map, left_out, added))
+        self._write_job(did, job_path, build_swdd_job(task, name, source, d, tables.path_map, tables.left_out, added, graph))
         n = sum(1 for r in task["runs"] if r.get("step") == step and r.get("module") == name) + 1
         started = now_iso()
         try:
             res = self._call(task, step, "swdd", job_path, d / f"{step}.{safe_filename(name) or 'module'}.{n}",
                              prompt=swdd_prompt(task, name, job_path, added), schema=SWDD_SCHEMA, workdir=md.parent)
         finally:
-            cscope_tool.unlink_dirs(links)        # the links only; never left behind for a later clean-up to follow
+            tables.unlink()                       # the links only; never left behind for a later clean-up to follow
         task = self.store.load(did)
         self._ran(task, res, {"step": step, "module": name, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
@@ -1983,8 +2001,13 @@ class DesignFlow(quota.Pausable):
             if stopped:
                 return
             autofix.update(fix_failure(task))
+        task, fixed = self._settle_graph(task, step, job_path, got, graph)
+        if task is None:
+            return
+        for k, v in fixed.items():
+            autofix[k] = autofix[k] + v if k in autofix and k != "stopped" else v
         task.setdefault("results", {}).setdefault("swdd", {}).setdefault("modules", {})[name] = {
-            "md": got.as_posix(), "source": source, "summary": data.get("summary", ""), "units": data.get("units", 0),
+            "md": got.as_posix(), "source": source, "call_graph": graph, "summary": data.get("summary", ""), "units": data.get("units", 0),
             "tbd": data.get("tbd_count", 0), "deviations": data.get("deviations") or [],
             "new_gaps": data.get("new_gaps") or [], "notes": data.get("notes", ""), **({"autofix": autofix} if autofix else {})}
         left = len(todo) - 1
@@ -1992,6 +2015,43 @@ class DesignFlow(quota.Pausable):
             self.store.transition(task, step, "orchestrator", f"模块 {name} 的 SWDD 已生成（{len(mods) - left}/{len(mods)}）")
         else:
             self.store.transition(task, "export", "orchestrator", f"模块 {name} 的 SWDD 已生成，{len(mods)} 个模块全部完成")
+
+    def _call_tables(self, task: dict[str, Any], modules: dict[str, str]) -> callgraph.Tables:
+        root = task.get("root") or ""
+        return callgraph.prepare(root if root and Path(root).is_dir() else next(iter(modules.values())), modules,
+                                 self.runs / task["id"], self._say)
+
+    def _settle_graph(self, task: dict[str, Any], step: str, job_path: Path, md: Path, graph: str,
+                      before: list[str] | None = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """The SWDD just written against the module's call table, what differs given back to the agent (user request
+        2026-12-30); after a revision only what it brought in (`before`). (task, what was done); task None: stopped.
+        What is left is shown with the checks of the document (_graph_gate)."""
+        stopped = False
+
+        def found() -> list[str] | None:
+            errors = callgraph.compare(md, graph)["errors"]
+            return errors and [x for x in errors if x not in (before or [])]
+
+        def fix(items: list[str], k: int) -> dict[str, Any] | None:
+            nonlocal task, stopped
+            task, stopped, out = self._fix(task, step, "swdd", job_path, k, swdd_graph_fix_prompt(
+                md.as_posix(), items, graph, fix_context(task, job_path)))
+            return out
+        done = srs_check.settle(found, fix)
+        if stopped:
+            return None, {}
+        return task, {**done, **fix_failure(task)} if done["rounds"] else {}
+
+    def _graph_gate(self, res: dict[str, Any], md: Path) -> dict[str, Any] | None:
+        """调用关系 among the checks of a module's SWDD; None for one written before the tables existed."""
+        if not res.get("call_graph"):
+            return None
+        r = callgraph.compare(md, res["call_graph"])
+        if r["errors"] is None:
+            return {"name": "调用关系", "ok": None, "output": f"没有核对：{r['why']}"}
+        return {"name": "调用关系", "ok": not r["errors"], "full": True,
+                "text": ("未通过" if r["errors"] else "通过") + (f"；另有 {r['review']} 个函数由 agent 读源码确认，见 agent 的说明" if r["review"] else ""),
+                "output": difference_text("SWDD 和源码的函数调用关系", r["errors"]) if r["errors"] else ""}
 
     def _swdd_added(self, task: dict[str, Any]) -> list[dict[str, Any]]:
         """What the chosen template has besides the form the body of the SWDD follows, with its instructions."""
@@ -2080,8 +2140,21 @@ class DesignFlow(quota.Pausable):
         if not is_trace(task["kind"]) and "before" not in fb:      # once per round: a retry starts from the same lists
             fb["before"] = review_items.snapshot(task)
             self.store.save(task)
+        mods = {x["label"].removeprefix("SWDD · "): x["md"] for x in docs if x["doc"] == "swdd"}
+        tables, graph_before = None, {}
+        if mods:
+            made = task["results"]["swdd"]["modules"]
+            try:
+                tables = self._call_tables(task, {m: made[m]["source"] for m in mods})
+            except callgraph.CallGraphError as e:
+                self._fail(task, step, str(e))
+                return
+            tables.unlink()                           # the tables have the real paths
+            graph_before = quota.state(self.runs, did, "graph_before", {
+                m: callgraph.compare(md, tables.paths[m])["errors"] or [] for m, md in mods.items()})
         job_path = d / f"revise_job.{fb['round']}.json"
-        job_path.write_text(json.dumps(build_revise_job(task), ensure_ascii=False, indent=2), encoding="utf-8")
+        job_path.write_text(json.dumps({**build_revise_job(task), **({"call_graph": tables.paths} if tables else {})},
+                                       ensure_ascii=False, indent=2), encoding="utf-8")
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
         started = now_iso()
         workdir = d if is_trace(task["kind"]) else Path(out_dir(task, docs_of(task["kind"])[0]))
@@ -2117,6 +2190,16 @@ class DesignFlow(quota.Pausable):
             task = self._settle_sad(task, step, job_path, sad_before, update["srs"] if update else "")
             if task is None:
                 return
+        for m, md in mods.items():
+            self.store.save(task)
+            task, fixed = self._settle_graph(task, step, job_path, Path(md), tables.paths[m], graph_before.get(m))
+            if task is None:
+                return
+            mod = task["results"]["swdd"]["modules"][m]
+            mod["call_graph"] = tables.paths[m]
+            mod.pop("autofix", None)                  # of the round before
+            if fixed:
+                mod["autofix"] = fixed
         if update:                                    # only now: a round that failed or was stopped changes nothing here
             task["srs_used"] = {"file": update["new_srs"], "version": update["new"]}
         if is_trace(task["kind"]):                    # the IDs are looked up in their documents again
@@ -2797,8 +2880,7 @@ class DesignFlow(quota.Pausable):
                 problems.append(f"模块 {name} 的 SWDD 不见了：{md.as_posix() if res else '没有生成'}")
                 continue
             res["tbd"] = len(TBD_RE.findall(md.read_text(encoding="utf-8", errors="replace")))
-            gate = self._unit_id_gate(task, md)
-            res["gates"] = [gate] if gate else []
+            res["gates"] = [g for g in (self._unit_id_gate(task, md), self._graph_gate(res, md)) if g]
             if not task.get("word"):
                 continue
             swdd_root = md.parent.parent

@@ -26,10 +26,10 @@ Windows 可把 PlantUML JAR 完整路径放入 PATH，优先使用 `PLANTUML_JAR
 ## 生成与修改
 
 1. 阅读 [强制规范](references/SWDD_Mandatory_Requirements.md) 和 [设计规则](references/design-rules.md)。按章节查 [字段、图例与示例](references/chapters.md)。用户给了 037 模板时先运行 `python "$S/template_diff.py" <模板> --added`，V1.4 没有的章节按模板的编写说明补写（规则见 [导出](references/export.md) 的「模板多出的章节」）。示例中的产品名、文件路径和模块名不代表实际工程。
-2. 对照编译宏、源码、回调注册和调用者，区分生效分支、停用代码及未能确认的路径。优先用最新 cscope 索引。工作台允许无索引时按其回退规则逐处复核定义、引用和条件编译，在 notes 说明限制。独立生成按设计规则准备索引。
+2. 对照编译宏、源码、回调注册和调用者，区分生效分支、停用代码及未能确认的路径。调用关系按 `call_graph.py` 生成的调用关系表写（用法见 [cscope 说明](references/cscope_usage.md)，工作台给了表就直接用），只对表里标了 `review` 和 `dead` 的函数读源码确认。cscope 是必需工具：没有时停止，不用文本搜索代替；独立使用时先请用户安装，非交互模式写明原因返回。
 3. 逐函数推导设计并直接编写正文、图源和表格。脚本只用于分析、校验及转换。核对 SAD 中组件归属、接口方向、时序及约束，设计差异按当前模式记录。修改后检查调用者、关联图和追溯表。
 4. 依据 [交付检查](references/verification.md) 验证本次范围。2.4.2 单元与 2.7/2.8 函数应双向一致，分支出边在各自函数内连续编号。若同级 swuv 已安装，运行 `python "$S/../../swuv/scripts/parse_swdd.py" <文档.md> --summary` 回读。记录失败或未验证的项。
-5. 单独请求交付文档时按导出指南执行，工作台渲染和套壳由调用方完成。矩阵用 `build_trace_matrix.py`，不把“已引用”写成“设计已验证”。
+5. 单独请求交付文档时按导出指南执行，工作台渲染和套壳由调用方完成。写完运行 `call_graph.py --check` 核对单元划分和静态图。矩阵用 `build_trace_matrix.py`，不把“已引用”写成“设计已验证”。
 
 ## 编号与历史
 

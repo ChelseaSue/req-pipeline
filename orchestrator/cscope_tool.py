@@ -10,11 +10,13 @@ installs nothing then. Without one, this puts the MSYS2 build into a folder of i
   workbench machine has;
 - that folder appended to the user PATH, and the user variable TMPDIR set (the MSYS build looks for /tmp otherwise).
 
-Two limits of cscope 15.9 that callers have to live with:
+Limits of cscope 15.9 that callers have to live with:
 - a database whose file paths contain a space cannot be read back ("File does not have expected format"), on every
   platform: `link_spaced_dirs` gives such folders a link without spaces;
 - run outside an MSYS shell, `-q` (the inverted index) needs /bin/sh and sort and is skipped with a warning; the
-  queries still work, a little slower on big projects.
+  queries still work, a little slower on big projects;
+- it opens no path written with backslashes, and in line mode (-l) it answers "Unable to search database" where 15.8
+  says "cscope: 0 lines". What reads its answers is tried with both versions.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -44,51 +47,59 @@ def default_dir() -> Path:
 
 def find(which: Callable[[str], str | None] = shutil.which) -> str | None:
     """cscope on PATH (brought up to date with the registry first: the server may run for days), else the copy
-    `install` put in default_dir()."""
+    `install` put in default_dir() -- also when the one on PATH does not start."""
     from orchestrator.winenv import refresh_path
     refresh_path()
     exe = which("cscope")
-    if exe:
-        return exe
     p = default_dir() / "cscope.exe"
-    return str(p) if os.name == "nt" and p.is_file() else None
+    if os.name != "nt" or not p.is_file():
+        return exe
+    return exe if exe and _runs(exe)[0] else str(p)
+
+
+def _with_tmpdir(env: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ if env is None else env)
+    if os.name == "nt" and not env.get("TMPDIR"):
+        env["TMPDIR"] = env.get("TEMP") or env.get("TMP") or tempfile.gettempdir()
+    return env
 
 
 def tool_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """`env` (default: this process's) with what the Windows cscope needs: TMPDIR, and default_dir() on PATH when
-    that is where it was installed. Elsewhere `env` unchanged. Used for the agents' processes too."""
-    env = dict(os.environ if env is None else env)
+    that is where it was installed (in front when the cscope found there does not start). Elsewhere `env` unchanged.
+    Used for the agents' processes too."""
+    env = _with_tmpdir(env)
     if os.name != "nt":
         return env
-    if not env.get("TMPDIR"):
-        tmp = env.get("TEMP") or env.get("TMP") or tempfile.gettempdir()
-        env["TMPDIR"] = tmp
     d = default_dir()
     path = env.get("PATH") or env.get("Path") or ""
     if (d / "cscope.exe").is_file() and str(d).lower() not in [x.rstrip("\\").lower() for x in path.split(";")]:
         key = "PATH" if "PATH" in env or "Path" not in env else "Path"
-        env[key] = path + (";" if path else "") + str(d)
+        other = shutil.which("cscope", path=path)
+        env[key] = ";".join([str(d), path] if other and not _runs(other)[0] else [x for x in (path, str(d)) if x])
     return env
 
 
-_checked: dict[tuple[str, float], tuple[bool, str]] = {}
+_checked: dict[tuple[str, float], str] = {}               # the ones that work; a failure is tried again each time
 
 
 def check(exe: str | None = None) -> tuple[bool, str]:
-    """(usable, version or the reason). Runs `cscope -V`: a copy without its runtime libraries is on PATH but
-    does not start (STATUS_DLL_NOT_FOUND)."""
+    """(usable, version or the reason)."""
     exe = exe or find()
-    if not exe:
-        return False, "找不到 cscope"
+    return _runs(exe) if exe else (False, "找不到 cscope")
+
+
+def _runs(exe: str) -> tuple[bool, str]:
+    """Runs `cscope -V`: a copy without its runtime libraries is on PATH but does not start (STATUS_DLL_NOT_FOUND)."""
     try:
         key = (exe, os.path.getmtime(exe))
     except OSError:
         key = (exe, 0.0)
     if key in _checked:
-        return _checked[key]
+        return True, _checked[key]
     try:
         p = subprocess.run([exe, "-V"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=20, stdin=subprocess.DEVNULL, env=tool_env())
+                           timeout=20, stdin=subprocess.DEVNULL, env=_with_tmpdir())
         text = (p.stdout + p.stderr).strip()
         if p.returncode == 0 and "version" in text:
             m = re.search(r"version\s+([\d.]+\w*)", text)
@@ -99,8 +110,40 @@ def check(exe: str | None = None) -> tuple[bool, str]:
             res = (False, f"{exe} 运行失败（退出码 {p.returncode}）：{text[:120]}")
     except (OSError, subprocess.TimeoutExpired) as e:
         res = (False, f"{exe} 运行失败：{e}")
-    _checked[key] = res
+    if res[0]:
+        _checked[key] = res[1]
     return res
+
+
+HOW = ("处理办法：联网后在这台电脑上运行 req cscope；不能联网时，把下载好的 cscope 软件包或别的电脑上的 cscope.exe 拿来，"
+       "运行 req cscope --from <文件>")
+_installing = threading.Lock()
+
+
+def ensure(say: Callable[[str], None] | None = None) -> tuple[bool, str]:
+    """`check`, installing cscope first when it is missing or does not start (user request 2026-12-30). Windows only:
+    elsewhere the package manager needs administrator rights, so the command is named. (usable, version or the reason
+    with what to do). Two callers at once install it once."""
+    ok, why = check()
+    if ok:
+        return ok, why
+    if os.name != "nt":
+        return False, f"{why}。请先安装：Linux 用 sudo apt install cscope 或 sudo dnf install cscope，macOS 用 brew install cscope"
+    with _installing:
+        ok, why = check()
+        if ok:
+            return ok, why
+        if say:
+            say(f"{why}，正在自动安装 cscope")
+        try:
+            install()
+        except (CscopeError, OSError, subprocess.SubprocessError) as e:
+            text = str(e)
+            return False, f"{why}；自动安装没有成功：{text}" + ("" if "--from" in text else f"。{HOW}")
+        ok, now = check()
+        if ok and say:
+            say(f"cscope 已装好（{now}）")
+        return ok, now if ok else f"{now}；已经自动安装过一次，仍然不能用。{HOW}"
 
 
 # ------------------------------------------------------------------ paths with spaces
@@ -297,5 +340,5 @@ def install(dest: Path | None = None, source: str | Path | None = None, *, fetch
         _verify(dest / "cscope.exe")
         out.append("试运行通过：能建库、能查调用者")
     _checked.clear()
-    out.append("已经打开的终端和正在运行的软件研发工作台要重新打开 / 重启后才能用上")
+    out.append("软件研发工作台不用重启就能用；已经打开的终端要重新打开")
     return out
