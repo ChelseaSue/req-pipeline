@@ -2,7 +2,7 @@
 
 4a: design_a / design_b / review_a / review_b   (implemented)
 4b: doc_update                                  (implemented)
-4c: develop                                     (implemented)
+4c: develop, code_review                        (implemented)
 4d: unit_verify                                 (implemented)
 
 Design and review run in a read-only snapshot of the target branch (both proposals and both reviews
@@ -17,12 +17,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import callgraph, control, gitops, projects, quota, scope, srs_check
+from orchestrator import callgraph, code_review, control, gitops, models, projects, quota, scope, srs_check
 from orchestrator.models import run_fields
-from orchestrator.agents import (QUOTA, STOPPED, TIMEOUT, AgentResult, EventCallback, StepPolicy, fail_text,
+from orchestrator.agents import (QUOTA, STOPPED, TIMEOUT, AgentResult, AgentSpec, EventCallback, StepPolicy, fail_text,
                                  run_agent, short_fail, spec_from_config)
 from orchestrator.config import CODE_ROOT, Home
-from orchestrator.machine import AGENT_STEPS, Outcome
+from orchestrator.machine import Outcome
 from orchestrator.store import KIND_LABEL, SKIP_SHORT, kind_of, merges, now_iso, skips
 
 PROMPTS = CODE_ROOT / "prompts"
@@ -217,6 +217,7 @@ class AgentSteps:
         handler = {"design_a": self._design, "design_b": self._design,
                    "review_a": self._review, "review_b": self._review,
                    "doc_update": self._doc_update, "develop": self._develop,
+                   "code_review": self._code_review,
                    "build_setup": self._build_setup, "unit_verify": self._unit_verify}.get(step)
         if handler is None:
             return Outcome("agent_error", message=f"{step} 还没有接入真实 agent（第 4d 步）")
@@ -369,7 +370,8 @@ class AgentSteps:
               fix: bool = False) -> tuple[AgentResult, dict[str, Any]]:
         """log_name defaults to <step>.r<round> (design/review); later steps pass <step>.<n>. fix: a round of correcting
         what a check found (after a pause at the account's limit the check says anew what is left)."""
-        agent = AGENT_STEPS[step]
+        agent = models.agent_for(self.cfg, f"dev.{step}")
+        review = step == code_review.STEP
         self._place_attachments(req, workdir)
         policy = replace(policy, images=self._images(req, workdir))
         runs = self.home.runs
@@ -379,8 +381,9 @@ class AgentSteps:
                 log_name += f".{sum(1 for r in req['runs'] if r['step'] == step) + 1}"
         log_base = runs / req["id"] / log_name
         res = quota.call(runs, req["id"], step + (".fix" if fix else ""), self.runner,
-                          agent, spec_from_config(self.cfg, agent, f"dev.{step}"), prompt, once=not fix, workdir=workdir,
-                          timeout_s=self.cfg.get("timeouts", {}).get(step, 2400 if step == "build_setup" else 1200),
+                          agent, self._spec(step, agent), prompt, once=not fix, again=review, workdir=workdir,
+                          timeout_s=self.cfg.get("timeouts", {}).get(
+                              step, 2400 if step == "build_setup" else code_review.TIMEOUT_S if review else 1200),
                           schema=schema, log_base=log_base, policy=policy, rules=rules,
                           retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
                           stop_requested=lambda: control.pending(self.home.runs, req["id"]) is not None)
@@ -390,6 +393,9 @@ class AgentSteps:
         if warnings:
             run["isolation_warnings"] = warnings
         return res, run
+
+    def _spec(self, step: str, agent: str) -> AgentSpec:
+        return spec_from_config(self.cfg, agent, f"dev.{step}")
 
     def _isolation_check(self, logs: list[str]) -> list[str]:
         """The agent must never touch the orchestrator's home (other proposals, other reviews, results)."""
@@ -480,6 +486,7 @@ class AgentSteps:
             return self._failed(res, run)
 
         d = dict(res.data or {})
+        d["agent"] = run["agent"]                      # who wrote it: chosen on the page 模型设置
         d["totals"] = {s: sum(d["scores"][s][k] for k in SCORE_DIMS) for s in ("A", "B")}
         t = d["totals"]
         return Outcome("ok", d, f"推荐方案 {d['recommend']}（A {t['A']} 分 / B {t['B']} 分，满分 50）", run)
@@ -632,7 +639,7 @@ class AgentSteps:
         """
         parts = []
         for key, r in req["reviews"].items():
-            who = {"by_agent1": "agent1 的评审", "by_agent2": "agent2 的评审"}.get(key, key)
+            who = f"{r.get('agent') or key.removeprefix('by_')} 的评审"
             if r.get("recommend") == sel:
                 parts += [f"- {m}（{who}）" for m in r.get("must_fix", [])]
             elif r.get("comments"):
@@ -671,6 +678,10 @@ class AgentSteps:
                 detail += ("\n\n以下文件有冲突标记（`<<<<<<<` / `=======` / `>>>>>>>`），请逐个解决，"
                            "同时保留开发分支上别人的改动和本需求的改动，并清除全部冲突标记：\n\n"
                            + "\n".join(f"- `{c}`" for c in conflicts))
+        elif fb["from"] == "code_review":
+            reason = "代码评审没有通过"
+            detail = (f"评审发现下面这些必须修改的问题：\n\n{code_review.findings_text(code_review.must_fix(data))}\n\n"
+                      + code_review.FIX_RULE)
         elif fb["from"] == "unit_verify":
             reason = "单元验证失败"
             detail = f"缺陷报告：\n\n{fb.get('detail', '')}"
@@ -735,7 +746,7 @@ class AgentSteps:
         prompt = render(prompt_file("develop.md"), context=self._context(req, workspace), selected=sel,
                         review_comment=req["review_comment"] or "（无）", must_fix=must_fix, proposal=proposal,
                         feedback=feedback, doc_basis=doc_basis, sad_rule=sad_rule, read_first=read_first,
-                        self_build=self_build,
+                        self_build=self_build, review_answers=code_review.ANSWERS_FIELD,
                         kind_note=BUG_NOTES["develop"] if bug else "")
         doc_dirs = sorted({Path(v).parent.as_posix() for v in have.values()}
                           | {self._swdd_dir(req)})
@@ -772,7 +783,8 @@ class AgentSteps:
         d["changed_files"] = sorted(set(gitops.dirty_files(wt)))
         warnings = [f"已撤销对文档的改动：{', '.join(protected)}"] if protected else []
         if not d["changed_files"]:
-            warnings.append("没有任何代码改动")
+            only_answers = (req.get("feedback") or {}).get("from") == "code_review" and d.get("review_answers")
+            warnings.append("没有改代码，已回答评审的问题，再评审一次" if only_answers else "没有任何代码改动")
         if d["self_build"]["ran"] and not d["self_build"]["passed"]:
             warnings.append("agent 自检编译未通过")
         env = d.get("build_env_problem") or {}
@@ -783,6 +795,70 @@ class AgentSteps:
         d["warnings"] = warnings
         msg = d["summary"] + ("；" + "；".join(warnings) if warnings else "")
         return Outcome("ok", d, msg, run)
+
+    # ---------------------------------------------------------- 代码评审 (code_review)
+    def _review_scope(self, req: dict[str, Any], wt: Path) -> tuple[str, list[str], str]:
+        """(commit to compare with, files to review, what was reviewed before): the task's whole change; after a review
+        that was passed only what came later, unless the development branch was merged in since (other people's code and
+        this change meet anew then)."""
+        p = self._project(req)
+        docs = p.get("docs") or {}
+        skip = [Path(v).as_posix() for v in (docs.get("srs"), docs.get("sad"), projects.trace_list_of(docs.get("srs"))) if v]
+        skip += [self._swdd_dir(req), projects.unit_test_root(p), ATTACH_DIR, BUILD_WORK_DIR]
+        base = gitops.merge_base(wt, req["target_branch"])
+        done = (req.get("artifacts") or {}).get("reviewed") or {}
+        later = bool(done.get("commit")) and done.get("base") == base and gitops.is_ancestor(wt, done["commit"], "HEAD")
+        since = done["commit"] if later else base
+        files = [f for f in gitops.changed_files(wt, since) if code_review.is_code(f, skip)]
+        return since, files, done.get("by", "") if later else ""
+
+    def _code_review(self, step: str, req: dict[str, Any]) -> Outcome:
+        who = models.agent_for(self.cfg, f"dev.{step}")
+        if who is None:
+            msg = "模型设置里选了「不评审」，跳过代码评审"
+            return Outcome("ok", {"summary": msg, "findings": [], "passed": True, "skipped": True}, msg)
+        wt = Path(req["worktree"])
+        since, files, before = self._review_scope(req, wt)
+        head = gitops.rev(wt, "HEAD")
+        last = req["outputs"].get(step) or {}
+        if not files:
+            if before:                              # the last result stays on the page: it is the one that counts
+                msg = "人工放行后代码没有再改，不重复评审" if before == "human" else "上次评审通过后代码没有再改，不重复评审"
+                return Outcome("ok", {**last, "passed": True, "unchanged": True}, msg)
+            msg = "本次没有改动代码，不需要评审"
+            return Outcome("ok", {"summary": msg, "findings": [], "passed": True, "skipped": True}, msg)
+        previous = "" if last.get("passed", True) else code_review.previous_text(
+            code_review.must_fix(last), (req["outputs"].get("develop") or {}).get("review_answers"))
+        spec = self._spec(step, who)
+        workspace = (f"当前目录是本{KIND_LABEL[kind_of(req)]}的 worktree（分支 `{req['feature_branch']}`），代码已按选定方案修改并提交，"
+                     "还没有编译。")
+        focus = f"选定方案的摘要：{summary}" if (summary := ((req.get("design") or {}).get(req.get("selected_proposal") or "")
+                                                     or {}).get("summary")) else ""
+        if req.get("review_comment"):
+            focus += f"\n\n审核意见（代表需求方的决定）：{req['review_comment']}"
+        prompt, rules = code_review.request(spec, since, files, context=self._context(req, workspace), focus=focus.strip(),
+                                            previous=previous)
+        n = sum(1 for r in req["runs"] if r["step"] == step) + 1
+        clean = set(gitops.dirty_files(wt))
+        res, run = self._call(step, req, prompt, rules, schema_file("code_review.json"), wt, code_review.policy(),
+                              log_name=f"{step}.{n}")
+        stray = code_review.discard_changes(wt, clean)
+        if stray:
+            run["stray_files_discarded"] = stray
+        if not res.ok:
+            out = self._failed(res, run)
+            if out.kind == "agent_error":
+                out.message += code_review.failed_hint(spec.cli)
+            return out
+        d = {**code_review.judge(res.data), "commit": head, "since": since, "files": files, "agent": who,
+             "cli": spec.cli, "level": code_review.level_of(spec), "at": now_iso()}
+        if stray:
+            d["warnings"] = [f"已撤销评审时对文件的改动：{', '.join(stray)}"]
+        if d["passed"]:
+            req["artifacts"]["reviewed"] = {"commit": head, "base": gitops.merge_base(wt, req["target_branch"]),
+                                            "by": who, "at": d["at"]}
+            return Outcome("ok", d, code_review.verdict(d), run)
+        return Outcome("fail", d, f"{code_review.verdict(d)}：\n{code_review.findings_text(code_review.must_fix(d))}", run)
 
     # ---------------------------------------------------------- 编译适配 (build_setup)
     def _reference(self, b: dict[str, Any]) -> tuple[str, list[str]]:

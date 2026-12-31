@@ -34,7 +34,7 @@ def status(store, rid):
 
 
 DESIGN_PATH = ["design_a", "design_b", "review_a", "review_b"]
-BUILD_PATH = ["doc_update", "develop", "build_check", "unit_verify", "merging"]
+BUILD_PATH = ["doc_update", "develop", "code_review", "build_check", "unit_verify", "merging"]
 
 
 # ------------------------------------------------------------------ happy path
@@ -79,7 +79,7 @@ def _to_build(store, wf):
     return rid
 
 
-@pytest.mark.parametrize("step,counter", [("build_check", "build_fail"), ("unit_verify", "unit_verify_fail")])
+@pytest.mark.parametrize("step,counter", [("code_review", "review_fail"), ("build_check", "build_fail"), ("unit_verify", "unit_verify_fail")])
 def test_three_failures_go_back_fourth_blocks(store, step, counter):
     wf, ex = make(store, {step: ["fail"] * 4})
     rid = _to_build(store, wf)
@@ -94,7 +94,7 @@ def test_three_failures_go_back_fourth_blocks(store, step, counter):
 def test_failure_then_success_carries_feedback_and_clears_it(store):
     wf, ex = make(store, {"build_check": [Outcome("fail", message="error: 'x' undeclared")]})
     rid = _to_build(store, wf)
-    for _ in range(3):                                   # doc_update, develop, build_check(fail) -> develop
+    for _ in range(4):                                   # doc_update, develop, code_review, build_check(fail) -> develop
         wf.tick()
     r = store.load(rid)
     assert r["status"] == "develop" and r["feedback"]["detail"] == "error: 'x' undeclared"
@@ -107,7 +107,7 @@ def test_unit_verify_failure_records_defect_and_deviation(store):
     fail = Outcome("fail", {"design_deviation": "SWDD 多了一个状态"}, message="2 个用例失败")
     wf, _ = make(store, {"unit_verify": [fail]})
     rid = _to_build(store, wf)
-    for _ in range(4):                                   # doc_update, develop, build_check, unit_verify(fail) -> develop
+    for _ in range(5):                                   # doc_update, develop, code_review, build_check, unit_verify(fail) -> develop
         wf.tick()
     r = store.load(rid)
     assert r["status"] == "develop"
@@ -120,7 +120,7 @@ def test_merge_conflict_goes_back_without_counting(store):
     run_until_idle(wf)
     r = store.load(rid)
     assert r["status"] == "pending_acceptance"
-    assert r["counters"] == {"build_fail": 0, "unit_verify_fail": 0}
+    assert r["counters"] == {"review_fail": 0, "build_fail": 0, "unit_verify_fail": 0}
     assert [s for _, s in ex.calls].count("merging") == 2
 
 
@@ -133,7 +133,7 @@ def test_agent_error_and_timeout_block_without_counting(store, kind, word):
     run_until_idle(wf)
     r = store.load(rid)
     assert r["status"] == "blocked" and word in r["block_reason"]
-    assert r["counters"] == {"build_fail": 0, "unit_verify_fail": 0}
+    assert r["counters"] == {"review_fail": 0, "build_fail": 0, "unit_verify_fail": 0}
 
 
 def test_executor_exception_blocks_instead_of_crashing(store):

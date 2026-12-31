@@ -799,10 +799,13 @@ def test_model_settings_page(server):
     base, ids, log = server
     code, body = get(base + "/models")
     assert code == 200
-    for text in ("模型设置", "检测新版本", "方案设计", "生成架构（SAD）", "软件单元测试", "整理交付文件", "agent1 · Claude Code",
+    for text in ("模型设置", "检测新版本", "执行 agent", "设计方案 A", "方案评审 2", "生成架构（SAD）", "软件单元测试", "整理交付文件", "agent1 · Claude Code",
                  "agent2 · Codex", "当前版本 2.1.358", "Sonnet 5.5", "GPT-6.2 Sol", "默认：中 medium",
                  "Opus 5.5 有新版本：Opus 5.6", "agent1 的默认设置", "保存设置", "始终选择最新"):
         assert text in body, text
+    for text in ("代码评审", "不评审", "强度默认：中 medium", "强度：最高 max"):    # who reviews and how deep (2026-12-31)
+        assert text in body, text
+    assert "强度：ultra" not in body and "强度：persistent" not in body
     assert "最新 Opus" not in body         # the aliases repeat the models below them (user, 2026-12-27) ...
     assert "未设置：" not in body           # an agent's default never chosen shows the value in use, not an option of its own
     assert "/models" in get(base + "/project")[1]                              # reached from the side bar of every page
@@ -816,5 +819,9 @@ def test_model_settings_page(server):
         (home / "models.yaml").write_text(yaml.safe_dump({"latest": True, "agents": {}, "stages": {}}), encoding="utf-8")
         body = get(base + "/models")[1]
         assert "默认：Opus 5.6" in body and "默认：Opus 5.5" not in body and "有新版本：" not in body
+        assert "必须由不同的 agent 执行" not in body
+        (home / "models.yaml").write_text(yaml.safe_dump({"stages": {"dev.design_b": {"agent": "agent1"}, "dev.design_a": {"agent": "agent2"},
+            "dev.develop": {"agent": "agent2", "cli": "codex", "model": "gpt-6.2-sol"}}}), encoding="utf-8")
+        assert "GPT-6.2 Sol" in (body := get(base + "/models")[1]) and "必须由不同的 agent 执行" not in body      # swapped: fine
     finally:
         (home / "models.yaml").unlink()

@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import callgraph, control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update
+from orchestrator import callgraph, control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update, tbds
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.models import run_fields
@@ -950,9 +950,7 @@ RESULT_SCHEMA = {
     "required": ["md_path", "summary", "tbd_count", "new_gaps", "conflicts", "proposals", "gates", "notes"],
     "properties": {
         "md_path": {"type": "string"}, "summary": {"type": "string"}, "tbd_count": {"type": "integer"},
-        "new_gaps": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                                                 "required": ["item", "impact"],
-                                                 "properties": {"item": {"type": "string"}, "impact": {"type": "string"}}}},
+        "new_gaps": tbds.GAPS,
         "conflicts": CONFLICTS, "proposals": PROPOSALS, "gates": {"type": "string"}, "notes": {"type": "string"},
     },
 }
@@ -962,7 +960,6 @@ SAD_RESULT_SCHEMA = {**RESULT_SCHEMA, "required": [*RESULT_SCHEMA["required"], "
     **RESULT_SCHEMA["properties"], "platform": {"type": "string"}, "conflicts": {
     "type": "array", "items": {**CONFLICTS["items"], "required": ["item", "srs", "document", "adopted"],
                                "properties": {k: {"type": "string"} for k in ("item", "srs", "document", "adopted")}}}}}
-TBD_RE = re.compile(r"【TBD")
 SWDD_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["md_path", "summary", "units", "tbd_count", "deviations", "new_gaps", "notes"],
@@ -1015,8 +1012,9 @@ def trace_list_row(srs: str) -> list[dict[str, str]]:
         if side and Path(side).is_file() else []
 
 
-def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
-    """design_job.json for one document: the confirmed inputs and decisions that concern it."""
+def build_job(task: dict[str, Any], doc: str, facts: str = "") -> dict[str, Any]:
+    """design_job.json for one document: the confirmed inputs and decisions that concern it. `facts`: the versions
+    source_facts.py read."""
     inputs = task.get("inputs") or {}
     job_inputs = []
     for key in input_keys(task["kind"]):
@@ -1043,7 +1041,7 @@ def build_job(task: dict[str, Any], doc: str) -> dict[str, Any]:
     note = task_note(task)
     return {"task": task["id"], "doc": doc, "title": task["title"], "inputs": job_inputs, "decisions": job_decisions,
             **({"note": note} if note else {}),
-            **({"template": tpl} if tpl else {}),
+            **({"template": tpl} if tpl else {}), **({"facts": facts} if facts else {}),
             "output": {"dir": out_dir(task, doc), "md": names["md"], "images_dir": names["images_dir"]},
             # the configuration management guide's ID rule (user decision 2026-12-20); the skill writes the old
             # format when the task has none
@@ -1089,9 +1087,9 @@ SETTLE_RULE = {
            "写明用测量、分析、评审还是故障注入验证和通过标准；功能章节按功能划分，软件组件划分、任务划分、中断优先级、存储地址归软件架构，不写进需求。"
            "原有 SRS 里已有的需求不因此改写。\n"
            "- 网络安全、NVM、Bootloader、编码规范这些内容没有单独让用户指定：按 skill 的「设计决定从输入确定」从输入里找，"
-           "找到的照写，确实没有依据的才写 TBD。\n",
+           "找到的照写；没有依据的，软件自己能定的给建议值，别人才能定的写 TBD。\n",
     "sad": "- 架构平台、产品线复用、调度方式、NVM、资源、看门狗和故障处理、组件接口没有单独让用户指定：按 skill 的「设计决定从输入确定」"
-           "从软件需求、芯片规格说明书等输入文件里确定，都没写明的看代码，确实没有依据的才写 TBD 或建议方案。**架构平台默认不采用 AUTOSAR**，"
+           "从软件需求、芯片规格说明书等输入文件里确定，都没写明的看代码，都没有依据的给出建议方案或目标值，写明依据。**架构平台默认不采用 AUTOSAR**，"
            "输入里有依据才采用；结论和依据写进返回的 `platform`。\n"}
 PROPOSAL_RULE = ("- 没有依据、由你提出的建议方案，验收时由人逐条确认：正文直接写成设计结论，不写「建议方案」「待评审」这类话，在这一处的句末加标记"
                  "`【待评审-01】`（编号每条不同，同一条建议出现在几处就用同一个编号；不要加在标题、图、编号列、组件名列和依赖列里）；"
@@ -1138,11 +1136,12 @@ def gen_prompt(task: dict[str, Any], doc: str, job_path: Path) -> str:
                if (task.get("seeded") or {}).get(doc) and out_md.is_file() else "")
             + ((CODE_SUPPLEMENT if code_roots(task) else "") + CONFLICT_RULE if doc == "srs" else
                SRS_FIRST + (SAD_CODE if code_roots(task) else "") + SAD_CONFLICT_RULE)
-            + (TEMPLATE_RULE if doc_template(task, doc) else "") + SETTLE_RULE[doc] + PROPOSAL_RULE + (NOTE_RULE if task_note(task) else "")
+            + (TEMPLATE_RULE if doc_template(task, doc) else "") + SETTLE_RULE[doc] + tbds.RULE + PROPOSAL_RULE + (NOTE_RULE if task_note(task) else "")
             + "- 不要修改输入文件，不要改输出目录以外的文件；不渲染图、不生成 Word（工作台随后完成）。\n"
             + PROGRESS_NOTE + "\n\n"
             "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成了什么；"
-            "`tbd_count` 正文里【TBD】的条数；`new_gaps` 生成中新发现的缺口（`item` 缺什么，`impact` 影响哪一章），没有就给空数组；"
+            "`tbd_count` 正文里【TBD】的条数；`new_gaps` 缺口，正文里每一处 TBD 都要有一行（"
+            f"{tbds.GAP_TEXT}），没有就给空数组；"
             "`conflicts` 输入之间的冲突，没有就给空数组；`proposals` 由你提出的建议方案，没有就给空数组；"
             + ("`platform` 采用的架构平台和依据，一两句（例如「不采用 AUTOSAR：软件需求没有要求，代码里没有 RTE 和 BSW」）；"
                if doc == "sad" else "")
@@ -1292,7 +1291,7 @@ def swdd_prompt(task: dict[str, Any], module: str, job_path: Path, added: list[d
             "完成后按要求的 JSON 返回：`md_path` 写出的 Markdown 绝对路径；`summary` 一两句说明生成或更新了什么；"
             "`units` 文档里的单元数（External + Internal 函数）；`tbd_count` 正文里【TBD】的条数；"
             "`deviations` 与 SAD 不一致的地方，每项写明 SAD 怎么说、代码实际怎样（没有 SAD 或没有偏差时给空数组）；"
-            "`new_gaps` 生成中发现的缺口（`item` 缺什么，`impact` 影响哪一章），没有就给空数组；"
+            f"`new_gaps` 缺口，正文里每一处 TBD 都要有一行（{tbds.GAP_TEXT}），没有就给空数组；"
             "`notes` 其他需要人知道的事（如按默认值处理的地方），没有就写空字符串。")
 
 
@@ -1373,6 +1372,11 @@ def how_many(items: list[dict[str, Any]]) -> str:
     return "、".join(x for x in (f"{len(items) - n} 处输入冲突" if len(items) > n else "", f"{n} 条设计建议" if n else "") if x)
 
 
+def _mark(p: dict[str, Any]) -> int:
+    """The number of a proposal's 【待评审-01】 mark, 0 for none."""
+    return int(m.group()) if (m := re.search(r"\d+", str(p.get("id") or ""))) else 0
+
+
 def settle_proposals(task: dict[str, Any], doc: str, text: str) -> str:
     """The document's 【待评审-01】 marks against the list and what the person decided: adopted -- the mark goes; undecided
     -- a TBD in its place; changed by the agent -- a mark left behind goes. A mark the agent did not list is added
@@ -1380,16 +1384,15 @@ def settle_proposals(task: dict[str, Any], doc: str, text: str) -> str:
     props = task["results"][doc].setdefault("proposals", [])
     review = task.setdefault("conflict_review", {})
     there = {int(n) for n in MARK_RE.findall(text)}
-    num = lambda p: int(m.group()) if (m := re.search(r"\d+", str(p.get("id") or ""))) else 0      # noqa: E731
     rounds = len(task.get("feedback") or [])
-    for n in sorted(there - {num(p) for p in props}):
+    for n in sorted(there - {_mark(p) for p in props}):
         at = next(m.start() for m in MARK_RE.finditer(text) if int(m.group(1)) == n)
         heads = re.findall(r"^#+[ \t]+(.+?)[ \t]*$", text[:at], re.M)
         line = text[text.rfind("\n", 0, at) + 1:].split("\n", 1)[0]
         props.append({"id": f"{n:02d}", "item": "正文里标了待评审的内容", "section": heads[-1].strip() if heads else "",
                       "proposal": MARK_RE.sub("", line).strip()[:300], "reason": ""})
     for i, p in enumerate(props):
-        n, key = num(p), f"{doc}:p{i}"
+        n, key = _mark(p), f"{doc}:p{i}"
         r = review.get(key) or {}
         if p.get("marked") and n not in there and not r.get("choice") and rounds:      # a round of feedback dealt with it
             review[key] = {"choice": "change", "text": "已按反馈意见处理", "applied": rounds}
@@ -1463,7 +1466,7 @@ def write_conflict_list(task: dict[str, Any], path: str | Path) -> None:
     wb.save(path)
 
 
-def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
+def build_revise_job(task: dict[str, Any], facts: str = "") -> dict[str, Any]:
     """revise_job.json: the documents to change, this round's feedback with its files, the earlier rounds (already
     done, for context), and the task's inputs and decisions (still the rules the documents follow)."""
     rounds = task.get("feedback") or []
@@ -1481,7 +1484,8 @@ def build_revise_job(task: dict[str, Any]) -> dict[str, Any]:
             "feedback": {"text": fb["text"], "files": fb.get("files") or []},
             "earlier_rounds": [{"round": r["round"], "text": r["text"],
                                 "reply": (r.get("reply") or {}).get("summary", "")} for r in rounds[:-1]],
-            "inputs": inputs, "decisions": row_decisions(task), **({"note": note} if note else {}), **{k: v for k, v in forms.items() if v},
+            "inputs": inputs, "decisions": row_decisions(task), **({"note": note} if note else {}), **({"facts": facts} if facts else {}),
+            **{k: v for k, v in forms.items() if v},
             **({"srs_update": {k: fb["srs_update"][k] for k in ("old", "new", "srs", "old_srs", "changes")}} if fb.get("srs_update") else {}),
             **({"review_items": review_items.job(fb["before"])} if fb.get("before") else {}),
             **({"ids": projects.id_scheme(task)} if projects.id_ready(task) else {})}
@@ -1526,6 +1530,7 @@ def revise_prompt(task: dict[str, Any], job_path: Path) -> str:
                "和代码不同不用注明。\n" if code_roots(task) and "srs" in docs_of(task["kind"]) else "")
             + ("- 任务文件的 `call_graph` 是各模块的函数调用关系表（按现在的源码分析）：改到单元划分、静态图、上下游关系时按它写，"
                "改完用 `call_graph.py --check` 核对，这一轮的修改不能带来新的差异。\n" if task["kind"] == "swdd" else "")
+            + (tbds.RULE if fb.get("before") and task["kind"] != "swdd" else "")
             + check + (review_items.RULE + (review_items.CODE_RULE if task["kind"] != "swdd" else "") if fb.get("before") else "")
             + (f"- SRS 的追溯清单 {side} 随 SRS 同步更新：涉及的需求编号、标题、覆盖关系、状态和 SRS 保持一致。\n" if side else "")
             + f"- 不要修改输入文件和附件，不改上面这些文档以外的文件（文档引用的图片目录{'、上面的追溯清单' if side else ''}除外）；"
@@ -1862,12 +1867,12 @@ class DesignFlow(quota.Pausable):
         md_before = quota.state(self.runs, did, "md_before",
                                 (Path(out_dir(task, doc)) / out_names(task, doc)["md"]).is_file())
         job_path = d / f"{doc}_job.json"
-        self._write_job(did, job_path, build_job(task, doc))
+        self._write_job(did, job_path, build_job(task, doc, self._facts(task, doc)))
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
         started = now_iso()
         res = self._call(task, step, doc, job_path, d / f"{step}.{n}")
         task = self.store.load(did)                    # a person may have asked to stop meanwhile
-        self._ran(task, res, {"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "agent": res.agent, "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
@@ -1891,6 +1896,7 @@ class DesignFlow(quota.Pausable):
             task["results"][doc]["updated_from"] = (task.get("seeded") or {}).get(doc) or md.name
         self.store.save(task)
         task = (self._settle_srs if doc == "srs" else self._settle_sad)(task, step, job_path)
+        task = task and self._settle_tbds(task, step, doc, job_path)
         if task is None:
             return
         docs = docs_of(task["kind"])
@@ -1976,7 +1982,7 @@ class DesignFlow(quota.Pausable):
         finally:
             tables.unlink()                       # the links only; never left behind for a later clean-up to follow
         task = self.store.load(did)
-        self._ran(task, res, {"step": step, "module": name, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "module": name, "agent": res.agent, "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
@@ -2095,7 +2101,7 @@ class DesignFlow(quota.Pausable):
         res = self._call(task, step, doc, job_path, d / f"{step}.{n}", prompt=trace_prompt(task, job_path, md),
                          schema=TRACE_SCHEMAS[kind], workdir=d)
         task = self.store.load(did)
-        self._ran(task, res, {"step": step, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "agent": res.agent, "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
@@ -2156,7 +2162,7 @@ class DesignFlow(quota.Pausable):
             graph_before = quota.state(self.runs, did, "graph_before", {
                 m: callgraph.compare(md, tables.paths[m])["errors"] or [] for m, md in mods.items()})
         job_path = d / f"revise_job.{fb['round']}.json"
-        job_path.write_text(json.dumps({**build_revise_job(task), **({"call_graph": tables.paths} if tables else {})},
+        job_path.write_text(json.dumps({**build_revise_job(task, self._facts(task, docs[0]["doc"])), **({"call_graph": tables.paths} if tables else {})},
                                        ensure_ascii=False, indent=2), encoding="utf-8")
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
         started = now_iso()
@@ -2167,7 +2173,7 @@ class DesignFlow(quota.Pausable):
                          schema=review_items.schema(REVISE_SCHEMA, fb["before"]) if fb.get("before") else REVISE_SCHEMA,
                          workdir=workdir, images=images)
         task = self.store.load(did)
-        self._ran(task, res, {"step": step, "round": fb["round"], "agent": "agent1", "started_at": started,
+        self._ran(task, res, {"step": step, "round": fb["round"], "agent": res.agent, "started_at": started,
                              "ended_at": now_iso(), "ok": res.ok, "error": res.error or "",
                              "duration_s": res.duration_s, "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
@@ -2186,11 +2192,13 @@ class DesignFlow(quota.Pausable):
         if srs_before:
             self.store.save(task)
             task = self._settle_srs(task, step, job_path, srs_before)
+            task = task and self._settle_tbds(task, step, "srs", job_path, srs_before)
             if task is None:
                 return
         if sad_before:
             self.store.save(task)
             task = self._settle_sad(task, step, job_path, sad_before, update["srs"] if update else "")
+            task = task and self._settle_tbds(task, step, "sad", job_path, sad_before)
             if task is None:
                 return
         for m, md in mods.items():
@@ -2215,9 +2223,11 @@ class DesignFlow(quota.Pausable):
 
     def _call(self, task: dict[str, Any], step: str, doc: str, job_path: Path, log_base: Path, *,
               prompt: str = "", schema: dict[str, Any] | None = None, workdir: Path | None = None,
-              images: list[str] | None = None):
+              images: list[str] | None = None, fix: bool = False):
+        from orchestrator import models
         from orchestrator.agents import StepPolicy, run_agent, spec_from_config
         runner = self.runner or run_agent
+        agent = models.agent_for(self.cfg, f"design.{step}")
         dirs = {Path(out_dir(task, d)).as_posix() for d in docs_of(task["kind"])} | {job_path.parent.as_posix()}
         if doc == "swdd" and task.get("root"):        # callers of a module's functions are found in the whole project
             dirs.add(Path(task["root"]).as_posix())
@@ -2233,9 +2243,8 @@ class DesignFlow(quota.Pausable):
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"],
                             codex_sandbox="workspace-write", add_dirs=sorted(dirs), images=list(images or []))
         timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S)
-        fix = schema is srs_check.FIX_SCHEMA
-        return quota.call(self.runs, task["id"], f"{step}.{doc}.{job_path.stem}{'.fix' if fix else ''}", runner, "agent1",
-                      spec_from_config(self.cfg, "agent1", f"design.{step}"), prompt or gen_prompt(task, doc, job_path),
+        return quota.call(self.runs, task["id"], f"{step}.{doc}.{job_path.stem}{'.fix' if fix else ''}", runner, agent,
+                      spec_from_config(self.cfg, agent, f"design.{step}"), prompt or gen_prompt(task, doc, job_path),
                       once=not fix,
                       workdir=workdir or Path(out_dir(task, doc)), timeout_s=timeout, schema=schema or (SAD_RESULT_SCHEMA if doc == "sad" else RESULT_SCHEMA),
                       log_base=log_base,
@@ -2269,7 +2278,8 @@ class DesignFlow(quota.Pausable):
             text = settle_proposals(task, doc, raw)
             if text != raw:
                 md.write_bytes(text.encode("utf-8"))
-            res["tbd"] = len(TBD_RE.findall(text))
+            res["tbds"] = tbds.listing(text, res.get("new_gaps") or [])
+            res["tbd"] = res["tbds"]["count"]
             res.pop("docx_notes", None)
             self._say(f"检查{DOC_NAME[doc]}：" + ("章节、接口表和图" if doc == "srs" else "双向追溯、分层自洽和章节结构"))
             if doc == "srs":
@@ -2763,16 +2773,16 @@ class DesignFlow(quota.Pausable):
         self.store.save(task)
         return task
 
-    def _fix(self, task: dict[str, Any], step: str, doc: str, job_path: Path, k: int,
-             prompt: str) -> tuple[dict[str, Any], bool, dict[str, Any] | None]:
+    def _fix(self, task: dict[str, Any], step: str, doc: str, job_path: Path, k: int | str,
+             prompt: str, schema: dict[str, Any] = srs_check.FIX_SCHEMA) -> tuple[dict[str, Any], bool, dict[str, Any] | None]:
         """One round of giving the findings of a check back to the agent: (task, stopped, its answer or None)."""
         did = task["id"]
         n = sum(1 for r in task["runs"] if r.get("step") == step)
         started = now_iso()
-        res = self._call(task, step, doc, job_path, self.runs / did / f"{step}.{n}.fix{k}", schema=srs_check.FIX_SCHEMA,
-                         prompt=prompt)
+        res = self._call(task, step, doc, job_path, self.runs / did / f"{step}.{n}.fix{k}", schema=schema,
+                         prompt=prompt, fix=True)
         task = self.store.load(did)
-        self._ran(task, res, {"step": step, "fix": k, "agent": "agent1", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "fix": k, "agent": res.agent, "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs,
                              **({} if res.ok else {"why": fail_text(res, "用「继续修改」让 agent 接着改")})})
@@ -2812,6 +2822,71 @@ class DesignFlow(quota.Pausable):
             return None
         task["results"]["sad"]["autofix"] = {**done, **fix_failure(task)}
         self.store.save(task)
+        return task
+
+    def _facts(self, task: dict[str, Any], doc: str) -> str:
+        """The versions of the compiler, the libraries and the input documents, read by a script before the agent starts:
+        the file for the job, "" when there is nothing to read or it could not be (the agent then looks itself)."""
+        if doc not in ADAPTED:
+            return ""
+        code = [p for p in code_roots(task) if Path(p).is_dir()]
+        # the working copy of a task has no build output: the project folder has
+        repo = (self.project(task) or {}).get("repo") or task.get("root") or ""
+        build = [repo] if code and repo and Path(repo).is_dir() and (
+            task.get("work") or any(Path(repo) in Path(c).parents for c in code)) else []
+        papers = [p for k in input_keys(task["kind"]) if k in INPUTS and k != "code_root"
+                  and not INPUTS[k].get("word_only") and not INPUTS[k].get("trace_only") and k not in TEMPLATE_KEY.values()
+                  for p in ((task.get("inputs") or {}).get(k) or {}).get("paths") or [] if Path(p).exists()]
+        if not (code or papers):
+            return ""
+        out = self.runs / task["id"] / "facts.json"
+        new = out.with_suffix(".new")                # replaced only by a good one: a job written before a pause names it
+        new.unlink(missing_ok=True)
+        self._say("读取工程的编译器、库和各输入文档的版本")
+        self.scripts.run("sad-generator", "source_facts.py", [
+            *(x for flag, some in (("--code", code), ("--build", build), ("--doc", papers)) for p in some for x in (flag, str(p))),
+            "--out", str(new)], timeout=180)
+        if tbds.read_facts(new):
+            new.replace(out)
+        return out.as_posix() if tbds.read_facts(out) else ""
+
+    def _settle_tbds(self, task: dict[str, Any], step: str, doc: str, job_path: Path, before: str = "") -> dict[str, Any] | None:
+        """What must not be a TBD, or has nobody named to answer it, goes back to the agent (user request 2026-12-31);
+        after a revision only what it brought in. What it proposed in place of a TBD is confirmed at acceptance like
+        its other proposals. Returns the task, None when it was stopped."""
+        did, md = task["id"], Path(((task.get("results") or {}).get(doc) or {}).get("md") or "")
+        text = lambda: md.read_text(encoding="utf-8", errors="replace")      # noqa: E731
+        if not md.is_file() or (before and text() == before):
+            return task
+        facts, stopped = tbds.read_facts(self.runs / did / "facts.json"), False
+
+        def check() -> list[str]:
+            return tbds.wrong(text(), task["results"][doc].get("new_gaps") or [], facts, before)
+
+        def fix(found: list[str], k: int) -> dict[str, Any] | None:
+            nonlocal task, stopped
+            props = task["results"][doc].get("proposals") or []
+            used = {int(n) for n in MARK_RE.findall(text())} | {_mark(p) for p in props}
+            task, stopped, data = self._fix(task, step, doc, job_path, f"tbd{k}", tbds.fix_prompt(
+                md.as_posix(), DOC_SKILL[doc], found, max(used, default=0) + 1, fix_context(task, job_path)),
+                tbds.fix_schema(srs_check.FIX_SCHEMA, PROPOSALS))
+            if data:
+                res = task["results"][doc]
+                res["new_gaps"] = tbds.take(res.get("new_gaps") or [], data.get("tbds") or [])
+                # a number that is taken already: the entry is listed without one, still to be confirmed
+                res["proposals"] = (res.get("proposals") or []) + [
+                    {**p, "id": "" if _mark(p) in used else p.get("id", "")} for p in data.get("proposals") or []]
+                self.store.save(task)
+            return data
+        done = srs_check.settle(check, fix)
+        if stopped:
+            return None
+        if done["rounds"]:
+            res = task["results"][doc]
+            was = res.get("autofix") or {}
+            res["autofix"] = {**was, "rounds": was.get("rounds", 0) + done["rounds"],
+                              **{k: (was.get(k) or []) + done[k] for k in ("changes", "not_done", "left")}, **fix_failure(task)}
+            self.store.save(task)
         return task
 
     def _sad_gate(self, task: dict[str, Any], md: Path, baseline: Path | None = None) -> dict[str, Any]:
@@ -2882,7 +2957,8 @@ class DesignFlow(quota.Pausable):
             if not res or not md.is_file():
                 problems.append(f"模块 {name} 的 SWDD 不见了：{md.as_posix() if res else '没有生成'}")
                 continue
-            res["tbd"] = len(TBD_RE.findall(md.read_text(encoding="utf-8", errors="replace")))
+            res["tbds"] = tbds.listing(md.read_text(encoding="utf-8", errors="replace"), res.get("new_gaps") or [])
+            res["tbd"] = res["tbds"]["count"]
             res["gates"] = [g for g in (self._unit_id_gate(task, md), self._graph_gate(res, md)) if g]
             if not task.get("word"):
                 continue

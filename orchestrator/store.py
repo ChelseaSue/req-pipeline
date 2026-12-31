@@ -234,7 +234,7 @@ class Store:
                 "target_branch": None, "feature_branch": None, "worktree": None,
                 "changed_modules": [], "artifacts": {}, "outputs": {},
                 "design_deviation": "", "defect_report": "", "feedback": None, "block_reason": "",
-                "counters": {"build_fail": 0, "unit_verify_fail": 0},
+                "counters": {"review_fail": 0, "build_fail": 0, "unit_verify_fail": 0},
                 "runs": [], "history": [],
                 "attachments": self._save_attachments(rid, attachments or []),
             }

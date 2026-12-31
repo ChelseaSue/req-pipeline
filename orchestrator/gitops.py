@@ -108,6 +108,11 @@ def is_ancestor(repo: Path | str, a: str, b: str) -> bool:
     return git(repo, "merge-base", "--is-ancestor", a, b, check=False).returncode == 0
 
 
+def merge_base(repo: Path | str, ref: str) -> str:
+    """The commit where HEAD left `ref`."""
+    return out(repo, "merge-base", ref, "HEAD")
+
+
 def worktrees(repo: Path | str) -> list[dict[str, str]]:
     """Parsed `git worktree list --porcelain`: [{"worktree": path, "branch": "refs/heads/..", ...}]."""
     items, cur = [], {}

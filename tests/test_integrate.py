@@ -1,5 +1,5 @@
 """集成板块 (user request 2026-12-21): IN-xxx tasks merge branches into an integration branch, fix what breaks,
-re-run the unit tests of the modules whose merged code is new, run swit, build the release files, write the delivery
+review the modules whose merged code is new (in place of their unit tests, 2026-12-31), run swit, build the release files, write the delivery
 documents, and after one human confirmation merge into the target branch and tag it."""
 import json
 import subprocess
@@ -104,7 +104,7 @@ def run_until(flow, iid, stops=("pending_confirm", "done", "failed", "blocked", 
     raise AssertionError(f"没有停在 {stops}：{flow.store.load(iid)['status']}")
 
 
-def test_the_whole_integration_conflict_unit_tests_of_new_code_only_it_release_docs_confirm_merge_and_tag(env):
+def test_the_whole_integration_conflict_review_of_new_code_only_it_release_docs_confirm_merge_and_tag(env):
     e = env
     t = new_task(e)
     assert iz.problems_before_start(t, e["cfg"]["projects"]["fw"]) == []
@@ -118,8 +118,9 @@ def test_the_whole_integration_conflict_unit_tests_of_new_code_only_it_release_d
     assert any("合并 featB 时有 1 个文件冲突" in n for n in hist)          # featA went in first, featB conflicts
     assert w["merged"] == ["featA", "featB"]
     # only src/button differs from every source (both branches changed it, the conflict resolution combined them);
-    # src/led is featB's version unchanged: its unit tests are not run again (user decision 2026-12-21)
-    assert t["results"]["unit"]["rounds"][0]["modules"] == ["button"]
+    # src/led is featB's version unchanged: it is not reviewed (user decision 2026-12-21)
+    assert t["results"]["review"]["modules"] == ["button"] and "unit" not in t["results"]
+    assert [r["paths"] for r in t["results"]["review"]["rounds"]] == [["src/button"]]
     assert t["results"]["it"]["mode"] == "full"                           # no record of the previous version
     rel = t["results"]["release"]
     assert [f["name"] for f in rel["files"]] == ["fw.hex"] and len(rel["files"][0]["md5"]) == 32
@@ -182,7 +183,7 @@ def test_a_failed_integration_test_waits_for_the_persons_review_then_the_code_is
     fixes = t["results"]["fixes"]
     assert len(fixes) == 1 and fixes[0]["kind"] == "it" and fixes[0]["commit"]
     assert t["results"]["it_reviews"][0]["problems"][0]["strategy"] == "code"
-    assert len(t["results"]["unit"]["rounds"]) == 2                          # the fix changed button again
+    assert len(t["results"]["review"]["rounds"]) == 2                        # the fix changed button again
 
 
 def test_the_same_kind_of_problem_more_than_three_times_needs_a_person(env):
@@ -519,8 +520,7 @@ def test_change_the_code_and_the_new_component_is_integrated_and_a_question_goes
     t = run_until(flow, t["id"], stops=REVIEW_STOPS)
     assert t["status"] == "pending_confirm", t.get("block_reason")
     assert "人的意见：按 SAD 补齐 LED 输出组件" in seen["prompts"]["fixing"][1]
-    # the new module's SWDD is traced to the SAD (demo-fw run 2026-12-22: it was written as "待补充" without it)
-    assert "fw_SAD.md" in seen["prompts"]["unit_verify"][-1] and "不要修改它" in seen["prompts"]["unit_verify"][-1]
+    assert "src/ledout" in seen["prompts"]["code_review"][-1]                # the new module is reviewed too
     led = t["inputs"]["components"][1]
     assert led["source"] == "集成时补充" and led["dir"].endswith("src/ledout")
     cfg = json.loads((e["repo"] / "aspice/swe.5/swit_project.json").read_text(encoding="utf-8"))
@@ -637,28 +637,3 @@ def test_changing_the_sad_edits_the_original_file_and_tests_it_as_an_architectur
     job = json.loads(sorted((e["h"].runs / t["id"]).glob("it_job.2.json"))[0].read_text(encoding="utf-8"))
     assert job["mode"] == "sad-change"                                       # new and changed anchors get cases
     assert not t["results"].get("fixes")                                     # no code change was chosen
-
-
-def test_without_cscope_the_merged_modules_are_not_verified_until_it_is_installed(env, monkeypatch, call_graph_script):
-    """Lesson 162. The call tables are given to the agent and what the SWDD says differently is noted, not failed."""
-    from orchestrator import cscope_tool
-    steps = []
-
-    def runner(agent, spec, prompt, **kw):
-        steps.append((Path(kw["log_base"]).name, prompt))
-        return fake_integrate_runner(agent, spec, prompt, **kw)
-    e = env
-    flow = iz.IntegrateFlow(e["store"], e["cfg"], runner=runner, scripts=FakeIntegrateScripts())
-    monkeypatch.setattr(cscope_tool, "ensure", lambda say=None: (False, "找不到 cscope。处理办法：运行 req cscope"))
-    iid = new_task(e)["id"]
-    flow.submit(iid)
-    t = run_until(flow, iid)
-    assert t["status"] == "blocked" and t["blocked_step"] == "unit_verify" and "req cscope" in t["block_reason"]
-    assert not any(n.startswith("unit_verify") for n, _ in steps)
-    monkeypatch.setattr(cscope_tool, "ensure", lambda say=None: (True, "cscope 15.9"))
-    call_graph_script.said = [["Btn_Run：总览表写 Internal，按源码是 External"]]
-    flow.resume(iid)
-    t = run_until(flow, iid)
-    assert t["status"] == "pending_confirm", t.get("block_reason") or t.get("fail_reason")
-    assert "`.callgraph/call_graph_button.json`" in next(p for n, p in steps if n.startswith("unit_verify"))
-    assert not (flow._wt(t) / ".callgraph").exists()

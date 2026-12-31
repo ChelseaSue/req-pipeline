@@ -73,19 +73,22 @@ def state(runs: Path, tid: str, key: str, value: Any) -> Any:
 
 
 def call(runs: Path, tid: str, key: str, runner: Callable, agent: str, spec: Any, prompt: str, *, once: bool = True,
-         **kw: Any) -> AgentResult:
+         again: bool = False, **kw: Any) -> AgentResult:
     """runner(agent, spec, prompt, **kw), remembered as `key`. After a pause: a finished call gives its result again
-    (`once`; a check's correction rounds are not such calls), the one that was cut off is continued."""
+    (`once`; a check's correction rounds are not such calls), the one that was cut off is continued, or asked anew
+    (`again`: it changes nothing and its session cannot be gone on with, like /code-review's)."""
     before = (_read(runs, tid).get("calls") or {}).get(key) or {}
     if once and before.get("ok"):
         return AgentResult(ok=True, data=before.get("data"), session_id=before.get("session"), model=before.get("model"),
-                           effort=before.get("effort"), cli=before.get("cli") or spec.cli, replayed=True)
-    if before and before.get("session") and before.get("cli") == spec.cli:
+                           effort=before.get("effort"), cli=before.get("cli") or spec.cli, agent=agent, replayed=True)
+    if again:
+        pass
+    elif before and before.get("session") and before.get("cli") == spec.cli:
         kw["resume"] = before["session"]
     elif before:
         prompt = f"{PARTLY_DONE}\n\n{prompt}"
     res = runner(agent, spec, prompt, **kw)
-    res.cli = spec.cli
+    res.cli, res.agent = spec.cli, agent
     data = _read(runs, tid)
     calls = data.setdefault("calls", {})
     calls.pop(key, None)
@@ -162,17 +165,17 @@ def limits(tasks: list[dict[str, Any]], now: datetime | None = None) -> dict[str
     return out
 
 
-def _next_agent(task: dict[str, Any]) -> str | None:
+def _next_agent(task: dict[str, Any], cfg: dict[str, Any]) -> str | None:
     """The agent a queued task needs first, None when a script does its next step."""
-    from orchestrator import design, integrate, machine, verify
+    from orchestrator import design, models, verify
     to, kind = task.get("resume_to"), task["id"].split("-")[0]
     if kind == "DS":
-        return "agent1" if (to or design.first_step(task["kind"])) in design.AGENT_STEPS else None
+        return models.agent_for(cfg, f"design.{to or design.first_step(task['kind'])}")
     if kind == "IN":
-        return integrate.AGENT_STEPS.get(to or "merging")
+        return models.agent_for(cfg, f"integrate.{to or 'merging'}")
     if kind in ("UT", "IT"):
-        return "agent2" if (to or verify.GEN[task["kind"]]) != "export" else None
-    return machine.AGENT_STEPS.get(to or "design_a")
+        return models.agent_for(cfg, f"verify.{to or verify.GEN[task['kind']]}")
+    return models.agent_for(cfg, f"dev.{to or 'design_a'}")
 
 
 def held_by(task: dict[str, Any], cfg: dict[str, Any], reached: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
@@ -180,7 +183,7 @@ def held_by(task: dict[str, Any], cfg: dict[str, Any], reached: dict[str, dict[s
     on, or whose time has come, is not held (it finds out)."""
     if not reached or task.get("go_on"):
         return None
-    a = (cfg.get("agents") or {}).get(_next_agent(task) or "")
+    a = (cfg.get("agents") or {}).get(_next_agent(task, cfg) or "")
     return reached.get(a.get("cli", "claude")) if a else None
 
 

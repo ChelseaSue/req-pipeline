@@ -22,6 +22,8 @@ SHARED = {
     "figure_scene.py": ("srs-generator", "sad-generator"),
     "template_shell.py": ("srs-generator", "sad-generator", "swdd-generator"),
     "doc_names.py": ("srs-generator", "sad-generator", "swit"),
+    "source_facts.py": ("srs-generator", "sad-generator"),
+    "tbd_check.py": ("srs-generator", "sad-generator"),
     "trace_common.py": ("srs-generator", "sad-generator", "swdd-generator"),
     "item_ids.py": ("sad-generator", "swit"),
     "doc_fields.py": ("srs-generator", "sad-generator", "swdd-generator", "swit"),

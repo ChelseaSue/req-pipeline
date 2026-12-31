@@ -16,25 +16,28 @@ from orchestrator.store import Store, merges, normalize_skip, now_iso
 
 # ------------------------------------------------------------------ the table
 
-AGENT_STEPS = {                 # state -> which agent runs it
+AGENT_STEPS = {                 # state -> the agent that runs it unless another is chosen on the page 模型设置 (models.agent_for)
     "design_a": "agent1", "design_b": "agent2",
     "review_a": "agent1", "review_b": "agent2",
     "doc_update": "agent1", "develop": "agent1", "build_setup": "agent1", "unit_verify": "agent2",
+    "code_review": "agent1",
 }
 SCRIPT_STEPS = {"build_check", "merging"}          # run by the orchestrator, no agent
 AUTO_STEPS = set(AGENT_STEPS) | SCRIPT_STEPS
 
-# build_setup (编译适配) is entered only when needed (see _after_develop / _build_env): no build command yet, or a
+# build_setup (编译适配) is entered only when needed (see _apply / _build_env): no build command yet, or a
 # build failure that is the environment's fault, not the code's. The workflow itself knows no build system.
 ON_OK = {
     "design_a": "design_b", "design_b": "review_a", "review_a": "review_b", "review_b": "pending_approval",
-    "doc_update": "develop", "develop": "build_check", "build_setup": "build_check", "build_check": "unit_verify",
+    "doc_update": "develop", "develop": "code_review", "code_review": "build_check", "build_setup": "build_check", "build_check": "unit_verify",
     "unit_verify": "merging", "merging": "pending_acceptance",
 }
 BUILD_SETUP_TRIES = 1          # automatic 编译适配 attempts per build-environment problem, then a person decides
 HOW_TO_FIX_BUILD = ("请人工确认编译方式：在软件研发工作台「项目信息 → 编译与模块」填写参考编译脚本 / 程序的路径和编译说明"
                     "（也可以写在恢复的备注里），然后恢复到「编译适配」；已经有可用的编译命令时，直接填写编译命令后恢复到「编译门禁」")
-COUNTED = {"build_check": "build_fail", "unit_verify": "unit_verify_fail"}   # fail -> develop, counted
+COUNTED_NAME = {"code_review": "代码评审", "build_check": "编译门禁", "unit_verify": "单元验证"}    # as a person reads it
+HOW_TO_GO_ON_REVIEW = "需要继续修改：写明意见，恢复到「编码」；确认这些不是问题：恢复到「编译门禁」放行，同样的代码不再评审。"
+COUNTED = {"code_review": "review_fail", "build_check": "build_fail", "unit_verify": "unit_verify_fail"}   # fail -> develop, counted
 COMMIT_AFTER = {"doc_update", "develop", "unit_verify"}                      # orchestrator commits their changes
 
 UNRELATED = "unrelated"        # ended at review: analysis and reviewer agree the task needs no change to this software
@@ -345,8 +348,8 @@ class Workflow:
             control.clear(self.runs, rid)   # already merged: starting over is pointless, finish normally
             ctl = None
         if ctl:                          # a human paused / cancelled it meanwhile: the step's result is discarded
-            req["runs"].append({"step": step, "executor": AGENT_STEPS.get(step, "orchestrator"), "outcome": "stopped",
-                                "message": f"{control.LABEL[ctl['action']]}，丢弃本步结果（{out.kind}）",
+            req["runs"].append({"step": step, "executor": out.run.get("agent") or AGENT_STEPS.get(step, "orchestrator"),
+                                "outcome": "stopped", "message": f"{control.LABEL[ctl['action']]}，丢弃本步结果（{out.kind}）",
                                 "ended_at": now_iso(), **out.run})
             self.apply_control(req, ctl)
             return out
@@ -356,7 +359,7 @@ class Workflow:
     # ---------------------------------------------------------- applying results
     def _apply(self, req: dict[str, Any], step: str, out: Outcome) -> None:
         req["runs"].append({
-            "step": step, "executor": AGENT_STEPS.get(step, "orchestrator"), "outcome": out.kind,
+            "step": step, "executor": out.run.get("agent") or AGENT_STEPS.get(step, "orchestrator"), "outcome": out.kind,
             "message": out.message[:2000], "ended_at": now_iso(), **out.run,
         })
 
@@ -403,6 +406,8 @@ class Workflow:
                     req["counters"]["build_fail"] = max(0, req["counters"]["build_fail"] - 1)
                     self._build_env(req, f"开发步骤判断上次编译失败不是代码问题：{env.get('reason', '')}")
                     return
+            if step == "code_review":
+                req["counters"][COUNTED[step]] = 0           # passed: later changes get their own rounds
                 if self.ex.needs_build_setup(req):
                     nxt = "build_setup"
             self.store.transition(req, nxt, "orchestrator", out.message or f"{step} 完成")
@@ -410,9 +415,11 @@ class Workflow:
 
         if out.kind == "fail" and step in COUNTED:
             key = COUNTED[step]
-            req["counters"][key] += 1
+            req["counters"][key] = req["counters"].get(key, 0) + 1      # an item from before the step has no such counter
             n = req["counters"][key]
             req["feedback"] = {"from": step, "kind": "fail", "count": n, "detail": out.message, "data": out.data}
+            if step == "code_review":
+                req["outputs"][step] = out.data          # the next review reads what this one found
             if step == "unit_verify":
                 req["defect_report"] = out.message
                 req["design_deviation"] = out.data.get("design_deviation", "") or ""
@@ -425,9 +432,10 @@ class Workflow:
                     self._block(req, f"{step} 失败后提交验证产物出错：{type(e).__name__}: {e}")
                     return
             if n > self.max_failures:
-                self._block(req, f"{step} 第 {n} 次失败，超过 {self.max_failures} 次上限")
+                self._block(req, f"{COUNTED_NAME[step]}第 {n} 次失败，超过 {self.max_failures} 次上限"
+                            + (f"。{HOW_TO_GO_ON_REVIEW}还没有解决的问题：\n{out.message}" if step == "code_review" else ""))
             else:
-                self.store.transition(req, "develop", "orchestrator", f"{step} 失败（{n}/{self.max_failures}），退回修改")
+                self.store.transition(req, "develop", "orchestrator", f"{COUNTED_NAME[step]}失败（{n}/{self.max_failures}），退回修改")
             return
 
         if out.kind == "conflict" and step == "merging":
@@ -796,6 +804,12 @@ class Workflow:
             raise ActionError(f"不能恢复到 {to}；可选：{', '.join(sorted(RESUMABLE))}")
         if reset_counters:
             req["counters"] = {k: 0 for k in req["counters"]}
+        if blocked_step(req) == "code_review" and to in ("build_setup", "build_check", "unit_verify", "merging"):
+            self.ex.accept_review(req)                  # a person let the code go as it is: not reviewed again
+            req["feedback"] = None
+            last = req["outputs"].get("code_review")
+            if last and not last.get("passed", True):
+                req["outputs"]["code_review"] = {**last, "passed": True, "waived": note.strip() or "人工放行"}
         req["block_reason"] = ""
         req.pop("blocked_from", None)
         req.pop("build_setup_tries", None)              # a person has looked at it: automatic tries start again

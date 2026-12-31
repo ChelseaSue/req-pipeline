@@ -17,7 +17,9 @@ DEFAULT_DATA: dict[str, dict[str, Any]] = {
     "review_a": {"scores": {"A": 7, "B": 8}, "recommend": "B", "recommend_reason": "（假推荐理由）", "comments": "（假评审）"},
     "review_b": {"scores": {"A": 6, "B": 8}, "recommend": "B", "recommend_reason": "（假推荐理由）", "comments": "（假评审）"},
     "doc_update": {"updated_docs": ["docs/SRS.md", "docs/SAD.md"], "summary": "（假）"},
-    "develop": {"changed_files": ["src/button/button.c"], "summary": "（假）"},
+    "develop": {"changed_files": ["src/button/button.c"], "summary": "（假）", "review_answers": []},
+    "code_review": {"summary": "（假）没有发现问题", "findings": [], "passed": True, "agent": "agent1", "cli": "claude",
+                    "level": "medium"},
     "build_setup": {"summary": "（假）编译适配", "command": "fake-build"},
     "build_check": {"exit_code": 0},
     "unit_verify": {"passed": True, "design_deviation": "", "cases": 5, "coverage": {"statement": 100, "branch": 100}},
@@ -36,6 +38,7 @@ class FakeExecutor:
         self.commits: list[tuple[str, str]] = []
         self.approved: list[str] = []
         self.abandoned: list[str] = []
+        self.let_go: list[str] = []                   # reviews a person let go
 
     def run_step(self, step: str, req: dict[str, Any]) -> Outcome:
         self.calls.append((req["id"], step))
@@ -52,6 +55,9 @@ class FakeExecutor:
                 return Outcome("ok", {"merged": False, "commit": "fake0000"}, f"（假）没有合并，保留 {req['feature_branch']}")
             return Outcome("ok", dict(DEFAULT_DATA.get(step, {})), run={"attempts": 1, "duration_s": 0.0})
         return Outcome(item, message=f"fake {item} in {step}", run={"attempts": 1, "duration_s": 0.0})
+
+    def accept_review(self, req: dict[str, Any]) -> None:
+        self.let_go.append(req["id"])
 
     def on_approved(self, req: dict[str, Any]) -> None:
         self.approved.append(req["id"])
@@ -197,7 +203,8 @@ def fake_design_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, time
             "| 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |", "|---|---|---|---|",
             "| SR-01-001 | 假系统需求 | FAKE_SRS_APP_001 | ✅ |"]) + "\n", encoding="utf-8")
     data = {"md_path": out.as_posix(), "summary": f"（假）生成 {job['doc'].upper()}", "tbd_count": len(tbd),
-            "new_gaps": [], "conflicts": [], "proposals": [], "gates": "（假）通过" if job["doc"] == "sad" else "", "notes": "",
+            "new_gaps": [{"item": d["label"], "impact": "（假）待补充", "tbd": f"【TBD-待补充：{d['label']}】", "who": "客户",
+                          "searched": "（假）全部输入"} for d in tbd], "conflicts": [], "proposals": [], "gates": "（假）通过" if job["doc"] == "sad" else "", "notes": "",
             **({"platform": "（假）不采用 AUTOSAR：软件需求没有要求"} if job["doc"] == "sad" else {})}
     if job["doc"] == "swdd":                       # one module per run: SWDD_SCHEMA
         data = {k: v for k, v in data.items() if k not in ("gates", "conflicts", "proposals")}
@@ -367,7 +374,7 @@ def fake_integrate_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, t
                           log_base: Any, policy: Any = None, rules: Any = None, retries: int = 1, on_event: Any = None,
                           stop_requested: Any = None) -> Any:
     """The integration board's agent steps without an agent (the step is the log's name): conflicts resolved by
-    keeping both sides, a fix that adds a comment, unit test result files, swit (as the verification fake) and the
+    keeping both sides, a fix that adds a comment, a code review without findings, swit (as the verification fake) and the
     delivery documents copied from their templates."""
     import json
     import re
@@ -394,25 +401,12 @@ def fake_integrate_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, t
         target = wd / (tracked[0] if tracked else "fix.c")
         with open(target, "a", encoding="utf-8") as f:
             f.write("/* (fake) integration fix */\n")
+        ids = re.findall(r"^- (R\d+) ", prompt, re.M)
         return ok({"summary": "（假）修正了导致问题的代码", "cause": "（假）两个分支的改动组合后的问题",
-                   "changes": [target.relative_to(wd).as_posix()], "needs_human": "", "notes": ""})
-    if step == "unit_verify":
-        mods = re.findall(r"^- `([^`]+)`：源码 `", prompt, re.M)
-        ut_root = re.search(r"在 `(.+?)/<模块>/` 下更新并执行单元测试", prompt).group(1)
-        swdd_dir = re.search(r"更新 `(.+?)/<模块>/` 下的 SWDD", prompt).group(1)
-        for m in mods:
-            ws = wd / ut_root / m
-            ws.mkdir(parents=True, exist_ok=True)
-            (ws / "coverage.json").write_text(json.dumps({"statement": 1.0, "branch": 1.0, "executed": 4, "tests_run": 4,
-                                                          "passed": 4, "failed": 0}), encoding="utf-8")
-            (ws / "static.json").write_text(json.dumps({"misra_ok": True, "cyclomatic_ok": True}), encoding="utf-8")
-            (ws / "ut_spec.json").write_text(json.dumps({"coverage_targets": {"statement": 1.0, "branch": 1.0}}),
-                                             encoding="utf-8")
-            sd = wd / swdd_dir / m
-            sd.mkdir(parents=True, exist_ok=True)
-            (sd / f"{m}_Software_Detailed_Design_Document_EN.md").write_text(f"# {m}（假）\n", encoding="utf-8")
-        return ok({"summary": f"（假）{len(mods)} 个模块的单元测试通过", "passed": True, "design_deviation": [],
-                   "modules": [{"module": m, "coverage_gaps": [], "defects": []} for m in mods], "notes": []})
+                   "changes": [target.relative_to(wd).as_posix()], "needs_human": "", "notes": "",
+                   "review_answers": [{"id": x, "status": "fixed", "note": "（假）已修改"} for x in ids]})
+    if step == "code_review":
+        return ok({"summary": "（假）合并后的代码没有发现必须修改的问题", "findings": []})
     if step == "gen_it":
         return fake_verify_runner(agent, spec, prompt, workdir=workdir, timeout_s=timeout_s, schema=schema,
                                   log_base=log_base)

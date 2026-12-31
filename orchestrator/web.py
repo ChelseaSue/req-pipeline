@@ -346,7 +346,7 @@ class Backend:
         r = self.store().load(rid)
         origin = blocked_step(r)                          # lesson 39: blocked -> blocked notes are skipped
         return ({s: STATUS_TEXT.get(s, s) + ("（卡住的步骤）" if s == origin else "") for s in steps},
-                origin if origin in steps else "develop")
+                origin if origin in steps and origin != "code_review" else "develop")      # the same code would fail again
 
     def _queued_note(self, rid: str, what: str) -> str:
         """After approve / return / resume: the item waits first in the queue when another one is running (user rule
@@ -528,7 +528,7 @@ class Backend:
                          "raw_kind": kind_of(r), "source_req_id": r.get("source_req_id", ""), "project": r["project"],
                          "status": r["status"], "status_text": wd.status_text(r), "tone": wd.tone(r),
                          "push_pending": bool(r.get("push_pending")), "history": wd.is_history(r),
-                         "fails": f"{c.get('build_fail', 0)} / {c.get('unit_verify_fail', 0)}",
+                         "fails": f"{c.get('review_fail', 0)} / {c.get('build_fail', 0)} / {c.get('unit_verify_fail', 0)}",
                          "note": quota.when(r["pause"]) if r["status"] == "paused" and r.get("pause") else "",
                          "updated": wd.short_time(r.get("updated_at", "")), "created": r.get("created_at", ""),
                          "running": r["status"] in AUTO_STEPS, "queue_no": order.get(r["id"]), "url": f"/req/{r['id']}"})
@@ -609,7 +609,7 @@ class Backend:
                          "source_req_id": r.get("source_req_id", ""), "title": r["title"],
                          "project": r["project"],
                          "status": STATUS_TEXT.get(r["status"], r["status"]) + ("（未推送）" if r.get("push_pending") else ""),
-                         "raw_status": "push_pending" if r.get("push_pending") else r["status"], "fails": f"门禁 {c['build_fail']} / 单元验证 {c['unit_verify_fail']}",
+                         "raw_status": "push_pending" if r.get("push_pending") else r["status"], "fails": f"评审 {c.get('review_fail', 0)} / 门禁 {c['build_fail']} / 单元验证 {c['unit_verify_fail']}",
                          "updated": r["updated_at"][5:16].replace("T", " ")})
         return rows
 

@@ -25,6 +25,52 @@ def test_every_agent_step_of_every_board_is_a_stage_run_by_the_same_agent():
             **{f"integrate.{s}": a for s, a in integrate.AGENT_STEPS.items()},
             **{f"verify.{s}": "agent2" for s in verify.AUTO if s != "export"}}
     assert {k: s.agent for k, s in models.STAGES.items()} == want
+    assert {k: models.agent_for(cfg(), k) for k in models.STAGES} == want                     # nothing chosen
+    assert all(models.agent_for(cfg(), k) is None for k in ("dev.build_check", "dev.merging", "design.export", "verify.export",
+                                                            "integrate.merging", "integrate.release_build"))
+    alone = {"agents": {"agent1": {"cli": "claude"}}}
+    assert {models.agent_for(alone, k) for k in models.STAGES} == {"agent1"}                   # the only one there is
+
+
+def test_who_runs_a_stage_is_saved_with_its_model_and_only_a_development_review_can_be_left_out(tmp_path):
+    """User request 2026-12-31: every stage can be given to either agent."""
+    h = config.Home(tmp_path)
+    models.save(h, {"agents": {}, "stages": {
+        "dev.develop": {"agent": "agent2"}, "dev.unit_verify": {"agent": "agent1", "cli": "claude", "effort": "max"},
+        "dev.code_review": {"agent": "off"}, "integrate.code_review": {"agent": "off"}, "dev.design_a": {"agent": "agent7"},
+        "design.gen_sad": {"agent": "agent2", "cli": "codex", "model": "gpt-5.6-sol"}}})
+    c = cfg(saved=models.load(h.models))
+    who = lambda k: models.agent_for(c, k)
+    assert (who("dev.develop"), who("dev.unit_verify"), who("design.gen_sad")) == ("agent2", "agent1", "agent2")
+    assert who("dev.code_review") is None and who("integrate.code_review") == "agent1" and who("dev.design_a") == "agent1"
+    spec = lambda k: (lambda s: (s.cli, s.model, s.effort))(spec_from_config(c, who(k), k))
+    assert spec("dev.develop") == ("codex", "gpt-6.3-astra", "high")                          # that agent's defaults
+    assert spec("dev.unit_verify") == ("claude", "claude-opus-5-5", "max")
+    cats = {a: models.catalog(c, a) for a in ("agent1", "agent2")}
+    hint = next(x for x in models.newer_models(c, cats) if x.old == "gpt-5.6-sol")
+    assert hint.agent == "agent2" and hint.where == ["stages.design.gen_sad"]                 # looked up in its own list
+    new = models.replace_model(c["models"], "codex", hint, cats)
+    assert new["stages"]["design.gen_sad"] == {"agent": "agent2", "cli": "codex", "model": hint.new}
+
+
+@pytest.mark.parametrize("a, b, said", [("dev.design_a", "dev.design_b", "「设计方案 A」和「设计方案 B」"),
+                                        ("dev.review_a", "dev.review_b", "「方案评审 1」和「方案评审 2」")])
+def test_the_two_proposals_and_the_two_reviews_need_different_agents(tmp_path, a, b, said):
+    """User rule 2026-12-31: otherwise it cannot be saved."""
+    c = cfg()
+    cats = {x: models.catalog(c, x) for x in ("agent1", "agent2")}
+    one = {"agents": {}, "stages": {a: {"agent": "agent2", "cli": "codex", "effort": "low"}, "dev.develop": {"agent": "agent2"}}}
+    assert [x for x in models.problems(one, c, cats) if said in x and "不同的 agent" in x]
+    swap = {"agents": {}, "stages": {**one["stages"], b: {"agent": "agent1"}}}
+    assert models.problems(swap, c, cats) == []
+    assert models.problems({"agents": {}, "stages": {}}, {"agents": {"agent1": c["agents"]["agent1"]}}, {"agent1": cats["agent1"]}) == []
+    h = config.Home(tmp_path)
+    models.save(h, one)                                                       # by hand, or saved before the rule
+    c["models"] = models.load(h.models)
+    assert [models.agent_for(c, k) for k in (a, b, "dev.develop")] == ["agent1", "agent2", "agent2"]
+    models.save(h, swap)
+    c["models"] = models.load(h.models)
+    assert [models.agent_for(c, k) for k in (a, b)] == ["agent2", "agent1"]
 
 
 def test_without_settings_every_stage_runs_as_before():
@@ -32,7 +78,7 @@ def test_without_settings_every_stage_runs_as_before():
     for key, s in models.STAGES.items():
         spec = spec_from_config(c, s.agent, key)
         if s.agent == "agent1":
-            assert (spec.model, spec.effort) == (None, None), key
+            assert (spec.model, spec.effort) == (None, "medium" if models.is_review(key) else None), key
         else:                                   # design and review at High, every kind of testing at Medium (2026-12-18)
             assert (spec.model, spec.effort) == ("gpt-6.3-astra", "high" if key in ("dev.design_b", "dev.review_b") else "medium"), key
 
@@ -50,7 +96,7 @@ def test_the_stage_wins_over_the_default_and_the_page_over_projects_yaml():
     assert got("agent2", "verify.gen_ut") == ("gpt-6.2-sol", "low")
     assert got("agent2", "verify.gen_it") == ("gpt-6.3-astra", "medium")      # testing keeps its own default
     assert got("agent2", "dev.design_b") == ("gpt-6.3-astra", "xhigh")
-    assert got("agent2", "integrate.unit_verify") == ("gpt-6.3-astra", "medium")
+    assert got("agent2", "integrate.gen_it") == ("gpt-6.3-astra", "medium")
     c["agents"]["agent2"]["step_effort"] = {"unit_verify": "high"}            # projects.yaml names the step for all of them
     assert got("agent2", "verify.gen_it") == ("gpt-6.3-astra", "high") and got("agent2", "verify.gen_ut")[1] == "low"
     c["agents"]["agent2"] = {"cli": "claude"}                                 # chosen for codex: not for claude

@@ -33,7 +33,7 @@ def dev_long_press(extra_file=False):
 def to_uv(wf, store, rid, runner, extra_file=False):
     to_develop(wf, store, rid, runner)
     runner.results["develop"] = dev_long_press(extra_file)
-    wf.tick(); wf.tick()                                    # develop, build_check
+    wf.tick(); wf.tick(); wf.tick()                         # develop, code_review, build_check
     assert store.load(rid)["status"] == "unit_verify"
 
 
@@ -105,7 +105,7 @@ def test_changed_source_file_without_coverage_data(env, repo):
     assert req["status"] == "develop" and "改动的源文件 src/button/extra.c 没有覆盖率数据" in req["defect_report"]
 
     runner.results["develop"] = lambda wd: DEV_RESULT
-    wf.tick(); wf.tick()
+    wf.tick(); wf.tick(); wf.tick()
     runner.results["unit_verify"] = verify(files, gaps=["extra.c 只在量产配置下编译，宿主机无法构建"])
     wf.tick()
     req = store.load(rid)

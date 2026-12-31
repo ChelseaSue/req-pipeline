@@ -8,6 +8,8 @@ import copy
 import re
 from typing import Any
 
+from orchestrator import tbds
+
 TEXT = {"type": "string"}
 CONFLICT = ("item", "srs", "document", "adopted")
 PROPOSAL = ("item", "section", "proposal", "reason")
@@ -49,7 +51,7 @@ def schema(base: dict[str, Any], before: dict[str, Any]) -> dict[str, Any]:
             "conflicts_new": _row(doc=doc, **dict.fromkeys(CONFLICT, TEXT)),
             "proposals_gone": keys, "proposals_changed": _row(key=TEXT, **dict.fromkeys(PROPOSAL, TEXT)),
             "proposals_new": _row(doc=doc, id=TEXT, **dict.fromkeys(PROPOSAL, TEXT)),
-            "gaps": _row(doc=doc, item=TEXT, impact=TEXT)}
+            "gaps": _row(doc=doc, **tbds.GAPS["items"]["properties"])}
     return {**base, "required": [*base["required"], *more], "properties": {**base["properties"], **more}}
 
 
@@ -65,7 +67,7 @@ def job(before: dict[str, Any]) -> dict[str, Any]:
             out[name] += [{"key": f"{d}:{mark}{i}", "doc": d, **{k: c.get(k, "") for k in fields},
                            **({"code": c["code"]} if c.get("code") else {}), "confirmed": said(f"{d}:{mark}{i}")}
                           for i, c in enumerate(r[name]) if not code_only(c)]
-        out["gaps"] += [{"doc": d, "item": g.get("item", ""), "impact": g.get("impact", "")} for g in r["new_gaps"]]
+        out["gaps"] += [{"doc": d, **{k: g.get(k, "") for k in tbds.FIELDS}} for g in r["new_gaps"]]
     return out
 
 
@@ -75,7 +77,8 @@ RULE = ("- 改完后，把任务文件 `review_items` 里的 `conflicts`（输�
 RETURNS = ("另外返回核对结果（没有的给空数组）：`conflicts_gone` / `proposals_gone` 不再成立的条目的 `key`；"
            "`conflicts_changed` / `proposals_changed` 仍然存在、但说法或文档采用的写法变了的条目，写 `key` 和更新后的全部内容"
            "（按验收人的确认改过的冲突也在这里更新 `adopted`；意见已经定下来、去掉了标记的建议不用报）；"
-           "`conflicts_new` / `proposals_new` 新增的条目，`doc` 写属于哪份文档；`gaps` 现在仍然存在的全部缺口。")
+           "`conflicts_new` / `proposals_new` 新增的条目，`doc` 写属于哪份文档；`gaps` 现在仍然存在的全部缺口，正文里每一处 TBD 都要有一行（"
+           f"{tbds.GAP_TEXT}）。")
 
 
 def _number(x: Any) -> int:
@@ -119,7 +122,7 @@ def merge(task: dict[str, Any], before: dict[str, Any], data: dict[str, Any], rn
                 kept.append(c)
             note["new"] += [f"{word}「{c.get('item', '')}」" for c in new]
             lists[name] = kept + new
-        gaps = [{"item": g.get("item", ""), "impact": g.get("impact", "")} for g in data.get("gaps") or [] if (g.get("doc") or first) == d]
+        gaps = [{k: g.get(k, "") for k in tbds.FIELDS} for g in data.get("gaps") or [] if (g.get("doc") or first) == d]
         if d.startswith("swdd:"):
             m = res["swdd"]["modules"][d[5:]]
             m["deviations"], m["new_gaps"] = [c["item"] for c in lists["conflicts"]], gaps

@@ -195,13 +195,13 @@ class RealExecutor:
     def on_rewind(self, req: dict[str, Any], to: str) -> None:
         """Reset the feature branch to just before the first commit made by step `to` (or a later step)."""
         from orchestrator.machine import ActionError
-        if to not in ("doc_update", "develop", "build_check", "unit_verify", "merging"):
+        order = ["doc_update", "develop", "code_review", "build_check", "unit_verify", "merging"]
+        if to not in order:
             if req.get("worktree"):
                 raise ActionError("已经建了 worktree 的需求不能回退到审核之前的步骤")
             return
         if not req.get("worktree"):
             raise ActionError(f"还没有 worktree，不能回退到 {to}")
-        order = ["doc_update", "develop", "build_check", "unit_verify", "merging"]
         later = set(order[order.index(to):])
         commits = req["artifacts"].get("commits", [])
         idx = next((i for i, c in enumerate(commits) if c["step"] in later), None)
@@ -229,6 +229,12 @@ class RealExecutor:
         files = gitops.changed_files(wt, target)
         req["artifacts"]["changed_files"] = files
         return changed_modules(files, projects.module_roots(self._project(req), wt, "HEAD"))
+
+    def accept_review(self, req: dict[str, Any]) -> None:
+        """A person let the code go on although the review was not passed."""
+        _, target, _, wt = self._paths(req)
+        req["artifacts"]["reviewed"] = {"commit": gitops.rev(wt, "HEAD"), "base": gitops.merge_base(wt, target),
+                                        "by": "human", "at": now_iso()}
 
     def needs_build_setup(self, req: dict[str, Any]) -> bool:
         """No build command yet (none configured, none adapted): 编译适配 works one out before the build gate."""

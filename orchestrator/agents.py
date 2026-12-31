@@ -70,6 +70,7 @@ class AgentResult:
     attempts: int = 0
     duration_s: float = 0.0
     session_id: str | None = None
+    agent: str = ""                         # agent1 / agent2, set by quota.call
     model: str | None = None                   # the model that ran (Claude reports it: an alias resolved), else the one asked for
     effort: str | None = None
     usage: dict[str, Any] | None = None
@@ -196,6 +197,13 @@ def _extract_json(text: str) -> Any:
     raise ValueError("no JSON object found in final message")
 
 
+def _structured(evt: dict[str, Any]) -> list[Any]:
+    """What a message of Claude Code's stream hands in as the structured result (the StructuredOutput tool)."""
+    content = (evt.get("message") or {}).get("content")
+    return [c.get("input") for c in (content if isinstance(content, list) else [])
+            if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "StructuredOutput"]
+
+
 def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rules: str | None,
               workdir: Path, timeout_s: float, schema: dict[str, Any], log_base: Path,
               on_event: EventCallback | None, stop_requested: Callable[[], bool] | None = None,
@@ -232,7 +240,7 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
         popen_kw["start_new_session"] = True
 
     state: dict[str, Any] = {"final": None, "session_id": None, "usage": None, "failed": None, "model": spec.model,
-                             "reset_at": None}
+                             "reset_at": None, "structured": []}
     started = time.monotonic()
     with open(jsonl_path, "w", encoding="utf-8") as jsonl, open(stderr_path, "w", encoding="utf-8") as errf:
         proc = subprocess.Popen(cmd, cwd=str(workdir), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -260,6 +268,8 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
                         info = evt.get("rate_limit_info") or {}
                         if info.get("status") == "rejected" and isinstance(info.get("resetsAt"), (int, float)):
                             state["reset_at"] = float(info["resetsAt"])
+                    elif t == "assistant":
+                        state["structured"] += _structured(evt)
                     elif t == "result":
                         state["final"] = evt
                 else:
@@ -318,6 +328,9 @@ def _run_once(agent: str, spec: AgentSpec, policy: StepPolicy, prompt: str, rule
                 what = " ".join(str(x) for x in (final.get("api_error"), final.get("api_error_type")) if x)
                 raise RuntimeError(f"claude reported {what or final.get('subtype')}: {str(final.get('result'))[:300]}")
             data = final.get("structured_output")
+            if data is None:           # a command that runs in a session of its own (/code-review) hands it in there
+                ok = jsonschema.Draft202012Validator(schema).is_valid
+                data = next((d for d in reversed(state["structured"]) if ok(d)), None)
             if data is None:
                 data = _extract_json(final.get("result") or "")
         else:
@@ -490,7 +503,7 @@ def short_fail(res: AgentResult) -> str:
 
 def fail_text(res: AgentResult, again: str = "点「重试」") -> str:
     """Why a step failed and what to do about it, for the task page. `again`: how the task goes on."""
-    todo = {QUOTA: f"任务在这里中断，不是文档或配置的问题。额度恢复后{again}，或先在「模型设置」里换一个型号再{again}",
+    todo = {QUOTA: f"任务在这里中断，不是文档或配置的问题。额度恢复后{again}，或先在「模型设置」里换一个型号、把这一步换给另一个 agent，再{again}",
             TIMEOUT: f"可以{again}再做一次；内容确实多时，在 projects.yaml 的 timeouts 里调大这一步的时间",
             MODEL: "多半是命令行版 codex / claude 太旧，不认识这个型号（VS Code 扩展自带的版本可能更新）：在「模型设置」里检测并升级，"
                    "或换成清单里有的型号；没有 VS Code 扩展时用 `npm install -g @openai/codex@latest`（Claude Code 用 "
@@ -517,6 +530,7 @@ def reason_short(reason: str, n: int) -> str:
 
 
 # GPT-6.3 Astra High (user setting 2026-12-14); SWDD + unit verification at Medium (user setting 2026-12-18)
+STEP_EFFORT = {"code_review": "medium"}          # 检查强度 of the code review, either CLI (user decision 2026-12-31)
 CODEX_DEFAULTS = {"model": "gpt-6.3-astra", "effort": "high", "step_effort": {"unit_verify": "medium"}}
 
 
@@ -524,8 +538,8 @@ def spec_from_config(cfg: dict[str, Any], agent: str, step: str | None = None) -
     """An agent's settings for one stage (models.STAGES: `verify.gen_ut`; a bare step name is a development step).
 
     Model: the stage on the page 模型设置, the agent's default there, `model` in projects.yaml, the built-in default.
-    Effort: the stage on the page, `step_effort` in projects.yaml, the built-in one for the step (unit verification at
-    medium), the agent's default on the page, `effort` in projects.yaml, the built-in default.
+    Effort: the stage on the page, `step_effort` in projects.yaml, the built-in one for the step (code review at medium;
+    Codex: unit verification at medium), the agent's default on the page, `effort` in projects.yaml, the built-in default.
     With 始终选择最新 on the page, the model found this way stands for the newest of its series (models.follow_latest).
     A Codex agent without any gets CODEX_DEFAULTS, passed explicitly so the result does not depend on each machine's
     ~/.codex/config.toml; a Claude agent without any keeps the machine's Claude Code settings."""
@@ -533,7 +547,7 @@ def spec_from_config(cfg: dict[str, Any], agent: str, step: str | None = None) -
     a = cfg["agents"][agent]
     env = {k: str(v) for k, v in (a.get("env") or {}).items()}
     defaults = CODEX_DEFAULTS if a["cli"] == "codex" else {}
-    per_step = {**defaults.get("step_effort", {}), **(a.get("step_effort") or {})}
+    per_step = {**STEP_EFFORT, **defaults.get("step_effort", {}), **(a.get("step_effort") or {})}
     stage = models.stage_of(step)
     own = models.chosen(cfg, "stages", stage.key, a["cli"]) if stage else {}
     page = models.chosen(cfg, "agents", agent, a["cli"])

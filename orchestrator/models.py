@@ -1,4 +1,5 @@
-"""模型设置 (user request 2026-12-27): which model and reasoning effort each agent uses in each stage of each kind of task.
+"""模型设置 (user request 2026-12-27): which agent runs each stage of each kind of task (chosen since 2026-12-31), with which
+model and reasoning effort.
 
 The page 模型设置 saves <home>/models.yaml; projects.yaml (hand-written, with comments) is never rewritten:
 
@@ -6,6 +7,7 @@ The page 模型设置 saves <home>/models.yaml; projects.yaml (hand-written, wit
       agent1: {cli: claude, model: opus, effort: high}      # the agent's default
     stages:
       dev.develop: {cli: claude, model: claude-opus-5-6, effort: xhigh}
+      dev.review_a: {agent: agent2}                         # run by the other agent than usual, with its defaults
     latest: true        # 始终选择最新: every model above stands for the newest of its series the installed CLI lists
 
 config.load_config reads it as cfg["models"], so a running loop uses new settings from its next step. An entry counts
@@ -44,43 +46,74 @@ class Stage:
     legacy: str         # the step name projects.yaml `step_effort` and the built-in defaults know it by
 
 
-def _rows(board: str, *rows: tuple[str, tuple[tuple[str, str, str], ...]]) -> tuple:
-    return tuple((label, {agent: Stage(f"{board}.{step}", agent, label, legacy) for agent, step, legacy in cells})
-                 for label, cells in rows)
+def _stages(board: str, *rows: tuple[str, str, str, str]) -> tuple[Stage, ...]:
+    return tuple(Stage(f"{board}.{step}", agent, label, legacy) for label, agent, step, legacy in rows)
 
 
-# board -> (title, rows); a row: (label, {agent: Stage}). Who runs a stage is fixed by the workflow, not chosen here
-BOARDS: dict[str, tuple[str, tuple]] = {
-    "design": ("设计任务", _rows(
+# board -> (title, stages); `agent` is who runs a stage unless another one is chosen on the page (agent_for)
+BOARDS: dict[str, tuple[str, tuple[Stage, ...]]] = {
+    "design": ("设计任务", _stages(
         "design",
-        ("生成需求（SRS）", (("agent1", "gen_srs", "gen_srs"),)),
-        ("生成架构（SAD）", (("agent1", "gen_sad", "gen_sad"),)),
-        ("生成详细设计（SWDD）", (("agent1", "gen_swdd", "gen_swdd"),)),
-        ("整理追溯关系", (("agent1", "gen_trace", "gen_trace"),)),
-        ("按验收意见修改", (("agent1", "revise", "revise"),)))),
-    "dev": ("开发任务", _rows(
+        ("生成需求（SRS）", "agent1", "gen_srs", "gen_srs"),
+        ("生成架构（SAD）", "agent1", "gen_sad", "gen_sad"),
+        ("生成详细设计（SWDD）", "agent1", "gen_swdd", "gen_swdd"),
+        ("整理追溯关系", "agent1", "gen_trace", "gen_trace"),
+        ("按验收意见修改", "agent1", "revise", "revise"))),
+    "dev": ("开发任务", _stages(
         "dev",
-        ("方案设计", (("agent1", "design_a", "design_a"), ("agent2", "design_b", "design_b"))),
-        ("方案评审", (("agent1", "review_a", "review_a"), ("agent2", "review_b", "review_b"))),
-        ("更新 SRS / SAD", (("agent1", "doc_update", "doc_update"),)),
-        ("编码", (("agent1", "develop", "develop"),)),
-        ("编译适配", (("agent1", "build_setup", "build_setup"),)),
-        ("SWDD 与单元验证", (("agent2", "unit_verify", "unit_verify"),)))),
-    "verify": ("验证任务", _rows(
+        ("设计方案 A", "agent1", "design_a", "design_a"),
+        ("设计方案 B", "agent2", "design_b", "design_b"),
+        ("方案评审 1", "agent1", "review_a", "review_a"),
+        ("方案评审 2", "agent2", "review_b", "review_b"),
+        ("更新 SRS / SAD", "agent1", "doc_update", "doc_update"),
+        ("编码", "agent1", "develop", "develop"),
+        ("代码评审", "agent1", "code_review", "code_review"),
+        ("编译适配", "agent1", "build_setup", "build_setup"),
+        ("SWDD 与单元验证", "agent2", "unit_verify", "unit_verify"))),
+    "verify": ("验证任务", _stages(
         "verify",
-        ("软件单元测试", (("agent2", "gen_ut", "unit_verify"),)),
-        ("软件集成测试", (("agent2", "gen_it", "unit_verify"),)))),
-    "integrate": ("集成任务", _rows(
+        ("软件单元测试", "agent2", "gen_ut", "unit_verify"),
+        ("软件集成测试", "agent2", "gen_it", "unit_verify"))),
+    "integrate": ("集成任务", _stages(
         "integrate",
-        ("解决合并冲突", (("agent1", "resolving", "develop"),)),
-        ("自动修改代码", (("agent1", "fixing", "develop"),)),
-        ("修改设计文档", (("agent1", "doc_fix", "develop"),)),
-        ("SWDD 与单元验证", (("agent2", "unit_verify", "unit_verify"),)),
-        ("集成测试", (("agent2", "gen_it", "unit_verify"),)),
-        ("分析测试问题", (("agent1", "it_analysis", "develop"),)),
-        ("整理交付文件", (("agent1", "gen_docs", "develop"),)))),
+        ("解决合并冲突", "agent1", "resolving", "develop"),
+        ("自动修改代码", "agent1", "fixing", "develop"),
+        ("修改设计文档", "agent1", "doc_fix", "develop"),
+        ("代码评审", "agent1", "code_review", "code_review"),
+        ("集成测试", "agent2", "gen_it", "unit_verify"),
+        ("分析测试问题", "agent1", "it_analysis", "develop"),
+        ("整理交付文件", "agent1", "gen_docs", "develop"))),
 }
-STAGES: dict[str, Stage] = {s.key: s for _, rows in BOARDS.values() for _, cells in rows for s in cells.values()}
+STAGES: dict[str, Stage] = {s.key: s for _, stages in BOARDS.values() for s in stages}
+
+OFF = "off"                         # instead of an agent: the stage is not done
+# The code review of an integration cannot be left out: it is the only check of the merged code before the integration test
+CAN_SKIP = ("dev.code_review",)
+# The two proposals, and the two reviews of them, are there to check each other: never by one agent (user rule 2026-12-31)
+PAIRS = (("dev.design_a", "dev.design_b"), ("dev.review_a", "dev.review_b"))
+
+
+def same_agent(settings: dict[str, Any]) -> list[tuple[str, str]]:
+    """The pairs these settings give to one agent."""
+    who = lambda k: ((settings.get("stages") or {}).get(k) or {}).get("agent") or STAGES[k].agent
+    return [p for p in PAIRS if who(p[0]) == who(p[1])]
+
+
+def agent_for(cfg: dict[str, Any], key: str) -> str | None:
+    """Who runs a stage (user request 2026-12-31: chosen on the page for every stage): the agent chosen there, else the
+    stage's own. None: no agent does it (a script's step; a stage chosen not to be done)."""
+    stage = STAGES.get(key)
+    if stage is None:
+        return None
+    who = (((cfg.get("models") or {}).get("stages") or {}).get(key) or {}).get("agent")
+    if who == OFF and key in CAN_SKIP:
+        return None
+    agents = cfg.get("agents") or {}
+    return next((a for a in (who, stage.agent, *agents) if a in agents), stage.agent)
+
+
+def is_review(key: str | None) -> bool:
+    return str(key or "").endswith(".code_review")
 
 
 def stage_of(name: str | None) -> Stage | None:
@@ -90,19 +123,24 @@ def stage_of(name: str | None) -> Stage | None:
 
 # ------------------------------------------------------------------ the saved settings
 def load(path: Path) -> dict[str, Any]:
-    """models.yaml as {"agents": {...}, "stages": {...}} and "latest" when it is on; empty when there is none."""
+    """models.yaml as {"agents": {...}, "stages": {...}} and "latest" when it is on; empty when there is none.
+    A pair given to one agent (written by hand, or before that was refused) goes back to the usual two."""
     try:
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
         data = {}
-    return {**{k: {n: v for n, v in (data.get(k) or {}).items() if isinstance(v, dict)} for k in ("agents", "stages")},
-            **({"latest": True} if data.get("latest") is True else {})}
+    out = {**{k: {n: dict(v) for n, v in (data.get(k) or {}).items() if isinstance(v, dict)} for k in ("agents", "stages")},
+           **({"latest": True} if data.get("latest") is True else {})}
+    for key in (k for p in same_agent(out) for k in p):
+        if out["stages"].get(key, {}).pop("agent", None) and not out["stages"][key]:
+            del out["stages"][key]
+    return out
 
 
 def save(h: Home, settings: dict[str, Any]) -> None:
-    """Write the page's choices; an entry without a model and without an effort (跟随默认) is left out."""
-    out = {k: {n: {x: v[x] for x in ("cli", "model", "effort") if v.get(x)} for n, v in (settings.get(k) or {}).items()
-               if v.get("model") or v.get("effort")} for k in ("agents", "stages")}
+    """Write the page's choices; an entry that says nothing (the usual agent, 跟随默认) is left out."""
+    out = {k: {n: {x: v[x] for x in ("agent", "cli", "model", "effort") if v.get(x)} for n, v in (settings.get(k) or {}).items()
+               if v.get("model") or v.get("effort") or v.get("agent")} for k in ("agents", "stages")}
     if settings.get("latest"):
         out["latest"] = True
     text = ("# 由软件研发工作台「模型设置」页写入；优先于 projects.yaml 里 agents 的 model / effort\n"
@@ -327,10 +365,10 @@ def follow_latest(cfg: dict[str, Any], agent: str, model: str | None, effort: st
     return new, fit_effort(cat.get(new), effort)
 
 
-def _places(agents: Any) -> list[tuple[str, str, str | None, str]]:
-    """(group, name, stage key or None, agent) of every setting."""
-    return [("agents", a, None, a) for a in agents] + [("stages", s.key, s.key, s.agent) for s in STAGES.values()
-                                                       if s.agent in agents]
+def _places(cfg: dict[str, Any], agents: Any) -> list[tuple[str, str, str | None, str]]:
+    """(group, name, stage key or None, agent) of every setting in use."""
+    return [("agents", a, None, a) for a in agents] + [("stages", k, k, a) for k in STAGES
+                                                       if (a := agent_for(cfg, k)) in agents]
 
 
 def stop_following(settings: dict[str, Any], cfg: dict[str, Any], catalogs: dict[str, Catalog]) -> dict[str, Any]:
@@ -340,7 +378,7 @@ def stop_following(settings: dict[str, Any], cfg: dict[str, Any], catalogs: dict
     out = {g: {n: dict(v) for n, v in (settings.get(g) or {}).items()} for g in ("agents", "stages")}
     trial = {**cfg, "catalogs": catalogs}
     on, off = {**trial, "models": {**settings, "latest": True}}, {**trial, "models": {**settings, "latest": False}}
-    for group, name, key, agent in _places(catalogs):
+    for group, name, key, agent in _places(off, catalogs):
         own, a, b = chosen(off, group, name, catalogs[agent].cli), spec_from_config(on, agent, key), spec_from_config(off, agent, key)
         new = {f: v or NO_EFFORT for f, v, was in (("model", a.model, b.model), ("effort", a.effort, b.effort))
                if v != was and (not key or own.get(f))}
@@ -350,15 +388,18 @@ def stop_following(settings: dict[str, Any], cfg: dict[str, Any], catalogs: dict
 
 
 # ------------------------------------------------------------------ checks and hints for the page
+def pair_text(pair: tuple[str, str]) -> str:
+    return f"「{STAGES[pair[0]].label}」和「{STAGES[pair[1]].label}」必须由不同的 agent 执行"
+
+
 def problems(settings: dict[str, Any], cfg: dict[str, Any], catalogs: dict[str, Catalog]) -> list[str]:
-    """Why these choices cannot be saved: an effort the stage's model does not have. The model may come from the
-    default, so what each stage would really run with is checked."""
+    """Why these choices cannot be saved: one agent for both of a pair (PAIRS), an effort the stage's model does not have.
+    The model may come from the default, so what each stage would really run with is checked."""
     from orchestrator.agents import spec_from_config
     trial = {**cfg, "models": settings, "catalogs": catalogs}
-    out = []
-    places = [(None, a, f"{a} 的默认设置") for a in catalogs] + [
-        (s.key, s.agent, f"{BOARDS[s.key.split('.')[0]][0]} · {s.label}") for s in STAGES.values() if s.agent in catalogs]
-    for key, agent, where in places:
+    out = [pair_text(p) for p in same_agent(settings)] if len(catalogs) > 1 else []
+    for _, _, key, agent in _places(trial, catalogs):
+        where = f"{BOARDS[key.split('.')[0]][0]} · {STAGES[key].label}" if key else f"{agent} 的默认设置"
         spec = spec_from_config(trial, agent, key)
         m = catalogs[agent].get(spec.model)
         if m and spec.effort and spec.effort not in m.efforts:
@@ -380,7 +421,7 @@ def newer_models(cfg: dict[str, Any], catalogs: dict[str, Catalog]) -> list[Hint
     """Fixed models in use for which the installed CLI lists a newer one of the same series, or announces the end."""
     from orchestrator.agents import spec_from_config
     out: dict[tuple[str, str], Hint] = {}
-    for group, name, key, agent in _places(catalogs):
+    for group, name, key, agent in _places(cfg, catalogs):
         cat = catalogs[agent]
         cur = spec_from_config({**cfg, "catalogs": catalogs}, agent, key).model
         if not family(cur) or key and not chosen(cfg, group, name, cat.cli).get("model"):

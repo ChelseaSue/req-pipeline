@@ -31,6 +31,7 @@ timeouts:
   review_b: 900
   doc_update: 1800
   develop: 2400
+  code_review: 1800       # 代码评审 (/code-review), after the code is written
   build_setup: 2400       # 编译适配: the agent writes and test-runs the build script (only when needed)
   unit_verify: 3600
   gen_srs: 3600           # 设计板块: generating an SRS from system requirements
@@ -41,8 +42,8 @@ timeouts:
 # tools:
 #   plantuml_jar: D:/tools/plantuml/plantuml.jar
 
-# agent1 = Claude Code (design A, review B, documents, coding); agent2 = second opinion (design B, review A,
-# SWDD + unit verification). Without Codex, use Claude for both:  agent2: { cli: claude }
+# Usual share of the work: agent1 = Claude Code (design A, first review, documents, coding); agent2 = second opinion
+# (design B, second review, SWDD + unit verification). The page 模型设置 can give any stage to the other one. Without Codex, use Claude for both:  agent2: { cli: claude }
 agents:
   agent1:
     cli: claude
@@ -65,7 +66,7 @@ notify:
   webhook: ""              # e.g. https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...
   events: [pending_approval, blocked, done]
 
-max_failures: 3            # build_check / unit_verify: the 4th failure goes to blocked
+max_failures: 3            # code_review / build_check / unit_verify: the 4th failure goes to blocked
 auto_approve_minutes: 60   # 人工审核超过这么多分钟没有决定：自动选定两份评审合计分更高的方案继续（该方案判断与软件无关时
                            # 不自动，继续等人）；0 = 关闭，一直等人审核。不写时为 60
 agent_retry: 1             # retries after an agent call fails (crash / invalid result); not counted in max_failures

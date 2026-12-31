@@ -31,6 +31,9 @@ def review_result(rec):
             "software_opinion": ""}
 
 
+REVIEWED = {"summary": "没有发现问题", "findings": []}          # a code review that is passed
+
+
 class FakeRunner:
     def __init__(self, results=None):
         self.calls = []
@@ -47,7 +50,8 @@ class FakeRunner:
         if callable(r):                       # side effects in the workdir, then the result
             r = r(Path(workdir))
         side = "A" if step.endswith("_a") else "B"
-        data = r or (design_result(side) if step.startswith("design") else review_result("B"))
+        data = r or (design_result(side) if step.startswith("design") else REVIEWED if step == "code_review"
+                     else review_result("B"))
         jsonschema.Draft202012Validator(schema).validate(data)
         return AgentResult(ok=True, data=data, attempts=1, duration_s=1.0, logs=[])
 
@@ -380,7 +384,7 @@ def test_doc_update_without_changes_warns(env):
 DEV_RESULT = {"summary": "button 增加长按检测", "changes": [{"file": "src/button/button.c", "description": "长按计数"}],
               "must_fix": [{"item": "MUSTFIX-FOR-B", "status": "done", "note": "已处理"}],
               "self_build": {"ran": True, "passed": True, "note": "无警告"}, "build_env_problem": {"is_env_problem": False, "reason": ""},
-              "deviations": []}
+              "deviations": [], "review_answers": []}
 
 
 def code_edit(wd, text="int button(void) { return 2; }\n", touch_docs=False):
@@ -401,7 +405,7 @@ def test_develop_prompt_policy_and_commit(env, repo):
     runner.results["develop"] = lambda wd: code_edit(wd, touch_docs=True)
     wf.tick()
     req = store.load(rid)
-    assert req["status"] == "build_check", req["block_reason"]
+    assert req["status"] == "code_review", req["block_reason"]
     call = runner.calls[-1]
     assert call["step"] == "develop" and call["workdir"] == Path(req["worktree"])
     assert "Bash(echo ok)" in call["policy"].allowed_tools and "Bash(echo ok *)" in call["policy"].allowed_tools
@@ -420,7 +424,7 @@ def test_develop_rework_after_build_failure_gets_compiler_output(env, repo):
     cfg["projects"]["demo"]["build"]["command"] = BUILD                 # fails on SYNTAX_ERROR in src/*.c
     to_develop(wf, store, rid, runner)
     runner.results["develop"] = lambda wd: code_edit(wd, "SYNTAX_ERROR\n")
-    wf.tick(); wf.tick()                                                 # develop, build_check fails
+    wf.tick(); wf.tick(); wf.tick()                                      # develop, code_review, build_check fails
     req = store.load(rid)
     assert req["status"] == "develop" and req["feedback"]["from"] == "build_check"
     runner.results["develop"] = lambda wd: code_edit(wd)
@@ -428,14 +432,14 @@ def test_develop_rework_after_build_failure_gets_compiler_output(env, repo):
     pr = runner.calls[-1]["prompt"]
     assert "第 1 次返工：编译门禁失败" in pr and "error in" in pr
     assert str(h.root) not in pr and h.root.as_posix() not in pr       # the log path is not handed over
-    assert store.load(rid)["status"] == "build_check"
+    assert store.load(rid)["status"] == "code_review"
 
 
 def conflict_setup(env, repo, resolve):
     h, cfg, store, wf, runner, rid = env
     to_develop(wf, store, rid, runner)
     runner.results["develop"] = lambda wd: code_edit(wd)
-    wf.tick(); wf.tick()                                                 # develop, build_check
+    wf.tick(); wf.tick(); wf.tick()                                      # develop, code_review, build_check
     req = store.load(rid)
     req["status"] = "merging"; store.save(req)                           # skip unit_verify (4d) for this test
     commit_on(repo, TARGET, "src/button/button.c", "int button(void) { return 3; }\n", "other dev")
@@ -453,7 +457,7 @@ def test_develop_resolves_conflict_after_orchestrator_merges_target(env, repo):
         return code_edit(wd, "int button(void) { return 23; }\n")
     h, store, runner, rid = conflict_setup(env, repo, resolve)
     req = store.load(rid)
-    assert req["status"] == "build_check", req["block_reason"]
+    assert req["status"] == "code_review", req["block_reason"]
     pr = runner.calls[-1]["prompt"]
     assert "合并开发分支时有冲突" in pr and "`src/button/button.c`" in pr
     assert req["runs"][-1]["conflict_files"] == ["src/button/button.c"]
@@ -498,7 +502,7 @@ def uv_edit(wd, module="button", failed=0, branch=1.0, gaps=(), deviation=(), st
 def to_unit_verify(wf, store, rid, runner):
     to_develop(wf, store, rid, runner)
     runner.results["develop"] = lambda wd: code_edit(wd)
-    wf.tick(); wf.tick()                                    # develop, build_check
+    wf.tick(); wf.tick(); wf.tick()                         # develop, code_review, build_check
     req = store.load(rid)
     assert req["status"] == "unit_verify" and req["changed_modules"] == ["button"], req["block_reason"]
 
@@ -567,7 +571,7 @@ def test_unit_verify_trusts_files_over_agent_and_checks_deviation(env, repo):
     wf.tick()
     assert store.load(rid)["status"] == "develop"
     runner.results["develop"] = lambda wd: code_edit(wd)
-    wf.tick(); wf.tick()
+    wf.tick(); wf.tick(); wf.tick()                      # develop, code_review (nothing changed), build_check
     runner.results["unit_verify"] = lambda wd: uv_edit(wd, deviation=["SAD 说 X，代码是 Y"])
     wf.tick()
     req = store.load(rid)
@@ -602,10 +606,11 @@ def test_unit_verify_skipped_when_no_module_changed(env, repo):
         (wd / "src" / "main.c").write_text("int main(void) { return 1; }\n", encoding="utf-8")
         return DEV_RESULT
     runner.results["develop"] = main_only
-    wf.tick(); wf.tick(); wf.tick()                      # develop, build_check, unit_verify (skipped)
+    for _ in range(4):                                   # develop, code_review, build_check, unit_verify (skipped)
+        wf.tick()
     req = store.load(rid)
     assert req["status"] == "merging" and req["outputs"]["unit_verify"]["skipped"] is True
-    assert runner.calls[-1]["step"] == "develop"         # no agent call for unit_verify
+    assert runner.calls[-1]["step"] == "code_review"     # no agent call for unit_verify
 
 
 def test_review_guidance_when_human_picks_the_non_recommended_proposal():

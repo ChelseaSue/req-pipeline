@@ -35,4 +35,5 @@
 - `must_fix`：逐条对应上面"必须处理的问题"：`item`（问题摘要）、`status`（`done` / `not_applicable` / `deferred`）、`note`（怎么处理的，或为什么不处理）。没有问题时为空列表。
 - `self_build`：`ran`（是否运行了编译）、`passed`（是否通过）、`note`（警告情况等）。
 - `build_env_problem`：`is_env_problem`（上一次编译门禁失败是不是编译环境问题而不是代码问题；上面没有编译门禁失败的反馈时填 false）、`reason`（判断依据，false 时可为空字符串）。
+- {{review_answers}}
 - `deviations`：与 SAD / 方案不一致、或设计未写到而自行决定的地方；发现文档本身的问题也写在这里。没有则为空列表。

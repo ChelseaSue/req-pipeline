@@ -26,7 +26,7 @@ from orchestrator.store import kind_of
 from orchestrator.webdata import label
 
 TERMINAL = ("done", "rejected", "cancelled", "unrelated")
-STEP_ROWS = ("design_a", "design_b", "review_a", "review_b", "pending_approval", "doc_update", "develop",
+STEP_ROWS = ("design_a", "design_b", "review_a", "review_b", "pending_approval", "doc_update", "develop", "code_review",
              "build_setup", "build_check", "unit_verify", "merging", "pending_acceptance")
 WAIT_ROWS = ("pending_approval", "pending_acceptance")         # waits for a person, from the status history
 STEP_LABEL = {**{s: label(s) for s in STEP_ROWS}, "pending_approval": "人工审核等待",
@@ -106,8 +106,8 @@ def interruptions(req: dict[str, Any]) -> list[dict[str, Any]]:
             ev = {"kind": "失败返工", "step": frm, "reason": "验收发现问题，退回重新分析"}
         elif to == "new" and frm in ACTIVE - {"new"}:
             ev = {"kind": "人为中断", "step": frm, "reason": "工程设置或任务信息变更，从头开始"}
-        elif to == "develop" and frm in ("build_check", "unit_verify", "merging"):
-            reason = {"build_check": "编译失败", "unit_verify": "单元验证未通过", "merging": "rebase 冲突或 rebase 后编译失败"}[frm]
+        elif to == "develop" and frm in ("code_review", "build_check", "unit_verify", "merging"):
+            reason = {"code_review": "代码评审未通过", "build_check": "编译失败", "unit_verify": "单元验证未通过", "merging": "rebase 冲突或 rebase 后编译失败"}[frm]
             ev = {"kind": "失败返工", "step": frm, "reason": reason}
         elif to == "blocked" and frm != "blocked":
             ev = {"kind": "阻塞", "step": frm, "reason": _block_reason(req, frm, when, note)}

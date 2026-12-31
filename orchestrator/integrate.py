@@ -7,10 +7,11 @@ its commits), the version number and the integration test inputs; the workbench 
                  branches one by one (--no-ff);
   resolving      agent1 resolves a merge conflict (then merging goes on with the next branch);
   build_check    the project's build command;
-  fixing         agent1 fixes the code: a build error, a failed unit test, a failed integration test case or the
+  fixing         agent1 fixes the code: a build error, a finding of the code review, a failed integration test case or the
                  person's comments; never the tests' expected values;
-  unit_verify    agent2: SWDD + unit tests of the modules whose merged code differs from every source branch (both
-                 branches changed it, a conflict resolution or a fix changed it), judged on the changed code;
+  code_review    agent1 (or agent2, chosen on the page 模型设置): /code-review of the modules whose merged code differs from
+                 every source branch (both branches changed it, a conflict resolution or a fix changed it), in place of
+                 their SWDD update and unit tests (user decision 2026-12-31): the page and the release note say so;
   gen_it         agent2: swit. With the previous version's test record: a regression over <previous>..HEAD (an
                  architecture change when the SAD's anchors changed); without one: every case. After a fix: a
                  regression from the last record. 跳过集成测试 on the task (settings.skip_it, user request
@@ -32,7 +33,7 @@ reason -- is not fixed automatically: agent1 groups the cases into problems by c
 chooses the strategy per problem (it_review): change the code, the SAD or the SRS (the original files, backed up
 first), test again, test again after adding inputs (map file, component folders), or let it go (recorded as accepted,
 into the release note's 遗留问题, not raised again). Documents are changed first (doc_fix), then the code (fixing ->
-build_check -> unit_verify), then the integration test runs again (architecture-change mode after an SAD change).
+build_check -> code_review), then the integration test runs again (architecture-change mode after an SAD change).
 """
 from __future__ import annotations
 
@@ -47,7 +48,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import callgraph, control, gitops, projects, quota, srs_check
+from orchestrator import code_review, control, gitops, models, projects, quota, srs_check
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError
@@ -57,26 +58,27 @@ from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 KIND_TITLE = {"integrate": "软件集成"}
 PREFIX = "IN"
 ID_RE = re.compile(r"^IN-(\d+)\.json$")
-STEPS = ("merging", "resolving", "build_check", "doc_fix", "fixing", "unit_verify", "gen_it", "it_analysis",
+STEPS = ("merging", "resolving", "build_check", "doc_fix", "fixing", "code_review", "gen_it", "it_analysis",
          "release_build", "gen_docs", "finalizing")
 AUTO = STEPS
-AGENT_STEPS = {"resolving": "agent1", "fixing": "agent1", "unit_verify": "agent2", "gen_it": "agent2",
+AGENT_STEPS = {"resolving": "agent1", "fixing": "agent1", "code_review": "agent1", "gen_it": "agent2",
                "it_analysis": "agent1", "doc_fix": "agent1", "gen_docs": "agent1"}
 TERMINAL = ("done", "cancelled")
 STATUS_LABEL = {"draft": "待提交", "queued": "排队中", "merging": "合并分支", "resolving": "解决冲突",
-                "build_check": "编译检查", "fixing": "自动修改", "unit_verify": "SWDD 与单元验证", "gen_it": "集成测试",
+                "build_check": "编译检查", "fixing": "自动修改", "code_review": "代码评审", "gen_it": "集成测试",
                 "it_analysis": "分析测试问题", "it_review": "待审核测试问题", "doc_fix": "修改设计文档",
                 "release_build": "编译发布文件", "gen_docs": "整理交付文件", "pending_confirm": "待确认",
                 "finalizing": "合入并打标签", "done": "已完成", "failed": "执行失败", "paused": "已暂停", "blocked": "需人工介入",
-                "cancelled": "已取消"}
+                "cancelled": "已取消",
+                "unit_verify": "SWDD 与单元验证"}       # until 2026-12-31: in the history of older tasks
 STATUS_TONE = {**{s: "blue" for s in STEPS}, "draft": "amber", "queued": "grey", "pending_confirm": "amber",
                "it_review": "amber",
                "done": "green", "failed": "red", "paused": "purple", "blocked": "red", "cancelled": "grey"}
 STAGES = (("合并", ("merging", "resolving")), ("编译与修改", ("build_check", "doc_fix", "fixing")),
-          ("单元测试", ("unit_verify",)), ("集成测试", ("gen_it", "it_analysis", "it_review")), ("发布与交付", ("release_build", "gen_docs")), ("确认", ("pending_confirm",)),
+          ("代码评审", ("code_review",)), ("集成测试", ("gen_it", "it_analysis", "it_review")), ("发布与交付", ("release_build", "gen_docs")), ("确认", ("pending_confirm",)),
           ("合入", ("finalizing",)))
 MAX_FIX = 3                                     # the same kind of fix more often -> blocked (user rule 2026-12-21)
-FIX_KIND = {"build": "编译错误", "ut": "单元测试未通过", "it": "集成测试问题（人工审核后改代码）", "review": "确认时的意见"}
+FIX_KIND = {"build": "编译错误", "code_review": "代码评审未通过", "ut": "单元测试未通过", "it": "集成测试问题（人工审核后改代码）", "review": "确认时的意见"}
 # why a selected integration test case did not run (from swit's record; a hint for the analysis and the person)
 NOT_RUN_KIND = {"unmapped": "组件没有接入集成测试（源码映射里没有）",
                 "missing": "没有执行（代码缺 SAD 定义的内容，或测试没有实现 / 被忽略）",
@@ -85,13 +87,15 @@ NOT_RUN_KIND = {"unmapped": "组件没有接入集成测试（源码映射里没
 # what the person may choose per integration test problem (user decision 2026-12-22)
 STRATEGIES = {"code": "改代码", "sad": "改架构设计（SAD）", "srs": "改需求（SRS）", "retest": "重新测试",
               "input": "补充输入后重测", "ignore": "忽略（写进遗留问题）"}
+NO_UT = "用代码评审代替，没有更新 SWDD，也没有重跑单元测试"        # user decision 2026-12-31
+NOT_RUN_AT_ALL = "合并后的代码只经过编译和代码评审，没有运行过测试"        # with 跳过集成测试
 IT_SKIPPED = "本版本未做集成测试（建任务时选择跳过）"
 # task settings that change the path through the flow: each one has to show in the 软件集成 page of the flow chart
 # and in §9.7 of the description (tests/test_workflow_docs.py; lesson 108: 跳过集成测试 was added without them)
 FLOW_OPTIONS = {"skip_it": "跳过集成测试"}
 RELEASE_DIR = "aspice/release"                 # <工程>/aspice/release/<版本>/, not committed
 ARTIFACT_EXT = (".hex", ".bin", ".s19", ".srec", ".mot", ".elf", ".axf", ".out")
-DEFAULT_TIMEOUT_S = {"resolving": 2400, "fixing": 2400, "unit_verify": 7200, "gen_it": 14400, "gen_docs": 2400,
+DEFAULT_TIMEOUT_S = {"resolving": 2400, "fixing": 2400, "code_review": code_review.TIMEOUT_S, "gen_it": 14400, "gen_docs": 2400,
                      "it_analysis": 1800, "doc_fix": 2400}
 
 
@@ -230,6 +234,15 @@ def problems_before_start(task: dict[str, Any], project: dict[str, Any] | None) 
 
 
 # ------------------------------------------------------------------ store
+def _today(task: dict[str, Any]) -> dict[str, Any]:
+    """A task that stopped at SWDD 与单元验证 (until 2026-12-31) goes on with the code review."""
+    for place, key in ((task, "status"), (task, "blocked_step"), (task, "failed_step"), (task, "resume_to"),
+                       (task.get("pause") or {}, "step")):
+        if place.get(key) == "unit_verify":
+            place[key] = "code_review"
+    return task
+
+
 class IntegrateStore:
     def __init__(self, h: Home):
         self.h = h
@@ -245,7 +258,7 @@ class IntegrateStore:
             p = self.path(iid)
             if not ID_RE.match(p.name) or not p.exists():
                 raise KeyError(f"没有这个集成任务：{iid}")
-            return _read(p)
+            return _today(_read(p))
 
     def save(self, task: dict[str, Any]) -> None:
         with self._lock:
@@ -254,7 +267,7 @@ class IntegrateStore:
 
     def all(self) -> list[dict[str, Any]]:
         with self._lock:
-            items = [_read(p) for p in self.dir.iterdir() if ID_RE.match(p.name)]
+            items = [_today(_read(p)) for p in self.dir.iterdir() if ID_RE.match(p.name)]
         return sorted(items, key=lambda t: t.get("created_at", ""))
 
     def create(self, *, title: str, project: str, root: str, inputs: dict[str, Any], settings: dict[str, Any],
@@ -287,14 +300,14 @@ RESOLVE_SCHEMA = {
                    "needs_human": {"type": "string"}}}
 FIX_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["summary", "cause", "changes", "needs_human", "notes", "components", "retest"],
+    "required": ["summary", "cause", "changes", "needs_human", "notes", "components", "retest", "review_answers"],
     "properties": {"summary": {"type": "string"}, "cause": {"type": "string"}, "notes": {"type": "string"},
                    "changes": {"type": "array", "items": {"type": "string"}}, "needs_human": {"type": "string"},
                    "components": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                                                              "required": ["component", "dir"],
                                                              "properties": {"component": {"type": "string"},
                                                                             "dir": {"type": "string"}}}},
-                   "retest": {"type": "boolean"}}}
+                   "retest": {"type": "boolean"}, "review_answers": code_review.ANSWERS_SCHEMA}}
 DOCS_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["summary", "files", "tbd"],
     "properties": {"summary": {"type": "string"},
@@ -734,7 +747,7 @@ class IntegrateFlow(quota.Pausable):
         if not ok:
             self._need_fix(task, "build", f"编译命令 `{cmd}` 失败（退出码 {res.exit_code}），输出末尾：\n{res.tail}")
             return
-        self.store.transition(task, "unit_verify", "orchestrator", "编译通过")
+        self.store.transition(task, "code_review", "orchestrator", "编译通过")
 
     def _after_build_trial(self, task: dict[str, Any]) -> None:
         """Build products left in the worktree never go into a commit: tracked ones are restored, new untracked ones
@@ -751,10 +764,10 @@ class IntegrateFlow(quota.Pausable):
     def _source_like(path: str) -> bool:
         return Path(path).suffix.lower() in (".c", ".h", ".cpp", ".hpp", ".s", ".asm", ".md", ".json", ".yml", ".py")
 
-    # unit_verify -------------------------------------------------
+    # code_review -------------------------------------------------
     def changed_modules(self, task: dict[str, Any]) -> list[str]:
         """Module folders whose merged content differs from the target at the start and from every merged branch:
-        only those need their unit tests again (user decision 2026-12-21)."""
+        only those are new and have to be checked (user decision 2026-12-21)."""
         p, w = self.project(task), task["work"]
         wt = self._wt(task)
         roots = projects.module_roots(p, wt, "HEAD")
@@ -782,89 +795,96 @@ class IntegrateFlow(quota.Pausable):
             return cand.as_posix() if cand.exists() else Path(path).as_posix()
         return [x if w.get("sad_edited") else in_wt(x) for x in project_sad(p, task["inputs"]).get("paths") or []]
 
-    def _step_unit_verify(self, task: dict[str, Any]) -> None:
-        from orchestrator import scope
-        from orchestrator.steps import check_module, prompt_file, render, schema_file
+    def review_paths(self, task: dict[str, Any]) -> list[str]:
+        """What the code review looks at: the changed modules, and the code files outside every module whose content no
+        merged branch has (a conflict resolution or an automatic fix wrote them)."""
         p, w, wt = self.project(task), task["work"], self._wt(task)
+        docs = p.get("docs") or {}
+        skip = [Path(x).as_posix() for x in (docs.get("srs"), docs.get("sad"), projects.trace_list_of(docs.get("srs"))) if x]
+        skip += [projects.unit_test_root(p), projects.swdd_dir(p, wt, "HEAD"), "aspice"]
+        mods = projects.modules_in(gitops.tracked_files(wt, "HEAD"), projects.module_roots(p, wt, "HEAD"))
+        sources = [w["start"]] + list((w.get("shas") or {}).values())
+        loose = [f for f in gitops.changed_files(wt, w["start"])
+                 if code_review.is_code(f, skip) and not any(f.startswith(m + "/") for m in mods)
+                 and (blob := tree_of(wt, "HEAD", f)) and blob not in {tree_of(wt, x, f) for x in sources}]
+        return self.changed_modules(task) + loose
+
+    def _step_code_review(self, task: dict[str, Any]) -> None:
+        """The merged code is reviewed, in place of the SWDD update and the unit tests (user decision 2026-12-31)."""
+        from orchestrator.steps import schema_file
+        p, w, wt = self.project(task), task["work"], self._wt(task)
+        if w.pop("by_hand", None) and gitops.is_dirty(wt):          # what a person changed in the worktree counts too
+            sha = gitops.commit_all(wt, f"集成 {task['id']}：人工处理时的修改")
+            self._note(task, f"已提交人工在 worktree 里的修改（{(sha or '')[:10]}）")
         verified = w.setdefault("verified_trees", {})
-        need = [m for m in self.changed_modules(task) if verified.get(m) != tree_of(wt, "HEAD", m)]
-        res_all = task.setdefault("results", {}).setdefault("unit", {})
+        res_all = task.setdefault("results", {}).setdefault("review", {})
+        res_all["modules"] = [Path(m).name for m in self.changed_modules(task)]
+        rounds = res_all.setdefault("rounds", [])
+        need = [x for x in self.review_paths(task) if verified.get(x) != tree_of(wt, "HEAD", x)]
         if not need:
-            res_all.setdefault("note", "合并后没有模块的代码和所有来源分支都不一样，不需要重跑单元测试")
-            self.store.transition(task, "gen_it", "orchestrator", "没有需要重跑单元测试的模块")
+            if not rounds:
+                res_all["note"] = "合并后没有代码和所有来源分支都不一样，不需要评审"
+            self._review_passed(task)
+            self.store.transition(task, "gen_it", "orchestrator", res_all.get("note") if not rounds else
+                                  "没有需要再评审的代码")
             return
-        ut_root, swdd_dir = projects.unit_test_root(p), projects.swdd_dir(p, wt, "HEAD")
-        repo = Path(p["repo"])
-        gitops.ensure_excludes(repo, [f"{ut_root}/*/build/", f"{ut_root}/*/report/coverage/", "cscope.*",
-                                                 "cppcheck-addon-ctu-file-list"])
-        build = projects.effective_build(p)[0]
-        # the SAD is for the SWDD part (SWE.3: SWDD <-> SAD traceability), not for the unit tests, which trace to the
-        # SWDD only (SWE.4); without it the new modules' SWDD 3.3 had the SAD component as TBD (demo-fw IN-003)
-        sad = self.sad_paths(task)
-        sad_rule = (f"，SWDD 与 SAD（`{sad[0]}`）的追溯和一致性按它建立、核对（单元测试只对 SWDD，不涉及 SAD）；SAD 是集成任务的输入，不要修改它，不一致的地方写进 "
-                    "`design_deviation` 作为提醒（不影响判定）。" if sad else
-                    "。本任务没有给 SAD，不做设计偏差核对，也不要新建 SAD。")
-        changed, diff = gitops.changed_lines(wt, w["start"], need)
-        lines = "\n".join(f"- `{Path(m).name}`：源码 `{m}/`；改动的文件："
-                          + ("、".join(f"`{f}`" for f in sorted(changed) if f.startswith(m + "/")) or "（无）")
-                          for m in need)
-        try:                                    # no cscope, no SWDD: a person sees to it before an agent is started
-            tables = callgraph.in_worktree(repo, wt, {Path(m).name: m for m in need})
-        except callgraph.CallGraphError as e:
-            self._block(task, "unit_verify", str(e))
-            return
-        prompt = (f"你在软件研发工作台的集成任务 {task['id']}（版本 {task['settings']['version']}）里做合并后的"
-                  "详细设计更新和单元验证。\n\n"
-                  f"当前目录是集成分支 `{w['branch']}` 的 worktree，多个分支已合并并通过编译。下面这些模块合并后的代码"
-                  "和每个来源分支里都不一样（两个分支都改过、解决冲突时改过，或为通过测试自动修改过），需要重新验证：\n\n"
-                  f"{lines}\n\n"
-                  "对每个模块：\n"
-                  f"1. 使用 `swdd-generator` skill 的「增量更新模式」更新 `{swdd_dir}/<模块>/` 下的 SWDD（以代码为准）"
-                  f"{sad_rule}{callgraph.step_note(tables)}\n"
-                  f"2. 使用 `swuv` skill 的「非交互模式」在 `{ut_root}/<模块>/` 下更新并执行单元测试，"
-                  f"**只对本次改动的代码判定**（相对集成开始时目标分支的提交 `{w['start'][:10]}`）；"
-                  "`coverage.json` 必须用 `collect_coverage.py` 生成。\n"
-                  f"   工程编译命令：`{build}`（`include_dirs` / `defines` 从它使用的工程文件里取）。Excel 交付物不需要。\n"
-                  "- 发现代码缺陷如实记为测试失败并写缺陷报告，不要自己修代码。\n\n"
-                  "完成后按要求的 JSON 返回（字段含义同单元验证步骤）。")
-        rules = render(prompt_file("rules_verify.md"), swdd_dir=swdd_dir, ut_root=ut_root)
-        res = self._agent(task, "unit_verify", prompt, schema_file("unit_verify.json"), wt, build, rules=rules)
-        graph_notes = callgraph.finish(wt, tables, swdd_dir)
+        last = rounds[-1] if rounds and not rounds[-1].get("passed") and not rounds[-1].get("waived") else {}
+        who = models.agent_for(self.cfg, "integrate.code_review")
+        spec = self._spec("code_review", who)
+        reqs = self.reqs()
+        branches = []
+        for m in (task.get("results") or {}).get("merges") or []:
+            item = linked_items(reqs, m["ref"]) or {}
+            branches.append(f"- `{m['ref']}`" + (f"：{item.get('id', '')} {item.get('title', '')}" if item else "")
+                            + (f"（合并时解决了冲突：{'、'.join(c.get('path', '') for c in m['conflicts'])}）" if m.get("conflicts") else ""))
+        fixes = [f"- {FIX_KIND.get(f['kind'], f['kind'])}：{f.get('summary', '')}" for f in task["results"].get("fixes") or []
+                 if f.get("commit")]
+        context = (f"## 集成任务 {task['id']}（版本 {task['settings']['version']}）\n\n"
+                   f"当前目录是集成分支 `{w['branch']}` 的 worktree：下面这些分支已经合并进来，并通过编译。\n\n"
+                   + "\n".join(branches)
+                   + ("\n\n集成过程中自动修改过代码：\n\n" + "\n".join(fixes) if fixes else "") + "\n")
+        focus = ("范围里的代码合并后和每个来源分支都不一样（几个分支都改过、解决冲突时改过，或自动修改过）。重点查这些改动"
+                 "**合在一起**有没有问题：某个分支的改动丢了一部分、两边改动互相影响、同一数据或接口的约定不一致、"
+                 "解决冲突或自动修改时改错。本集成没有重跑单元测试，逻辑错误要在这里查出来。")
+        prompt, rules = code_review.request(
+            spec, w["start"], need, context=context, focus=focus,
+            previous=code_review.previous_text(code_review.must_fix(last), w.get("review_answers")))
+        before = set(quota.state(self.runs, task["id"], "dirty_before", sorted(gitops.dirty_files(wt))))
+        head = gitops.rev(wt, "HEAD")
+        self.store.save(task)                    # _agent loads the task again
+        res = self._agent(task, "code_review", prompt, schema_file("code_review.json"), wt, "", rules=rules or None)
+        stray = code_review.discard_changes(wt, before)
         if res is None:
             return
         task = self.store.load(task["id"])
-        verified = task["work"].setdefault("verified_trees", {})
-        res_all = task.setdefault("results", {}).setdefault("unit", {})
-        stray = [c for c in gitops.dirty_files(wt) if not (c.startswith(swdd_dir + "/") or c.startswith(ut_root + "/"))]
-        if stray:
-            gitops.discard(wt, stray)
-        d = dict(res.data or {})
-        reported = {m.get("module"): m for m in d.get("modules") or []}
-        problems: list[str] = []
-        for m in need:
-            name = Path(m).name
-            if name not in reported:
-                problems.append(f"{name}：结果里没有这个模块")
-                continue
-            try:
-                mine, _ = check_module(wt, ut_root, reported[name], *scope.module_diff(changed, diff, m))
-            except FileNotFoundError as e:
-                self._fail(task, "unit_verify", f"单元测试没有产出可核对的结果：{e}")
-                return
-            problems += mine
-        sha = gitops.commit_all(wt, f"集成 {task['id']}：更新 SWDD 和单元测试（{'、'.join(Path(m).name for m in need)}）")
-        res_all.setdefault("rounds", []).append({"modules": [Path(m).name for m in need], "problems": problems,
-                                                 "summary": d.get("summary", ""), "commit": sha or "",
-                                                 "design_deviation": list(d.get("design_deviation") or []),
-                                                 "graph_notes": graph_notes,
-                                                 "stray_discarded": stray, "time": now_iso()})
-        if problems:
-            self._need_fix(task, "ut", "单元测试未通过：\n" + "\n".join(f"- {x}" for x in problems)
-                           + (f"\n\nagent 的缺陷报告：\n{d.get('defect_report')}" if d.get("defect_report") else ""))
+        w = task["work"]
+        d = code_review.judge(res.data)
+        task["results"]["review"].setdefault("rounds", []).append(
+            {**d, "paths": need, "commit": head, "agent": who, "cli": spec.cli, "level": code_review.level_of(spec),
+             "stray_discarded": stray, "time": now_iso()})
+        w.pop("review_answers", None)
+        if not d["passed"]:
+            self._need_fix(task, "code_review", code_review.findings_text(code_review.must_fix(d)))
             return
-        for m in need:
-            verified[m] = tree_of(wt, "HEAD", m)
-        self.store.transition(task, "gen_it", "orchestrator", f"单元测试通过：{'、'.join(Path(m).name for m in need)}")
+        verified = w.setdefault("verified_trees", {})
+        for x in need:
+            verified[x] = tree_of(wt, "HEAD", x)
+        self._review_passed(task)
+        self.store.transition(task, "gen_it", "orchestrator", f"{code_review.verdict(d)}：{'、'.join(Path(x).name for x in need)}")
+
+    @staticmethod
+    def _review_passed(task: dict[str, Any]) -> None:
+        task["work"].get("fix_counts", {}).pop("code_review", None)
+        task["work"].pop("fix_goals", None)
+
+    def _let_go(self, task: dict[str, Any]) -> None:
+        """A person let the reviewed code go as it is: the same content is not reviewed again."""
+        rounds = ((task.get("results") or {}).get("review") or {}).get("rounds") or []
+        if rounds:
+            rounds[-1]["waived"] = True
+            for x in rounds[-1].get("paths") or []:
+                task["work"].setdefault("verified_trees", {})[x] = tree_of(self._wt(task), "HEAD", x)
+        self._review_passed(task)
 
     # gen_it ------------------------------------------------------
     def it_task(self, task: dict[str, Any]) -> dict[str, Any]:
@@ -1072,15 +1092,21 @@ class IntegrateFlow(quota.Pausable):
         docs = p.get("docs") or {}
         ut_root, swdd_dir = projects.unit_test_root(p), projects.swdd_dir(p, wt, "HEAD")
         protected = [x for x in (docs.get("srs"), docs.get("sad"), projects.trace_list_of(docs.get("srs"))) if x] + [swdd_dir, ut_root, "aspice"]
+        extra = ""
+        if fix["kind"] == "code_review":
+            extra = code_review.FIX_RULE + "\n\n"
+            if w.get("fix_goals"):
+                extra += ("评审的代码里有为解决下面的问题改的部分，改评审问题时不要丢掉原来的目的：\n\n"
+                          + "\n\n".join(f"{FIX_KIND.get(g['kind'], g['kind'])}：\n{g['detail'][:3000]}" for g in w["fix_goals"]) + "\n\n")
         prompt = (f"你在软件研发工作台的集成任务 {task['id']}（版本 {task['settings']['version']}）里修改代码。\n\n"
                   f"当前目录是集成分支 `{w['branch']}` 的 worktree：多个分支已合并，现在出现了下面的问题"
-                  f"（{FIX_KIND[fix['kind']]}）：\n\n{fix['detail']}\n\n"
+                  f"（{FIX_KIND[fix['kind']]}）：\n\n{fix['detail']}\n\n{extra}"
                   "要求：\n"
                   "- 找到原因，修改被测源码（或构建文件）解决它。**不要修改测试、测试的期望值、SWDD、SAD、SRS**，"
                   f"不要改 {'、'.join(f'`{x}`' for x in protected)} 下的文件。\n"
                   "- 合并进来的各分支的功能都要保留；修改尽量小，沿用现有代码的分层和风格，符合 MISRA C:2012。\n"
                   f"- 改完后运行 `{build}` 编译自检。不要运行 git 命令（编排程序随后提交）。\n"
-                  "- 改过的模块（包括新建的模块）随后由单元测试步骤自动更新 SWDD 和单元测试，不需要你做，也不算超出范围。\n"
+                  "- 改过的代码（包括新建的模块）随后由代码评审步骤检查；SWDD 和单元测试不在集成任务里更新，不需要你做。\n"
                   "- 原因不在代码里时不要硬改：例如需求或架构文档（SAD）本身和代码的设计不一致、需要人决定按哪个为准，"
                   "或者是编译环境问题。这时 `needs_human` 写明原因，`changes` 留空。人确认后会附上意见再交给你，"
                   "意见里定了按哪个为准，就照着改，不再请人。\n"
@@ -1094,7 +1120,8 @@ class IntegrateFlow(quota.Pausable):
                   "完成后按要求的 JSON 返回：`summary` 一两句说明；`cause` 原因；`changes` 改了哪些文件、怎么改的；"
                   "`needs_human` **只写必须由人决定的事**（写了任务会停下等人），没有就写空字符串；"
                   "`notes` 其他需要人知道的事，没有就写空字符串；`components` 组件和源码目录的对应（`component`、`dir`），"
-                  "没有就给空数组；`retest` 不改代码、只需重新跑集成测试时为 true，否则 false。"
+                  "没有就给空数组；`retest` 不改代码、只需重新跑集成测试时为 true，否则 false；"
+                  + code_review.ANSWERS_FIELD +
                   "编排程序随后会完整编译和重新测试，不用为此请人。")
         res = self._agent(task, "fixing", prompt, FIX_SCHEMA, wt, build)
         if res is None:
@@ -1122,8 +1149,14 @@ class IntegrateFlow(quota.Pausable):
              "changes": data.get("changes") or [], "notes": data.get("notes", ""), "commit": sha or "",
              "mapped": mapped, "retest": bool(data.get("retest")), "discarded": touched, "time": now_iso()})
         w.pop("pending_fix", None)
+        if fix["kind"] == "code_review":
+            w["review_answers"] = data.get("review_answers") or []
+        elif sha:
+            w.setdefault("fix_goals", []).append({"kind": fix["kind"], "detail": fix["detail"]})
         if sha:
             self.store.transition(task, "build_check", "orchestrator", f"已修改并提交：{data.get('summary', '')}"[:200])
+        elif fix["kind"] == "code_review":
+            self.store.transition(task, "code_review", "orchestrator", "没有改代码，已回答评审的问题，再评审一次")
         elif fix["kind"] in ("it", "review") and (mapped or data.get("retest")):
             self.store.transition(task, "gen_it", "orchestrator",
                                   ("组件接入集成测试：" + "、".join(mapped) + "；" if mapped else "")
@@ -1324,7 +1357,7 @@ class IntegrateFlow(quota.Pausable):
                 "previous_version": {"ref": inp.get("base_ref", ""), "commit": base},
                 "merged_branches": branches, "commits_since_previous": commits,
                 "fixes": (task.get("results") or {}).get("fixes") or [],
-                "unit_tests": (task.get("results") or {}).get("unit") or {},
+                "code_review": review_info(task), "unit_tests": unit_info(task),
                 "integration_test": {"mode": it.get("mode", ""), "summary": it.get("summary", ""), "cases": it.get("cases") or {},
                                      "function_coverage": it.get("function_coverage"), "call_coverage": it.get("call_coverage"),
                                      "resources": it.get("resources", ""), "na": it.get("na") or [],
@@ -1390,7 +1423,9 @@ class IntegrateFlow(quota.Pausable):
                   f"- 事实：`{(jd / 'release_facts.json').as_posix()}`（上一版文档的各栏目、版本、提交和其中的缺陷编号、"
                   "改动的文件、发布文件、设计文档、测试结论）\n"
                   f"- 内容草稿：`{(jd / 'release_content.json').as_posix()}`\n"
-                  f"- 本次集成的其他信息：`{info_path.as_posix()}`（合并的分支、自动修改记录、遗留问题）\n\n"
+                  f"- 本次集成的其他信息：`{info_path.as_posix()}`（合并的分支、自动修改记录、代码评审、遗留问题）\n\n"
+                  + (f"**单元测试**：本次集成{info['unit_tests']['summary']}。文档里不要写单元测试已通过。\n\n"
+                     if info["unit_tests"].get("done") is False else "") +
                   "你要做的：把内容草稿里所有【待填：…】写成本次的内容，其余已填的值不要改（【TBD-待补充：…】留给人）：\n"
                   "- 修改前 / 修改后内容、版本说明：按上一版的写法写本次变更，APP / BOOT 分组；提交说明里有缺陷编号就带上，"
                   "没有只写内容；双语的文档中英文都写；\n"
@@ -1501,15 +1536,18 @@ class IntegrateFlow(quota.Pausable):
                *, rules: str | None = None, add_dirs: list[str] | None = None, optional: bool = False):
         """Run one agent step; None when it was stopped, paused at the account's limit or failed (the task has been moved
         on; an `optional` one that fails leaves the task where it is)."""
-        from orchestrator.agents import StepPolicy, run_agent, spec_from_config
-        agent = AGENT_STEPS[step]
+        from orchestrator.agents import StepPolicy, run_agent
+        agent = models.agent_for(self.cfg, f"integrate.{step}")
+        review = step == code_review.STEP
         tools = ["Read", "Glob", "Grep"] if step == "it_analysis" else ["Read", "Glob", "Grep", "Edit", "Write"]
-        if step in ("unit_verify", "gen_it", "gen_docs", "doc_fix"):
+        if step in ("gen_it", "gen_docs", "doc_fix"):
             tools += ["Skill", "Bash", "PowerShell"]
         elif build:
             tools += [f"Bash({build})", f"Bash({build} *)", f"PowerShell({build})", f"PowerShell({build} *)"]
         policy = StepPolicy(allowed_tools=tools, disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"],
                             codex_sandbox="workspace-write", add_dirs=sorted(set(add_dirs or [])))
+        if review:
+            policy = code_review.policy()
         n = sum(1 for r in task["runs"] if r.get("step") == step) + 1
         log_base = self.runs / task["id"] / f"{step}.{n}"
         log_base.parent.mkdir(parents=True, exist_ok=True)
@@ -1517,7 +1555,7 @@ class IntegrateFlow(quota.Pausable):
         started = now_iso()
         res = quota.call(
             self.runs, task["id"], step + (".fix" if optional else ""), self.runner or run_agent,
-            agent, spec_from_config(self.cfg, agent, f"integrate.{step}"), prompt, once=not optional,
+            agent, self._spec(step, agent), prompt, once=not optional, again=review,
             workdir=workdir, timeout_s=timeout, schema=schema, log_base=log_base, policy=policy, rules=rules,
             retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
             stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)
@@ -1533,9 +1571,14 @@ class IntegrateFlow(quota.Pausable):
         if not res.ok and optional:
             return None
         if not res.ok:
-            self._fail(task, step, f"{STATUS_LABEL[step]}没有完成：{fail_text(res)}")
+            self._fail(task, step, f"{STATUS_LABEL[step]}没有完成：{fail_text(res)}"
+                       + (code_review.failed_hint(res.cli) if review else ""))
             return None
         return res
+
+    def _spec(self, step: str, agent: str) -> Any:
+        from orchestrator.agents import spec_from_config
+        return spec_from_config(self.cfg, agent, f"integrate.{step}")
 
     # ---------------------------------------------------------- what a person does
     def submit(self, iid: str) -> None:
@@ -1573,6 +1616,9 @@ class IntegrateFlow(quota.Pausable):
             task.setdefault("notes", []).append({"time": now_iso(), "text": f"人工：{note.strip()}"})
         if step == "fixing" and not w.get("pending_fix"):
             step = "build_check"                 # the person fixed it by hand in the worktree: check it
+            if (blocked_fix or {}).get("kind") == "code_review":     # or finds nothing wrong with what the review said
+                self._let_go(task)
+        w["by_hand"] = True
         self._go(task, step, f"继续：从「{STATUS_LABEL.get(step, step)}」开始" + (f"（{note.strip()}）" if note.strip() else ""))
 
     def review_it(self, iid: str, decisions: dict[str, dict[str, str]]) -> str:
@@ -1712,6 +1758,29 @@ class IntegrateFlow(quota.Pausable):
 
 
 # ------------------------------------------------------------------ built-in delivery documents (no templates yet)
+def review_info(task: dict[str, Any]) -> dict[str, Any]:
+    """The code review for the page and the release documents: {} for a task from before it."""
+    r = (task.get("results") or {}).get("review") or {}
+    rounds = r.get("rounds") or []
+    if not rounds:
+        return {"passed": True, "rounds": 0, "summary": r["note"], "findings": []} if r.get("note") else {}
+    last = rounds[-1]
+    left = code_review.must_fix(last) if last.get("waived") else []
+    said = "人工放行，没有修改评审提出的问题" if last.get("waived") else code_review.verdict(last)
+    return {"passed": bool(last.get("passed")), "waived": bool(last.get("waived")), "rounds": len(rounds),
+            "summary": f"{said}（{len(rounds)} 次评审）", "findings": left}
+
+
+def unit_info(task: dict[str, Any]) -> dict[str, Any]:
+    """The unit tests: not part of an integration since 2026-12-31, which has to be said; an older task's results."""
+    res = task.get("results") or {}
+    if res.get("unit"):
+        return res["unit"]
+    mods = (res.get("review") or {}).get("modules") or []
+    return {"done": False, "modules": mods, "summary": NO_UT + (
+        f"；合并后代码变了的模块：{'、'.join(mods)}，需要时另建详细设计任务和单元测试任务" if mods else "（合并后没有模块的代码需要更新）")}
+
+
 def write_builtin_docs(out: Path, info: dict[str, Any]) -> list[str]:
     """A release note and a handover sheet in Markdown, from release_info.json, until the user's templates arrive."""
     v, proj = info["version"], info["project"]
@@ -1731,12 +1800,21 @@ def write_builtin_docs(out: Path, info: dict[str, Any]) -> list[str]:
     if info["fixes"]:
         lines += ["", "## 集成时的修改", ""]
         lines += [f"- {f['summary']}（原因：{(f.get('cause') or '').rstrip('。')}；提交 `{(f.get('commit') or '')[:10]}`）" for f in info["fixes"]]
-    lines += ["", "## 测试结论", "",
-              f"- 集成测试：{IT_SKIPPED}" if it.get("mode") == "skipped" else
+    lines += ["", "## 测试结论", ""]
+    review, ut = info.get("code_review") or {}, info.get("unit_tests") or {}
+    if review:
+        lines.append(f"- 代码评审：{review['summary']}")
+    if ut.get("done") is False:
+        lines.append(f"- 单元测试：{ut['summary']}")
+    lines += [f"- 集成测试：{IT_SKIPPED}" if it.get("mode") == "skipped" else
               f"- 集成测试：{it.get('summary', '')}（用例 {cases.get('total', 0)} 条，执行 {cases.get('executed', 0)}，"
               f"通过 {cases.get('passed', 0)}，失败 {cases.get('failed', 0)}，NA {cases.get('na', 0)}）"]
-    if it.get("accepted") or it.get("not_run") or it.get("na"):
+    left = review.get("findings") or []
+    if it.get("mode") == "skipped":
+        lines.append(f"- 注意：{NOT_RUN_AT_ALL}")
+    if left or it.get("accepted") or it.get("not_run") or it.get("na"):
         lines += ["", "## 遗留问题", ""]
+        lines += [f"- 代码评审提出、人工放行：`{code_review.where(f)}` {f['summary']}" for f in left]
         # each case once: under the review decision that let it go (demo-fw run 2026-12-22 listed them twice)
         detail = {x["id"]: f"{x['id']} {x.get('title', '')}：失败：{x.get('reason', '')}" for x in it.get("failed") or []}
         detail.update({x["id"]: f"{x['id']} {x.get('title', '')}：未执行（{x.get('kind_text', '')}）：{x.get('reason', '')}"

@@ -155,7 +155,7 @@ def test_the_lists_to_confirm_follow_the_new_srs(tmp_path):
     assert [(c["item"], c["choice"], c["adopted"]) for c in conflict_items(t)] == [
         ("B", "ok", "300 ms"), ("C", "", "500 ms"), ("D", "", "300 ms")]
     assert [(p["item"], p["choice"]) for p in proposal_items(t)] == [("P2", "ok"), ("P3", "")]
-    assert t["results"]["sad"]["new_gaps"] == [{"item": "缺口", "impact": "5"}]
+    assert t["results"]["sad"]["new_gaps"] == [{"item": "缺口", "impact": "5", "tbd": "", "who": "", "searched": ""}]
     said = "\n".join(t["feedback"][-1]["reply"]["items"])
     assert "已去掉 2 条：冲突「A」、设计建议「P1」" in said and "有更新 1 条：冲突「C」" in said and "待确认 2 条：冲突「D」" in said
     assert "before" not in t["feedback"][-1]

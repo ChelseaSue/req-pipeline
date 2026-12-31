@@ -54,3 +54,15 @@ def test_every_integration_option_that_changes_the_path_is_in_the_chart_and_the_
     for key, label in FLOW_OPTIONS.items():
         assert label in page, f"流程图「软件集成」页没有画出 {label}（{key}）"
         assert label in section, f"工作流说明 9.7 没有写 {label}（{key}）"
+
+
+def test_the_code_review_is_in_both_charts_and_the_integration_has_no_unit_test_step():
+    """User decision 2026-12-31: every development task is reviewed; an integration is reviewed in place of its unit tests."""
+    raw = html.unescape((DOCS / "需求自动化工作流_v1.0.drawio").read_text(encoding="utf-8"))
+    cut = raw.index('<diagram id="integ"')
+    dev, integ = raw[:cut], raw[cut:]
+    assert "代码评审（只读" in dev and "切为 code_review" in dev and "代码评审（只看代码变了的模块）" in integ
+    assert "单元测试通过？" not in integ and "单元测试（只限" not in integ
+    text = (DOCS / "需求自动化工作流说明_v1.0.md").read_text(encoding="utf-8")
+    section = text[text.index("### 9.7"):]
+    assert "代码评审代替单元测试" in section and "单元测试通过？" not in section

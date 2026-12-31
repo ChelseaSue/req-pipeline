@@ -272,7 +272,7 @@ def test_rebase_conflict_goes_back_to_develop(tmp_path, repo, cfg):
     req = store.load(rid)
     assert req["status"] == "develop" and req["feedback"]["kind"] == "conflict"
     assert req["feedback"]["data"]["conflict_files"] == ["src/button/button.c"]
-    assert req["counters"] == {"build_fail": 0, "unit_verify_fail": 0}
+    assert req["counters"] == {"review_fail": 0, "build_fail": 0, "unit_verify_fail": 0}
     drive(wf)
     req = store.load(rid)
     assert req["status"] == "pending_acceptance", req["block_reason"]

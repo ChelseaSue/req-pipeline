@@ -284,7 +284,7 @@ def test_a_development_step_goes_on_and_keeps_what_was_written(steps_env, repo):
     assert "自动继续" in sched.tick() and st.load(rid)["resume_to"] == "develop"
     sched.tick()
     sched.tick()
-    assert seen[1][1:] == ("s1", "int half;\n") and st.load(rid)["status"] == "build_check"
+    assert seen[1][1:] == ("s1", "int half;\n") and st.load(rid)["status"] == "code_review"
 
 
 def test_a_check_round_of_the_document_update_pauses_too(steps_env, repo, monkeypatch):  # noqa: F811

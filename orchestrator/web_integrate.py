@@ -11,7 +11,7 @@ from typing import Any
 from orchestrator import folder_picker, projects
 from orchestrator import integrate as iz
 from orchestrator import verify as vz
-from orchestrator import quota
+from orchestrator import quota, web_review
 from orchestrator.agents import reason_short
 from orchestrator.design import ActionError
 from orchestrator.web_design import SOURCE_TONE, hm, open_folder
@@ -404,8 +404,9 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                     ui.switch(iz.FLOW_OPTIONS["skip_it"], value=bool(s.get("skip_it")),
                               on_change=lambda e: (s.update(skip_it=bool(e.value)), body.refresh()))
                 if s.get("skip_it"):
-                    ui.label("不做集成测试：单元测试之后直接编译发布文件；交付文件里集成测试的结论写「"
+                    ui.label("不做集成测试：代码评审之后直接编译发布文件；交付文件里集成测试的结论写「"
                              + iz.IT_SKIPPED + "」。").classes("wb-muted")
+                    ui.label(iz.NOT_RUN_AT_ALL + "。").classes("wb-warn")
                     return
                 with w.section("输入资料", "有上个版本的测试记录：只对变更点做回归（SAD 有变化时走架构变更）；没有：全部用例都跑", first=True):
                     with ui.element("div").classes("wb-items"):
@@ -539,7 +540,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 with ui.row().classes("w-full items-center gap-4 wb-taskbar"):
                     w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(f"/integrate/{base['id']}"), icon="chevron_left")
             body()
-            ui.label("提交后自动按顺序合并（冲突由 agent 解决）→ 编译 → 合并后代码变了的模块重跑单元测试 → 集成测试 → "
+            ui.label("提交后自动按顺序合并（冲突由 agent 解决）→ 编译 → 代码评审（只看合并后代码变了的模块，代替更新 SWDD 和单元测试）→ 集成测试 → "
                      "编译发布文件 → 整理交付文件，然后等你确认；确认后才合入目标分支、打版本标签并推送。目标分支在确认前不受影响。"
                      ).classes("wb-muted")
             with w.action_bar():
@@ -624,11 +625,16 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             elif s == "it_review":
                 review_card(t)
             elif s == "blocked":
+                hand = f"可以先在集成分支的 worktree（{work.get('worktree', '')}）里手动处理"
+                if (work.get("blocked_fix") or {}).get("kind") == "code_review":
+                    lines = ["写说明：agent 按说明继续修改。",
+                             "不写说明：接受现在的代码，从编译检查继续；同样的代码不再评审，没有改的问题写进版本发布说明的遗留问题。",
+                             hand + "，再不写说明继续：手动改过的代码会重新评审。"]
+                else:
+                    lines = [f"从「{iz.STATUS_LABEL.get(t.get('blocked_step', ''), '')}」继续。", hand + "，再写一句说明交给 agent。"]
                 with w.banner("需要人工介入", t.get("block_reason", ""), "red"):
                     w.btn("处理后继续", lambda: ask(
-                        f"继续 {iid}", [f"从「{iz.STATUS_LABEL.get(t.get('blocked_step', ''), '')}」继续。",
-                                        f"可以先在集成分支的 worktree（{work.get('worktree', '')}）里手动处理，"
-                                        "再写一句说明交给 agent。"],
+                        f"继续 {iid}", lines,
                         "继续", lambda n: flow().resume(iid, n), "说明（可选）"), "primary")
                     if work.get("worktree"):
                         w.btn("打开 worktree", lambda: open_folder(work["worktree"]))
@@ -642,6 +648,8 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                         "确认合入", lambda: act(lambda: flow().confirm(iid), "已排队合入；")), "primary")
                     w.btn("退回修改", lambda: ask(f"退回 {iid}", ["写明要修改的地方，agent 修改后重新编译、测试、整理交付文件。"],
                                               "退回", lambda n: flow().return_(iid, n), "修改意见", required=True))
+                if (res.get("it") or {}).get("skipped") and not res.get("unit"):
+                    w.banner("这次集成没有运行过测试", iz.NOT_RUN_AT_ALL + "，请评估后再确认合入。", "amber")
             elif s == "cancelled":
                 with w.banner("任务已取消", "目标分支不受影响，集成分支保留。", "blue"):
                     w.btn("用这份配置重新集成", lambda: ui.navigate.to(f"/integrate/new?from={iid}"), "primary")
@@ -750,6 +758,23 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                             ui.label(f"原因：{f['cause']}").classes("wb-small")
                         for c in f.get("changes") or []:
                             ui.label(f"· {c}").classes("wb-small")
+            review = res.get("review") or {}
+            if review.get("rounds") or review.get("note"):
+                with w.card("gap-2"):
+                    ui.label("代码评审（合并后代码变了的模块）").classes("wb-h2")
+                    rounds_ = review.get("rounds") or []
+                    if not rounds_:
+                        ui.label(review["note"]).classes("wb-muted")
+                    for i, r in reversed(list(enumerate(rounds_, 1))):
+                        if i == len(rounds_):
+                            web_review.draw(ui, w.chip, r, f"第 {i} 次 · {'、'.join(Path(x).name for x in r.get('paths') or [])}")
+                        elif i == len(rounds_) - 1:
+                            before = ui.expansion(f"之前的评审（{i} 次）").props("dense").classes("w-full")
+                        if i < len(rounds_):
+                            with before:
+                                web_review.draw(ui, w.chip, r, f"第 {i} 次")
+                    if review.get("modules"):
+                        ui.label("SWDD 和单元测试：" + iz.unit_info(t)["summary"]).classes("wb-small wb-warn")
             unit = res.get("unit") or {}
             if unit:
                 with w.card("gap-2"):

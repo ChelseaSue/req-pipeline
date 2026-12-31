@@ -918,7 +918,7 @@ class VerifyFlow(quota.Pausable):
         res = self._call(task, step, ut_prompt(task, name, job_path), UT_SCHEMA, Path(task["root"]),
                          d / f"{step}.{safe_filename(name) or 'module'}.{n}")
         task = self.store.load(vid)
-        self._ran(task, res, {"step": step, "module": name, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "module": name, "agent": res.agent, "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
@@ -981,7 +981,7 @@ class VerifyFlow(quota.Pausable):
         started = now_iso()
         res = self._call(task, step, it_prompt(task, job_path), IT_SCHEMA, Path(task["root"]), d / f"{step}.{n}")
         task = self.store.load(vid)
-        self._ran(task, res, {"step": step, "agent": "agent2", "started_at": started, "ended_at": now_iso(),
+        self._ran(task, res, {"step": step, "agent": res.agent, "started_at": started, "ended_at": now_iso(),
                              "ok": res.ok, "error": res.error or "", "duration_s": res.duration_s,
                              "cost_usd": res.cost_usd, **run_fields(res), "logs": res.logs})
         if self._stopped(task, step, discard=True):
@@ -1003,8 +1003,10 @@ class VerifyFlow(quota.Pausable):
         return None if was is None else set(was)
 
     def _call(self, task: dict[str, Any], step: str, prompt: str, schema: dict[str, Any], workdir: Path, log_base: Path):
+        from orchestrator import models
         from orchestrator.agents import StepPolicy, run_agent, spec_from_config
         runner = self.runner or run_agent
+        agent = models.agent_for(self.cfg, f"verify.{step}")
         dirs = {Path(task["root"]).as_posix(), Path(out_dir(task)).as_posix(), log_base.parent.as_posix()}
         for row in (task.get("inputs") or {}).values():
             for p in (row.get("paths") or []) if isinstance(row, dict) else []:
@@ -1016,8 +1018,8 @@ class VerifyFlow(quota.Pausable):
                             disallowed_tools=["NotebookEdit", "WebFetch", "WebSearch"], codex_sandbox="workspace-write",
                             add_dirs=sorted(dirs))
         timeout = (self.cfg.get("timeouts") or {}).get(step, DEFAULT_TIMEOUT_S[step])
-        return quota.call(self.runs, task["id"], f"{step}.{log_base.name.rsplit('.', 1)[0]}", runner, "agent2",
-                      spec_from_config(self.cfg, "agent2", f"verify.{step}"), prompt, workdir=workdir,
+        return quota.call(self.runs, task["id"], f"{step}.{log_base.name.rsplit('.', 1)[0]}", runner, agent,
+                      spec_from_config(self.cfg, agent, f"verify.{step}"), prompt, workdir=workdir,
                       timeout_s=timeout, schema=schema, log_base=log_base, policy=policy, rules=None,
                       retries=self.cfg.get("agent_retry", 1), on_event=self.on_event,
                       stop_requested=lambda: control.pending(self.runs, task["id"]) is not None)

@@ -92,6 +92,34 @@
         "reason"
       ],
       "additionalProperties": false
+    },
+    "review_answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "not_a_bug",
+              "deferred"
+            ]
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "note"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
@@ -100,7 +128,8 @@
     "must_fix",
     "self_build",
     "build_env_problem",
-    "deviations"
+    "deviations",
+    "review_answers"
   ],
   "additionalProperties": false
 }

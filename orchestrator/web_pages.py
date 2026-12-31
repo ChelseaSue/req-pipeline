@@ -20,8 +20,9 @@ from urllib.parse import urlencode
 
 from fastapi import Header
 
-from orchestrator import control, docconv, folder_picker, gitops, launcher, projects, reqsheet, stats, version
+from orchestrator import control, docconv, folder_picker, gitops, launcher, models, projects, reqsheet, stats, version, web_review
 from orchestrator import webdata as wd
+from orchestrator.report import reviewer_names
 from orchestrator.steps import IMAGE_EXTS
 from orchestrator.store import (KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, SKIP_KEYS, SKIP_LABEL, kind_of, merges,
                                 normalize_skip, skip_text)
@@ -100,7 +101,7 @@ def register_pages(backend: Any) -> None:
         ui.page_title(f"{title} · 软件研发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
-        ui.add_body_html(LOG_SCRIPT + KEEP_SCRIPT)
+        ui.add_body_html(LOG_SCRIPT + KEEP_SCRIPT + ONLINE_SCRIPT)
         block = next((b for b, tabs in BLOCK_TABS.items() if any(t == active for _, t in tabs)), "tasks")
         # no value: open on wide screens, folded behind the ☰ button below 900 px
         with ui.left_drawer(fixed=True).props("width=224 breakpoint=900 bordered").classes(
@@ -183,20 +184,32 @@ def register_pages(backend: Any) -> None:
     def update_notice() -> list[Any]:
         """程序已更新 · 重启服务 in the side bar, above 项目信息 (user request 2026-12-27), while the code on disk differs
         from the code this server runs. Returns the elements to show along with it."""
-        marks: list[Any] = []
-        holder = ui.element("div")              # the dialogs live here: the notice itself is redrawn every 10 s
+        holder = ui.element("div")              # the dialogs live here
+        # one button for the life of the page, shown or hidden: redrawn every 10 s, it lost a click that fell on the
+        # redraw (user, 2026-12-31: sometimes it took two clicks)
+        marks: list[Any] = [
+            ui.button("程序已更新 · 重启服务", icon="system_update", on_click=lambda: ask_restart(holder)
+                      ).props("unelevated no-caps no-wrap").classes("wb-update")]
 
-        @ui.refreshable
-        def notice() -> None:
+        def show() -> None:
             changed = backend.code_changed()
             for m in marks:
                 m.set_visibility(changed)
-            if changed:
-                ui.button("程序已更新 · 重启服务", icon="system_update", on_click=lambda: ask_restart(holder)
-                          ).props("unelevated no-caps no-wrap").classes("wb-update")
-        notice()
-        ui.timer(10.0, notice.refresh)
+        show()
+        ui.timer(10.0, show)
         return marks
+
+    def redraw_on_change(part: Any, data: Any) -> None:
+        """Every 5 s, redraw a part of the page only when what it shows has changed: a click on a part that is
+        redrawn at that moment is lost."""
+        seen = {"data": data()}
+
+        def tick() -> None:
+            now = data()
+            if now != seen["data"]:
+                seen["data"] = now
+                part.refresh()
+        ui.timer(5.0, tick)
 
     def ask_restart(holder: Any) -> None:
         with holder:
@@ -260,7 +273,7 @@ def register_pages(backend: Any) -> None:
                       ).props("unelevated no-caps").classes(f"wb-{kind}")
         return b
 
-    from orchestrator.web_layout import KEEP_SCRIPT, LOG_SCRIPT, register_layout
+    from orchestrator.web_layout import KEEP_SCRIPT, LOG_SCRIPT, ONLINE_SCRIPT, register_layout
     layout = register_layout(ui, chip, btn, lambda *a: banner(*a))
     help_icon, step, tile, action_bar = (layout[k] for k in ("help_icon", "step", "tile", "action_bar"))
     submit_button, activity_log, stop_reason = layout["submit_button"], layout["activity_log"], layout["stop_reason"]
@@ -343,7 +356,7 @@ def register_pages(backend: Any) -> None:
                     bar.refresh()
                 btn("启动后台处理", resume, "primary", "restart_alt")
         bar()
-        ui.timer(5.0, bar.refresh)
+        redraw_on_change(bar, backend.pipeline_stall)
 
     def error_box(text: str) -> None:
         banner("出错了", text, "red")
@@ -670,7 +683,7 @@ def register_pages(backend: Any) -> None:
                     with ui.element("div").classes("w-full overflow-auto"):
                         with ui.element("table").classes("wb-table"):
                             with ui.element("tr"):
-                                for h in ("编号", "标题", "板块", "类型", "工程", "状态 / 当前阶段", "编译 / 单元验证失败", "更新时间"):
+                                for h in ("编号", "标题", "板块", "类型", "工程", "状态 / 当前阶段", "评审 / 编译 / 单元验证失败", "更新时间"):
                                     with ui.element("th"):
                                         ui.label(h)
                             for r in shown:
@@ -717,7 +730,8 @@ def register_pages(backend: Any) -> None:
             todo.refresh()
             table.refresh()
 
-        ui.timer(5.0, lambda: (todo.refresh(), table.refresh()))
+        redraw_on_change(todo, backend.attention)
+        redraw_on_change(table, backend.task_rows)
 
     # ================================================================== 新建任务
     @ui.page("/upload")
@@ -1111,7 +1125,7 @@ def register_pages(backend: Any) -> None:
                 return f"等当前任务走到等待点后，接着从「{wd.label(r['resume_to'])}」继续"
             if s == "develop":
                 frm = (r.get("feedback") or {}).get("from")
-                return {"build_check": "编译失败后返工", "unit_verify": "单元验证失败后返工",
+                return {"code_review": "代码评审后返工", "build_check": "编译失败后返工", "unit_verify": "单元验证失败后返工",
                         "merging": "合并冲突后返工"}.get(frm, "")
             return ""
 
@@ -1139,23 +1153,33 @@ def register_pages(backend: Any) -> None:
                     stamp.text = "每 5 秒刷新 · " + datetime.now().strftime("%H:%M:%S")
                     more()
                 refresh()
-                from orchestrator.machine import AGENT_STEPS
-                who = backend.agent_names().get(AGENT_STEPS.get(r["status"], ""), "")
+                who = backend.agent_names().get(models.agent_for(backend.cfg(), f"dev.{r['status']}") or "", "")
                 ui.label(f"当前步骤由 {who} 执行。" if who else
                          "编译门禁和合并由编排程序执行，以记录的步骤状态与结果为准。" if r["status"] in ("build_check", "merging")
                          else "").classes("wb-muted")
                 models_used(r.get("runs") or [], wd.label)
                 ui.timer(5.0, refresh)
 
+        def code_review_card(r: dict[str, Any]) -> None:
+            """代码评审 (user request 2026-12-31): the latest one; nothing before the first."""
+            res = (r.get("outputs") or {}).get("code_review")
+            if not res:
+                return
+            n = sum(1 for x in r.get("runs") or [] if x.get("step") == "code_review" and x.get("outcome") in ("ok", "fail"))
+            with card("gap-2"):
+                ui.label("代码评审").classes("wb-h2")
+                web_review.draw(ui, chip, res, f"第 {n} 次" if n > 1 else "")
+
         def failure_card(d: dict[str, Any]) -> None:
             r, f = d["req"], d["failure"]
             c = r.get("counters") or {}
             with card("gap-3"):
-                open_ = {"v": bool(f)}
+                open_ = {"v": bool(f) and f["step"] != "code_review"}      # its findings are in the card above
                 with ui.row().classes("w-full items-center gap-4 no-wrap wb-cols"):
                     with ui.row().classes("items-center gap-1 grow cursor-pointer") as head:
                         ui.label("最近一次失败详情").classes("wb-h2 text-xl")
                         arrow = ui.icon("expand_less" if open_["v"] else "expand_more").classes("text-xl wb-muted")
+                    chip(f"代码评审 {c.get('review_fail', 0)} / 3", "amber" if c.get("review_fail") else "grey")
                     chip(f"编译门禁 {c.get('build_fail', 0)} / 3", "amber" if c.get("build_fail") else "grey")
                     chip(f"单元验证 {c.get('unit_verify_fail', 0)} / 3", "amber" if c.get("unit_verify_fail") else "grey")
                     btn("查看需求内容", lambda: content_dialog(r))
@@ -1181,7 +1205,7 @@ def register_pages(backend: Any) -> None:
 
         def review_panel(d: dict[str, Any]) -> None:
             data = backend.review_data(rid)
-            names = backend.agent_names()
+            names = reviewer_names(d["req"], backend.agent_names())
             bug = kind_of(d["req"]) == "bug"
             if data["previous"]:
                 with card():
@@ -1346,7 +1370,7 @@ def register_pages(backend: Any) -> None:
                     with ui.row().classes("w-full items-end gap-6 wb-cols"):
                         with labeled("恢复到", "w-[400px] max-w-full"):
                             ui.select(choices).props("outlined dense").classes("w-full").bind_value(drafts, "to")
-                        ui.checkbox("清零编译和单元验证失败计数").bind_value(drafts, "reset")
+                        ui.checkbox("清零代码评审、编译和单元验证失败计数").bind_value(drafts, "reset")
                     with labeled("备注"):
                         ui.textarea(placeholder="记入时间线，后续步骤也会看到").props("outlined autogrow").classes(
                             "w-full").bind_value(drafts, "resume_note")
@@ -1403,7 +1427,8 @@ def register_pages(backend: Any) -> None:
                         if files:
                             with ui.expansion(f"改动的文件（{len(files)}）").props("dense").classes("w-full"):
                                 ui.label("\n".join(files)).classes("wb-mono")
-                        for key, name in (("doc_update", "文档更新"), ("develop", "编码"), ("unit_verify", "单元验证")):
+                        for key, name in (("doc_update", "文档更新"), ("develop", "编码"), ("code_review", "代码评审"),
+                                          ("unit_verify", "单元验证")):
                             if (out.get(key) or {}).get("summary"):
                                 ui.label(f"{name}：{out[key]['summary']}").classes("wb-pre")
                     with card():
@@ -1494,6 +1519,7 @@ def register_pages(backend: Any) -> None:
                             ui.label("任务信息已修改：不会自动继续，点「继续」后从设计阶段重新开始。").classes("wb-warn")
                     else:
                         banner("任务已暂停", "继续后将重新排队。暂停期间仍可修改任务信息。", "purple")
+                    code_review_card(d["req"])
                     failure_card(d)
                 with ui.column().style("flex:1;min-width:0"):
                     timeline_card(d)
@@ -1504,6 +1530,7 @@ def register_pages(backend: Any) -> None:
                     activity_card(d["req"])
                 with ui.column().style("flex:1;min-width:0"):
                     timeline_card(d)
+            code_review_card(d["req"])
             failure_card(d)
 
         # ---------------------------------------------------------- 修改任务信息

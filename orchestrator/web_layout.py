@@ -27,6 +27,17 @@ document.addEventListener('scroll',e=>{const b=e.target;if(b.classList&&b.classL
   b.dataset.free=(b.scrollHeight-b.scrollTop-b.clientHeight>30)?'1':''},true);
 new MutationObserver(()=>{for(const b of document.querySelectorAll('.wb-log'))if(!b.dataset.free)b.scrollTop=b.scrollHeight})
   .observe(document.documentElement,{childList:true,subtree:true})})()</script>"""
+# html.wb-online while the page is connected to the server; the CSS shows 重启服务 only then (user request 2026-12-31).
+# A tab or computer that slept comes back with a dead connection and reloads itself, and a click in that moment reaches
+# neither the old page nor the new one. The page still counts as connected for an instant after waking, so it is trusted
+# again only after a second without a gap in the timer.
+ONLINE_SCRIPT = """<script>(()=>{const el=document.documentElement;let last=Date.now(),hold=0;
+  const off=()=>{hold=Date.now()+1000;el.classList.remove('wb-online')};
+  for(const e of ['freeze','resume','pagehide'])document.addEventListener(e,off,true);
+  addEventListener('beforeunload',off);addEventListener('pagehide',off);
+  setInterval(()=>{const now=Date.now();if(now-last>5000)off();last=now;
+    el.classList.toggle('wb-online',!!(window.did_handshake&&window.socket&&window.socket.connected&&now>=hold))},200)
+  })()</script>"""
 # a .wb-scroll drawn again (its page part was redrawn after 提交确认) stands where the person had scrolled it to
 KEEP_SCRIPT = """<script>(()=>{const at={};
 document.addEventListener('scroll',e=>{const b=e.target;if(b.dataset&&b.dataset.keep&&b.dataset.set)at[b.dataset.keep]=b.scrollTop},true);
@@ -82,9 +93,9 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
         with ui.expansion(title, value=open_).classes("wb-row wb-remarks" + (" warn" if warn else "")) as box:
             yield box
 
-    def facts(rows: Any) -> None:
+    def facts(rows: Any, small: bool = False) -> None:
         """任务信息: names in one column as wide as the longest, values in the other."""
-        with ui.element("div").classes("wb-facts"):
+        with ui.element("div").classes("wb-facts" + (" small" if small else "")):
             for k, v in rows:
                 ui.label(k).classes("k")
                 ui.label(str(v)).classes("v")

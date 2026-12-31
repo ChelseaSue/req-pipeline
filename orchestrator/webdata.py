@@ -26,7 +26,7 @@ STAGES = (
     ("方案与评审", ("design_a", "design_b", "review_a", "review_b")),
     ("人工审核", ("pending_approval",)),
     ("文档与编码", ("doc_update", "develop")),
-    ("编译", ("build_setup", "build_check")),
+    ("评审与编译", ("code_review", "build_setup", "build_check")),
     ("单元验证", ("unit_verify",)),
     ("合并", ("merging",)),
     ("验收", ("pending_acceptance",)),
@@ -109,7 +109,7 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
         cur = STAGE_OF[at]
     else:
         cur = -1                                            # queued: nothing started
-    rework = sum(1 for h in hist if h.get("to") == "develop" and h.get("from") in ("build_check", "unit_verify", "merging"))
+    rework = sum(1 for h in hist if h.get("to") == "develop" and h.get("from") in ("code_review", "build_check", "unit_verify", "merging"))
     outputs = req.get("outputs") or {}
     skipped_docs = bool((outputs.get("doc_update") or {}).get("skipped"))
     verify = outputs.get("unit_verify") or {}
@@ -132,6 +132,8 @@ def stages(req: dict[str, Any]) -> list[dict[str, Any]]:
                 notes.append("跳过 " + " / ".join(f"SWE.{k[-1]}" for k in ("swe1", "swe2") if k in skip))
             if i == 2 and rework:
                 notes.append(f"返工 {rework} 次")
+            if i == 3 and (outputs.get("code_review") or {}).get("waived"):
+                notes.append("评审人工放行")
             if i == 3 and setup:
                 notes.append("含编译适配")
             if i == 4 and "swe3" in skip:

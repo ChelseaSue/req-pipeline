@@ -47,17 +47,19 @@ def message(req: dict[str, Any], to: str, note: str, auto_minutes: int = 0) -> s
                 lines.append(f"  文档影响：{doc_impact_text(d['doc_impact'])[:120]}")
             if d.get("software_related") is False:
                 lines.append(f"  判断与软件无关：{(d.get('software_reason') or '')[:120]}")
-        for key, who in (("by_agent1", "agent1"), ("by_agent2", "agent2")):
+        from orchestrator.report import REVIEWERS, reviewer_names
+        who_is = reviewer_names(req)
+        for key, slot in REVIEWERS:
             r = req["reviews"].get(key)
             if r:
                 t = r.get("totals", {})
-                lines.append(f"{who} 推荐 {r.get('recommend')}（A {t.get('A')} / B {t.get('B')}）")
+                lines.append(f"{who_is[slot]} 推荐 {r.get('recommend')}（A {t.get('A')} / B {t.get('B')}）")
         from orchestrator.machine import combined_totals
         from orchestrator.report import divergence
         div = divergence(req)
         for s in (div or {}).get("sides", []):           # split recommendations: both reasons (user request 2026-12-07)
             reason = " ".join(s["reason"].split())
-            lines.append(f"  {s['who']} 推荐 {s['recommend']} 的理由：{reason[:160]}{'…' if len(reason) > 160 else ''}")
+            lines.append(f"  {who_is[s['who']]} 推荐 {s['recommend']} 的理由：{reason[:160]}{'…' if len(reason) > 160 else ''}")
         c = combined_totals(req)
         if c:
             lines.append(f"两份评审合计：A {c['A']} / B {c['B']}")

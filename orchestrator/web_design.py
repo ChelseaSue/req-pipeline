@@ -1257,6 +1257,30 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 for x in lines:
                     ui.label(x).classes("wb-small wb-pre")
 
+        def tbd_list(res: dict[str, Any]) -> dict[str, Any]:
+            """What is still open in the document; of a task from before 2026-12-31 read from the document itself."""
+            if "tbds" not in res:
+                try:
+                    text = Path(res["md"]).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
+                return dz.tbds.listing(text, res.get("new_gaps") or [])
+            return res["tbds"]
+
+        def tbd_remarks(found: dict[str, Any], title: str) -> None:
+            """The TBDs by who has to answer them, so that they can be asked for (user request 2026-12-31)."""
+            n = sum(len(es) for _, es in found["groups"])
+            who = "、".join(f"{k} {len(es)}" for k, es in found["groups"])
+            with w.fold(f"等别人提供的信息 {n} 项，正文标 TBD {found['count']} 处（{who}）", warn=True), w.scroll_box(f"{title} tbds"):
+                for k, entries in found["groups"]:
+                    ui.label(f"{k} · {len(entries)} 项").classes("wb-part")
+                    for e in entries:
+                        with ui.element("div").classes("wb-point"):
+                            ui.label(e["item"]).classes("wb-point-title")
+                            w.facts([(a, b) for a, b in (
+                                ("位置", "；".join(e["places"])), ("影响", e["impact"]), ("查过", e["searched"]),
+                                ("原文", e["tbd"] if e["item"] not in e["tbd"] else "")) if b], small=True)
+
         def trace_check(tr: dict[str, Any]) -> None:
             """The coverage of a 追溯矩阵 as one of the checks."""
             if tr.get("lines") or tr.get("gap_count"):
@@ -1317,10 +1341,10 @@ def register_design_pages(backend: Any, w: Any) -> None:
                             w.check_row(g["name"], g["ok"], g.get("text", ""), detail=out if g.get("full") else out[-600:])
                         if no_deviation:
                             w.check_row("与 SAD 核对", True, "没有偏差")
-                fixed, gaps = res.get("autofix") or {}, res.get("new_gaps") or []
+                fixed, open_points = res.get("autofix") or {}, tbd_list(res)
                 notes = res.get("docx_notes") or []          # Word differs from the Markdown here: never silent
                 hints = [(g["name"], g["hints"]) for g in gates if g.get("hints")]      # what the automatic correction left
-                if not (fixed or gaps or notes or hints or tr.get("gap_count") or tr.get("warnings") or res.get("render_warnings")
+                if not (fixed or open_points["groups"] or open_points["others"] or notes or hints or tr.get("gap_count") or tr.get("warnings") or res.get("render_warnings")
                         or res.get("notes")):
                     return
                 w.part("核对与说明")
@@ -1337,9 +1361,11 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     if notes:
                         remarks(f"Word 按所选模板排版，有 {len(notes)} 处和模板对不上，请核对" if "deviations" in res
                                 else f"Word 按所选模板做了 {len(notes)} 处调整，请核对", [f"· {x}" for x in notes], f"{title} docx", warn=True)
-                    if gaps:
-                        remarks(f"新发现的缺口 {len(gaps)} 项（已标 TBD）", [f"· {g.get('item', '')} —— {g.get('impact', '')}" for g in gaps],
-                                f"{title} gaps", warn=True)
+                    if open_points["groups"]:
+                        tbd_remarks(open_points, title)
+                    if open_points["others"]:
+                        remarks(f"其他缺口 {len(open_points['others'])} 项（正文没有标 TBD）",
+                                [f"· {g['item']}{' —— ' + g['impact'] if g['impact'] else ''}" for g in open_points["others"]], f"{title} gaps", warn=True)
                     if fixed.get("changes"):
                         remarks(f"自动核对时改了 {len(fixed['changes'])} 处", [f"· {x}" for x in fixed["changes"]], f"{title} changes")
                     if res.get("render_warnings"):

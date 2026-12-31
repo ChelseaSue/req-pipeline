@@ -202,7 +202,7 @@ def cmd_list(a) -> None:
     for r in make_store().all():
         c = r["counters"]
         kind = "问题" if r.get("kind") == "bug" else "需求"
-        print(f"{r['id']}  {kind}  {r['status']:<17} 门禁 {c['build_fail']}  单元验证 {c['unit_verify_fail']}  {r['title']}")
+        print(f"{r['id']}  {kind}  {r['status']:<17} 评审 {c.get('review_fail', 0)}  门禁 {c['build_fail']}  单元验证 {c['unit_verify_fail']}  {r['title']}")
 
 
 def cmd_show(a) -> None:

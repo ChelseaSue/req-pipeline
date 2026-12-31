@@ -195,3 +195,23 @@ def test_served_parses_old_and_new_pings(monkeypatch, text, expected):
             return text.encode()
     monkeypatch.setattr(launcher.urllib.request, "urlopen", lambda *a, **k: R())
     assert launcher.served(1) == expected
+
+
+def test_no_part_of_a_page_is_redrawn_on_a_timer_without_a_change():
+    """Lesson 173: a click that falls on the redraw is lost (重启服务 sometimes took two clicks)."""
+    import re
+    for p in sorted((Path(__file__).resolve().parents[1] / "orchestrator").glob("web*.py")):
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if "ui.timer(" in line and "once=True" not in line:
+                assert not re.search(r"\.refresh\b", line), f"{p.name}: {line.strip()}"
+
+
+def test_the_restart_button_shows_only_while_the_page_is_connected():
+    """Lesson 173. The names the script reads belong to NiceGUI: were they renamed, the button would never show."""
+    import nicegui
+    from orchestrator.web_layout import ONLINE_SCRIPT
+    from orchestrator.web_style import CSS
+    js = (Path(nicegui.__file__).parent / "static" / "nicegui.js").read_text(encoding="utf-8")
+    for name in ("window.did_handshake", "window.socket"):
+        assert name in ONLINE_SCRIPT and name + " = " in js
+    assert "html:not(.wb-online) .wb-update{display:none!important}" in CSS

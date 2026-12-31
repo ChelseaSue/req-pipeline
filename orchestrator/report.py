@@ -6,8 +6,8 @@ from typing import Any
 from orchestrator.store import KIND_LABEL, kind_of
 
 STATUS_TEXT = {
-    "new": "排队中", "design_a": "设计方案 A", "design_b": "设计方案 B", "review_a": "评审（agent1）",
-    "review_b": "评审（agent2）", "pending_approval": "待审核", "doc_update": "更新 SRS/SAD", "develop": "编码",
+    "new": "排队中", "design_a": "设计方案 A", "design_b": "设计方案 B", "review_a": "方案评审 1",
+    "review_b": "方案评审 2", "pending_approval": "待审核", "doc_update": "更新 SRS/SAD", "develop": "编码", "code_review": "代码评审",
     "build_setup": "编译适配", "build_check": "编译门禁", "unit_verify": "SWDD 与单元验证", "merging": "合并与推送", "done": "已完成",
     "rejected": "已拒绝", "blocked": "需要人工处理", "paused": "已暂停", "cancelled": "已取消",
     "unrelated": "与软件无关", "pending_acceptance": "待验收",
@@ -16,8 +16,20 @@ STATUS_TEXT = {
 
 DIM_LABEL = {"requirement_fit": "需求符合度", "architecture": "架构一致性", "change_scope": "改动范围", "risk": "风险",
              "testability": "可测试性"}        # order and keys as steps.SCORE_DIMS / prompts/review.md
+# The two reviews of the proposals (review_a, review_b) and the name each goes by in the data: the agent that writes it
+# unless another one is chosen on the page 模型设置; who really wrote it is in the review itself (`agent`)
 REVIEWERS = (("by_agent1", "agent1"), ("by_agent2", "agent2"))
 PARAGRAPH = 2 * chr(10)
+
+
+def reviewer_names(r: dict[str, Any], names: dict[str, str] | None = None) -> dict[str, str]:
+    """REVIEWERS' name -> who wrote that review, as shown to a person (`names`: agent -> product); told apart by their
+    number when both read the same."""
+    who = {slot: ((r.get("reviews") or {}).get(key) or {}).get("agent") or slot for key, slot in REVIEWERS}
+    out = {slot: (names or {}).get(a, a) for slot, a in who.items()}
+    if len(set(out.values())) == 1:
+        out = {slot: f"{name}（评审 {i}）" for i, (slot, name) in enumerate(out.items(), 1)}
+    return out
 
 
 def recommend_reason(review: dict[str, Any]) -> str:
@@ -68,7 +80,7 @@ def divergence_lines(r: dict[str, Any], names: dict[str, str] | None = None) -> 
     d = divergence(r)
     if not d:
         return []
-    names = names or {}
+    names = reviewer_names(r, names)
     out = ["", "评审分歧（双方推荐不一致）："]
     for s in d["sides"]:
         t = s["totals"]
@@ -105,12 +117,13 @@ def review_lines(r: dict[str, Any]) -> list[str]:
                 from orchestrator.steps import software_text
                 out.append(f"  软件相关性：{software_text(False, d.get('software_reason', ''))}")
             out.append(f"  全文：{d.get('file', '')}")
-    for key, who in (("by_agent1", "agent1"), ("by_agent2", "agent2")):
+    who_is = reviewer_names(r)
+    for key, slot in REVIEWERS:
         v = r["reviews"].get(key)
         if not v:
             continue
         t = v.get("totals", {})
-        out += ["", f"{who} 评审：推荐 {v.get('recommend')}（A {t.get('A')} 分 / B {t.get('B')} 分，满分 50）"]
+        out += ["", f"{who_is[slot]} 评审：推荐 {v.get('recommend')}（A {t.get('A')} 分 / B {t.get('B')} 分，满分 50）"]
         out += [f"  - 必须处理：{m}" for m in v.get("must_fix", [])]
         if v.get("software_opinion"):
             out.append(f"  对\"与软件无关\"的意见：{v['software_opinion']}")

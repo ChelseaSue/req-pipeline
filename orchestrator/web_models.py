@@ -1,15 +1,19 @@
-"""模型设置 (/models, user request 2026-12-27): the model and the reasoning effort of agent1 / agent2 for every stage of every
-kind of task, and bringing the installed CLIs up to the versions inside the VS Code extensions. Rules: models.py and
+"""模型设置 (/models, user request 2026-12-27): which agent runs every stage of every kind of task, with which model and
+reasoning effort, and bringing the installed CLIs up to the versions inside the VS Code extensions. Rules: models.py and
 cli_update.py; this file only draws them."""
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from orchestrator import cli_update as cu
+from orchestrator import code_review
 from orchestrator import models as md
 
 AGENTS = ("agent1", "agent2")
-ROLE = {"agent1": "设计方案 A、评审、写文档、编码", "agent2": "设计方案 B、评审、SWDD 与各类测试"}
+REVIEW_HINT = {"dev": "代码评审：写完代码后自动进行，有必须修改的问题就退回编码；最后一列是检查强度。",
+               "integrate": "代码评审：代替 SWDD 更新和单元测试，只看合并后代码变了的模块，不能关闭；最后一列是检查强度。"}
+LEVEL_HINT = "强度越高，查得越广，不确定的问题也越多，更慢、更费额度。"
 
 
 def used_models(runs: list[dict[str, Any]], label_of: Any, names: dict[str, str]) -> list[tuple[str, str]]:
@@ -39,22 +43,36 @@ def register_models_page(backend: Any, w: Any) -> None:
         # after the CLIs have answered: the frame's timers would send the page off before it is complete
         top = w.frame("模型设置", "/models")
         saved = cfg["models"]
-        st: dict[str, Any] = {"set": {g: {n: dict(md.chosen(cfg, g, n, cli.get(a, ""))) for n, a in
-                                          ([(a, a) for a in agents] if g == "agents" else
-                                           [(s.key, s.agent) for s in md.STAGES.values() if s.agent in agents])}
-                                      for g in ("agents", "stages")}, "dirty": False,
+        st: dict[str, Any] = {"who": {k: md.agent_for(cfg, k) or md.OFF for k in md.STAGES}, "dirty": False,
                               "latest": bool(saved.get("latest")), "latest_saved": bool(saved.get("latest"))}
+        st["set"] = {"agents": {a: dict(md.chosen(cfg, "agents", a, cli[a])) for a in agents},
+                     "stages": {k: {f: v for f, v in md.chosen(cfg, "stages", k, cli.get(a, "")).items() if f in ("model", "effort")}
+                                for k, a in st["who"].items()}}
+        st["was"] = dict(st["who"])
+        usual = {k: md.agent_for({**cfg, "models": {}}, k) for k in md.STAGES}       # nothing chosen
+
+        def agent_at(group: str, name: str) -> str:
+            """The agent a setting is for; of a stage that is not done, the one it would be."""
+            who = name if group == "agents" else st["who"][name]
+            return usual[name] if who == md.OFF else who
 
         def settings() -> dict[str, Any]:
-            """The page's choices in the form models.save takes; entries of an agent's other CLI stay as they are."""
-            out = {g: dict(saved.get(g) or {}) for g in ("agents", "stages")}
+            """The page's choices in the form models.save takes; a model chosen for the agent's other CLI stays as it is."""
+            out: dict[str, Any] = {"agents": dict(saved.get("agents") or {}), "stages": {}}
             for g, entries in st["set"].items():
                 for n, v in entries.items():
-                    a = n if g == "agents" else md.STAGES[n].agent
+                    own, was = cli.get(agent_at(g, n), ""), (saved.get(g) or {}).get(n) or {}
                     if v.get("model") or v.get("effort"):
-                        out[g][n] = {"cli": cli[a], **{k: v[k] for k in ("model", "effort") if v.get(k)}}
-                    elif md.chosen(cfg, g, n, cli[a]) or n not in out[g]:
-                        out[g].pop(n, None)
+                        e = {"cli": own, **{k: v[k] for k in ("model", "effort") if v.get(k)}}
+                    elif was.get("cli", own) != own and (g == "agents" or st["who"][n] == st["was"][n]):
+                        e = {k: was[k] for k in ("cli", "model", "effort") if was.get(k)}
+                    else:
+                        e = {}
+                    if g == "stages" and st["who"][n] != usual[n]:
+                        e = {"agent": st["who"][n], **e}
+                    out[g].pop(n, None)
+                    if e:
+                        out[g][n] = e
             return {**out, "latest": st["latest"]}
 
         def spec(agent: str, key: str | None = None, without: bool = False) -> Any:
@@ -69,34 +87,41 @@ def register_models_page(backend: Any, w: Any) -> None:
             m = cat.get(model)
             return "CLI 自己的设置" if not model else m.name if m else md.model_name(model)
 
-        def pick(group: str, name: str, agent: str, field: str, value: str) -> None:
+        def efforts_of(m: Any, key: str | None) -> list[str]:
+            """What the model offers; of a code review the levels /code-review has (its `ultra` is billed separately)."""
+            have = m.efforts if m else list(md.EFFORT_LABEL)
+            return [e for e in have if e in code_review.LEVELS] if md.is_review(key) else list(have)
+
+        def pick(group: str, name: str, field: str, value: str) -> None:
             if quiet["on"]:
                 return
-            e, key = st["set"][group][name], name if group == "stages" else None
+            e, key, agent = st["set"][group][name], name if group == "stages" else None, agent_at(group, name)
             e[field] = value or ""
             if field == "model":                       # an effort the new model does not have cannot stay
                 m = cats[agent].get(spec(agent, key).model)
                 old = e.get("effort")
+                word = "检查强度" if md.is_review(key) else "推理深度"
                 if m and not m.efforts:
                     e["effort"] = md.NO_EFFORT
-                elif m and old and old not in m.efforts:
+                elif m and old and old not in efforts_of(m, key):
                     e["effort"] = ""
                     if old != md.NO_EFFORT:
-                        ui.notify(f"{m.name} 没有推理深度「{effort_text(old)}」，已改为「"
+                        ui.notify(f"{m.name} 没有{word}「{effort_text(old)}」，已改为「"
                                   f"{effort_text(spec(agent, key).effort or '')}」，请按需重选", type="warning")
             changed()
 
-        cells: dict[tuple[str, str], tuple[str, Any, Any]] = {}      # (group, name) -> agent, model select, effort select
+        cells: dict[tuple[str, str], tuple[Any, Any]] = {}           # (group, name) -> model select, effort select
         quiet = {"on": False}                          # selects being brought up to date, not used by a person
 
-        def options(group: str, name: str, agent: str) -> list[tuple[dict[str, str], str]]:
+        def options(group: str, name: str) -> list[tuple[dict[str, str], str]]:
             """(options, value) of the model and the effort select of one place now. A stage can follow the default: ""
             is that choice, with what it means. An agent's default has nothing on the page to follow: one never chosen
             shows the value in use (projects.yaml or built in), and stays unsaved until a person picks another."""
+            agent = agent_at(group, name)
             cat, e, key = cats[agent], st["set"][group][name], name if group == "stages" else None
             base, now = spec(agent, key, without=True), spec(agent, key)
             m = cat.get(now.model)
-            efforts = m.efforts if m else list(md.EFFORT_LABEL)
+            efforts = efforts_of(m, key)
             # an alias (opus) names a model that is listed anyway: shown only where one is already set
             opts = {x.id: x.name + ("（即将停用）" if x.retiring else "") for x in cat.models if not x.alias}
             eopts = {x: effort_text(x) for x in efforts}
@@ -116,25 +141,49 @@ def register_models_page(backend: Any, w: Any) -> None:
                 eopts[md.NO_EFFORT] = "不指定"
             if effort not in eopts:
                 eopts[effort] = f"{effort_text(effort)}（该型号不支持）"
+            if md.is_review(key):
+                if eopts.get(md.NO_EFFORT):              # the command still takes a level
+                    eopts[md.NO_EFFORT] = f"{effort_text(code_review.DEFAULT_LEVEL)}（该型号固定）"
+                eopts = {k: f"强度{t}" if t.startswith("默认") else f"强度：{t}" for k, t in eopts.items()}
             return [(opts, model), (eopts, effort)]
 
-        def selects(group: str, name: str, agent: str) -> None:
-            """Model and effort of one agent in one place (its default, or a stage)."""
-            (opts, model), (eopts, effort) = options(group, name, agent)
-            with ui.element("div").classes("wb-mset-pick"):
-                sm = ui.select(opts, value=model, on_change=lambda ev: pick(
-                    group, name, agent, "model", ev.value)).props("outlined dense options-dense")
-                se = ui.select(eopts, value=effort, on_change=lambda ev: pick(
-                    group, name, agent, "effort", ev.value)).props("outlined dense options-dense")
-            sm.set_enabled(not st["latest"])
-            cells[group, name] = (agent, sm, se)
+        def enable(name: str, sm: Any, se: Any) -> None:
+            on = st["who"].get(name) != md.OFF
+            sm.set_enabled(on and not st["latest"])
+            se.set_enabled(on)
+
+        def run_by(name: str, who: str) -> None:
+            """Another agent for this stage: the model chosen for the one before does not go with it."""
+            if quiet["on"]:
+                return
+            st["who"][name], st["set"]["stages"][name] = who, {}
+            changed()
+
+        whos: dict[str, Any] = {}                      # stage -> its agent select
+
+        def agent_select(name: str) -> None:
+            opts = {a: f"{a} · {names.get(a, a)}" for a in agents}
+            if name in md.CAN_SKIP:
+                opts[md.OFF] = "不评审"
+            whos[name] = ui.select(opts, value=st["who"][name], on_change=lambda ev: run_by(name, ev.value)
+                                   ).props("outlined dense options-dense")
+
+        def selects(group: str, name: str, cell: Any) -> None:
+            """Model and effort of one place (an agent's default, or a stage), each in its own `cell`."""
+            made = []
+            for field, (opts, value) in zip(("model", "effort"), options(group, name)):
+                with cell():
+                    made.append(ui.select(opts, value=value, on_change=lambda ev, f=field: pick(group, name, f, ev.value)
+                                          ).props("outlined dense options-dense"))
+            cells[group, name] = (made[0], made[1])
+            enable(name, *made)
             grey(group, name)
 
         def grey(group: str, name: str) -> None:
             """A stage that follows the default is drawn lighter than one with its own choice."""
             if group == "agents":
                 return
-            for field, sel in zip(("model", "effort"), cells[group, name][1:]):
+            for field, sel in zip(("model", "effort"), cells[group, name]):
                 sel.classes(remove="wb-unset") if st["set"][group][name].get(field) else sel.classes(add="wb-unset")
 
         def changed(dirty: bool = True) -> None:
@@ -142,16 +191,17 @@ def register_models_page(backend: Any, w: Any) -> None:
             not redrawn, it would jump away from the row just changed."""
             quiet["on"] = True
             try:
-                for (group, name), (agent, sm, se) in cells.items():
-                    for sel, (opts, value) in zip((sm, se), options(group, name, agent)):
+                for (group, name), (sm, se) in cells.items():
+                    for sel, (opts, value) in zip((sm, se), options(group, name)):
                         if sel.options != opts or sel.value != value:
                             sel.set_options(opts, value=value)
-                    sm.set_enabled(not st["latest"])
+                    enable(name, sm, se)
                     grey(group, name)
             finally:
                 quiet["on"] = False
             st["dirty"] = st["dirty"] or dirty
             hints.refresh()
+            pairs.refresh()
             foot.refresh()
 
         # ---------------------------------------------------------- the CLIs
@@ -253,11 +303,19 @@ def register_models_page(backend: Any, w: Any) -> None:
                         f"{md.model_name(h.old)} → {md.model_name(h.new)}",
                         ["会改下面这些设置，保存后生效：", "\n".join(f"· {i}" for i in x)], "换成新版", lambda: swap_model(h)))
 
+        @ui.refreshable
+        def pairs() -> None:
+            """Why it cannot be saved now, seen before 保存设置 is pressed."""
+            if len(agents) > 1:
+                for p in md.same_agent(settings()):
+                    ui.label(f"{md.pair_text(p)}，否则不能保存。").classes("wb-small wb-warn")
+
         def adopt(new: dict[str, Any]) -> None:
             for g in ("agents", "stages"):
                 for n in st["set"][g]:
-                    if (new[g].get(n) or {}).get("cli") == cli.get(n if g == "agents" else md.STAGES[n].agent):
-                        st["set"][g][n] = {k: v for k, v in new[g][n].items() if k != "cli"}
+                    e = new[g].get(n) or {}
+                    if e.get("cli") == cli.get(agent_at(g, n)):
+                        st["set"][g][n] = {k: e[k] for k in ("model", "effort") if e.get(k)}
             changed()
 
         def swap_model(h: Any) -> None:
@@ -283,32 +341,27 @@ def register_models_page(backend: Any, w: Any) -> None:
                     with ui.element("div").classes("w-full wb-fields").style(
                             "grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))"):
                         for a in agents:
-                            with w.labeled(f"{a} · {names.get(a, a)}", hint=ROLE[a]):
-                                selects("agents", a, a)
-            for title, table in md.BOARDS.values():
-                rows = [(label, {a: s for a, s in who.items() if a in agents}) for label, who in table]
-                here = [a for a in agents if any(a in who for _, who in rows)]
+                            with w.labeled(f"{a} · {names.get(a, a)}"), ui.element("div").classes("wb-mset-pick"):
+                                selects("agents", a, contextlib.nullcontext)
+            for board, (title, table) in md.BOARDS.items():
                 with w.card("gap-3"):
                     ui.label(title).classes("wb-h2")
                     with ui.element("table").classes("wb-table wb-mset"):
                         with ui.element("tr"):
-                            for text in ("阶段", *(f"{a} · {names.get(a, a)}" for a in here)):
+                            for text in ("阶段", "执行 agent", "型号", "推理深度"):
                                 with ui.element("th"):
                                     ui.label(text)
-                            if len(here) == 1:           # same column widths in every table
-                                ui.element("th")
-                        for label, who in rows:
+                        for stage in table:
                             with ui.element("tr"):
                                 with ui.element("td"):
-                                    ui.label(label).classes("font-bold wb-nowrap")
-                                for a in here:
-                                    with ui.element("td"):
-                                        if a in who:
-                                            selects("stages", who[a].key, a)
-                                        else:
-                                            ui.label("—").classes("wb-muted")
-                                if len(here) == 1:
-                                    ui.element("td")
+                                    ui.label(stage.label).classes("font-bold")
+                                with ui.element("td"):
+                                    agent_select(stage.key)
+                                selects("stages", stage.key, lambda: ui.element("td"))
+                    if board == "dev":
+                        pairs()
+                    if board in REVIEW_HINT:
+                        ui.label(REVIEW_HINT[board] + LEVEL_HINT).classes("wb-small")
 
         def save() -> None:
             new = settings()
@@ -327,6 +380,8 @@ def register_models_page(backend: Any, w: Any) -> None:
                     st["set"][g][n] = {}
             st["latest"], quiet["on"] = False, True          # the box is brought up to date, not used by a person
             latest_box[0].value = False
+            for n, sel in whos.items():
+                st["who"][n] = sel.value = usual[n]
             changed()
 
         @ui.refreshable

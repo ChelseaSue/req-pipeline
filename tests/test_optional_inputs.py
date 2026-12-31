@@ -116,7 +116,7 @@ def test_environment_failure_gets_one_build_setup_then_a_person_then_works_after
     wf.approve(rid, "B", "同意")
     until(wf, store, rid, "blocked")
     req = store.load(rid)
-    assert [r["step"] for r in req["runs"]][-4:] == ["develop", "build_check", "build_setup", "build_check"]
+    assert [r["step"] for r in req["runs"]][-5:] == ["develop", "code_review", "build_check", "build_setup", "build_check"]
     assert "编译适配后仍未解决" in req["block_reason"] and "恢复到「编译适配」" in req["block_reason"]
     assert req["counters"]["build_fail"] == 0                              # not the code's fault
     bs = next(c for c in runner.calls if c["step"] == "build_setup")
@@ -202,7 +202,7 @@ def test_configured_build_command_may_be_run_by_develop(env, repo):
     runner.results["develop"] = develop_with()
     to_approval(wf)
     wf.approve(rid, "B", "同意")
-    wf.tick(); wf.tick()
+    wf.tick(); wf.tick(); wf.tick()
     assert store.load(rid)["status"] == "build_check"                     # a command exists: no 编译适配
     dev = next(c for c in runner.calls if c["step"] == "develop")
     assert "Bash(echo ok)" in dev["policy"].allowed_tools and "不要为了让编译通过去修改工程配置" in dev["prompt"]
