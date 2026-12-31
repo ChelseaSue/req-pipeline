@@ -208,7 +208,9 @@ def register_design_pages(backend: Any, w: Any) -> None:
         # folders, read-only here; an older task made for any folder is matched to a project by its root
         own_project = (base or {}).get("project") or (backend.project_by_repo(base["root"]) if base and base.get("root")
                                                        else "") or ""
-        pname = w.page_project(own_project)
+        filled = w.kept({x: base.get(x) for x in ("title", "inputs", "decisions", "note", "trace", "prefix", "version")} if base
+                   else None)
+        pname = w.page_project(filled.project or own_project)
         cur = backend.cfg()["projects"].get(pname or "") or {}
         st: dict[str, Any] = {
             "root": base["root"] if base else "", "title": base["title"] if base else "",
@@ -231,6 +233,11 @@ def register_design_pages(backend: Any, w: Any) -> None:
         # how a missing optional file is handled, and 补充说明 (an older task's scope decisions are read into it)
         st["decisions"] = {k: v for k, v in ((base or {}).get("decisions") or {}).items() if k not in dz.OLD_DECISIONS}
         st["note"] = dz.task_note(base) if base else ""
+        old = (filled.take(pname or "", cur) or {}).get("st")
+        if old:                                           # 返回: as it was left; what 项目信息 gives is read again
+            st = {**old, "root": st["root"], "ids": st["ids"], "busy": False}
+        filled.hold(st=st)
+        note_label: dict[str, Any] = {}                   # the line beside the inputs' title (not kept: a widget)
         submit_text = "保存并入队" if editing else "提交并入队"
         sending: dict[str, Any] = {}                      # 提交并入队 runs once (w.submit_button)
 
@@ -268,7 +275,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
             st["busy"] = True
             inputs_table.refresh()
             res = await run.io_bound(dz.scan, kind, st["root"], cur)
-            st["busy"], st["error"], st["autosar"] = False, res["error"], res["autosar"]
+            st["busy"], st["error"], st["autosar"], st["scanned"] = False, res["error"], res["autosar"], True
+            st["vendor"] = res.get("vendor") or {}
             st["inputs"] = dz.merge_scan(st["inputs"], res["inputs"], res.get("notes"))
             bind()                                    # the SRS / SAD rows: 项目信息's, not what the scan found
             for key, path in dz.remembered_templates(backend.home).items():   # company forms live outside the project
@@ -387,6 +395,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                                    ids=st["ids"], version=st["version"], **extra)
                 t["targets"] = st["targets"]
                 store().save(t)
+            filled.done()
             try:
                 flow().confirm(t["id"], decisions)
             except dz.ActionError as e:               # e.g. a file removed meanwhile: the task stays a draft
@@ -554,7 +563,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
 
         def input_note(n: Any) -> None:
             """What is left to do, beside the title 输入文档."""
-            label = st.get("input_note")
+            label = note_label.get("it")
             if label is None:
                 return
             label.text = "" if n == "" else f"{n} 项需要你处理" if n else "已就绪"
@@ -634,21 +643,24 @@ def register_design_pages(backend: Any, w: Any) -> None:
             if n:
                 w.chip(f"已选 {n} 个", "blue")
             else:
-                w.chip(f"识别到 {len(cands)} 个，请选择" if cands else "缺少必需", "amber" if cands else "red")
+                w.chip("待选择" if cands else "缺少必需", "amber" if cands else "red")
 
         def pick_row(key: str, spec: dict[str, Any], row: dict[str, Any], paths: list[str], cands: list[str],
                      required_: bool) -> None:
-            """软件详细设计's modules: a multiple choice of the module folders found, plus 添加目录."""
-            opts = {c: rel(c) for c in dict.fromkeys(cands + paths)}
-            w.item(spec["label"], required=required_, hint=spec.get("hint", ""), chip_=None,
-                   summary=(lambda: (ui.select(opts, multiple=True, value=paths, with_input=True,
-                                               on_change=lambda e, k=key: set_picked(k, e.value)).props(
-                       'outlined dense use-chips placeholder="选择模块"').classes("w-full").on("popup-hide", lambda: inputs_table.refresh()),
-                                     pick_chip(key))) if opts else
-                   "没有识别到模块，可以手动添加模块目录", todo=not paths,
-                   actions=[("添加目录", lambda _=None, k=key: pick_input(k, add=True))])
+            """软件详细设计's modules: a multiple choice of the module folders found, plus 添加目录 and 清空."""
+            vendor = st.get("vendor") or {}
+            listed = dict.fromkeys(cands + paths + (list(vendor) if st.get("show_vendor") else []))
+            w.module_row(spec["label"], {c: rel(c) for c in listed}, paths, required=required_, hint=spec.get("hint", ""),
+                         vendor=vendor, shown=bool(st.get("show_vendor")),
+                         show=lambda on: (st.update(show_vendor=on), inputs_table.refresh()),
+                         picked=lambda v, k=key: set_picked(k, v), state=lambda k=key: pick_chip(k),
+                         add=lambda _=None, k=key: pick_input(k, add=True),
+                         clear=lambda _=None, k=key: (set_picked(k, []), inputs_table.refresh()),
+                         closed=lambda: inputs_table.refresh())
 
-        scanned = any(k not in dz.PROJECT_INPUTS for k in st["inputs"])     # before bind() adds the 项目信息 rows
+        scanned = any(x not in dz.PROJECT_INPUTS for x in st["inputs"])     # before bind() adds the 项目信息 rows
+        if old:                                       # 返回: left before the scan ended, or 项目信息 changed since
+            scanned = bool(base or st.get("scanned")) and not (filled.changed and not base)
         bind()
         skills = " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(kind))
         back_to = f"/design/{base['id']}" if base else ""
@@ -734,7 +746,7 @@ def register_design_pages(backend: Any, w: Any) -> None:
                     "模块按模块根目录识别（项目信息里设置，没设置时自动识别），每个模块单独生成一份 SWDD" if kind == "swdd" else
                     "自动识别仅用本地脚本，也可以直接选择文件；没找到的可选资料逐行选择处理方式。内容相同的副本只算一份，"
                     "评审检查单不采用；同一份文档有几个版本时由你选")) as part:
-                st["input_note"] = part.note
+                note_label["it"] = part.note
                 with part.head:
                     w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
                 inputs_table()

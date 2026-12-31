@@ -992,7 +992,7 @@ class AgentSteps:
         work = "详细设计更新" if swdd_only else "单元验证"
         modules = req.get("changed_modules") or []
         if not modules:
-            msg = f"本次没有改动任何模块（只改了模块根目录下的单独文件或文档），跳过{work}"
+            msg = f"本次没有改动任何模块（只改了文档、模块根目录下的单独文件，或供应商、工具生成的代码），跳过{work}"
             roots = projects.module_roots(p, wt, "HEAD")
             if wt.is_dir() and not projects.modules_under(wt, req["feature_branch"], roots):     # say it: nothing is ever verified
                 msg = (f"没有识别到模块（模块根目录{'（' + '、'.join(roots) + '）下没有模块文件夹' if roots else '没有设置，也没有识别到'}），"

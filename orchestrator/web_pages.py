@@ -101,7 +101,7 @@ def register_pages(backend: Any) -> None:
         ui.page_title(f"{title} · 软件研发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
-        ui.add_body_html(LOG_SCRIPT + KEEP_SCRIPT + ONLINE_SCRIPT)
+        ui.add_body_html(LOG_SCRIPT + KEEP_SCRIPT + ONLINE_SCRIPT + HISTORY_SCRIPT)
         block = next((b for b, tabs in BLOCK_TABS.items() if any(t == active for _, t in tabs)), "tasks")
         # no value: open on wide screens, folded behind the ☰ button below 900 px
         with ui.left_drawer(fixed=True).props("width=224 breakpoint=900 bordered").classes(
@@ -128,6 +128,13 @@ def register_pages(backend: Any) -> None:
                 dot = ui.badge().props("floating rounded color=orange")       # the notice is out of sight in a folded bar
                 dot.set_visibility(backend.code_changed())
                 marks.append(dot)
+            # the workbench window has no browser bar (user request 2026-12-31); done in the page, without the server
+            with ui.row().classes("wb-history items-center no-wrap gap-0"):
+                for icon, tip, name, go in (("arrow_back", "返回上一页", "back", "back"),
+                                            ("arrow_forward", "前进到下一页", "forward", "forward")):
+                    with ui.button(icon=icon).props(f'flat round aria-label="{tip}"').classes(f"wb-{name}").on(
+                            "click", js_handler=f"() => history.{go}()"):
+                        ui.tooltip(tip)
             with ui.row().classes("wb-nav items-center no-wrap gap-0"):
                 for text, target in BLOCK_TABS[block]:
                     ui.link(text, target).classes("active" if target == active else "")
@@ -149,8 +156,19 @@ def register_pages(backend: Any) -> None:
         """Reload a new-task page for another project (?project= of the address), keeping its other choices; the
         next new task starts with it too."""
         backend.use_project(name)
-        ui.run_javascript("const u = new URL(location.href); u.searchParams.set('project', %s); "
+        ui.run_javascript("const u = new URL(location.href); u.searchParams.set('project', %s); u.searchParams.delete('keep'); "
                           "location.href = u.toString();" % json.dumps(name))
+
+    def kept(stamp: Any = None) -> Any:
+        """What was filled in on this 新建 page (web_keep.py): its id goes into the address, so 返回 finds it again."""
+        req = ui.context.client.request
+        q = dict(req.query_params)
+        kid = q.pop("keep", "")
+        page_ = backend.keeper.open(kid, f"{req.url.path}?{urlencode(sorted(q.items()))}", stamp)
+        if page_.id != kid:
+            ui.add_body_html("<script>(()=>{const u=new URL(location.href);u.searchParams.set('keep','%s');"
+                             "history.replaceState(history.state,'',u)})()</script>" % page_.id)
+        return page_
 
     def page_project(own: str = "") -> str | None:
         """The project a new-task page works on: ?project= of the address, else the task's own (修改配置), else the
@@ -273,7 +291,7 @@ def register_pages(backend: Any) -> None:
                       ).props("unelevated no-caps").classes(f"wb-{kind}")
         return b
 
-    from orchestrator.web_layout import KEEP_SCRIPT, LOG_SCRIPT, ONLINE_SCRIPT, register_layout
+    from orchestrator.web_layout import HISTORY_SCRIPT, KEEP_SCRIPT, LOG_SCRIPT, ONLINE_SCRIPT, register_layout
     layout = register_layout(ui, chip, btn, lambda *a: banner(*a))
     help_icon, step, tile, action_bar = (layout[k] for k in ("help_icon", "step", "tile", "action_bar"))
     submit_button, activity_log, stop_reason = layout["submit_button"], layout["activity_log"], layout["stop_reason"]
@@ -502,9 +520,10 @@ def register_pages(backend: Any) -> None:
         return {k: str(w.value or "") for k, w in widgets.items() if w.box.visible}
 
     def attachment_box(f: dict[str, Any], existing: list[dict[str, Any]] | None = None,
-                       label: bool = True) -> list[tuple[str, bytes]]:
-        """Attachments: drop / pick several files, or paste screenshots anywhere on the page (Ctrl+V)."""
-        files: list[tuple[str, bytes]] = []
+                       label: bool = True, files: list[tuple[str, bytes]] | None = None) -> list[tuple[str, bytes]]:
+        """Attachments: drop / pick several files, or paste screenshots anywhere on the page (Ctrl+V). `files`: those
+        added before the page was left."""
+        files = files if files is not None else []
         names = "、".join(a["name"] for a in existing or [])
         if label:
             ui.label(f["label"] + (f" · {names}" if names else "")).classes("wb-label")
@@ -743,7 +762,9 @@ def register_pages(backend: Any) -> None:
         kind = kind if kind in KIND_LABEL else "requirement"
         tab = tab if tab in ("single", "batch") else "single"
         frame("新建任务", "/new")
-        project = page_project()
+        filled = kept()
+        project = page_project(filled.project)
+        old = filled.take(project or "", backend.cfg()["projects"].get(project or "")) or {}
         problems = backend.project_problems(project) if project else ["未设置工程"]
         keep = f"&{urlencode({'project': project})}" if project else ""
         with page("form"):
@@ -756,9 +777,9 @@ def register_pages(backend: Any) -> None:
                             else "；".join(problems), "amber"):
                     btn("项目信息", lambda: ui.navigate.to("/project"))
             if tab == "single":
-                single_form(kind, project, bool(problems))
+                single_form(kind, project, bool(problems), filled, old)
             else:
-                batch_form(kind, project, bool(problems))
+                batch_form(kind, project, bool(problems), filled, old)
 
     def type_toggle(options: dict[str, str], value: str, on_change: Any) -> None:
         with ui.row().classes("gap-3 no-wrap"):
@@ -766,7 +787,9 @@ def register_pages(backend: Any) -> None:
                 b = btn(text, lambda _=None, k=key: on_change(k), "soft" if key == value else "outline")
                 b.style("min-width:130px")
 
-    def single_form(kind: str, project: str | None, blocked: bool) -> None:
+    def single_form(kind: str, project: str | None, blocked: bool, filled: Any, old: dict[str, Any]) -> None:
+        """`old`: what was filled in before the page was left (kept)."""
+        typed = old.get("typed") or {}
         fields = backend.fields(kind)
         id_field = next((f for f in fields if f["key"] == "source_req_id"), None)
         id_w = None
@@ -779,20 +802,33 @@ def register_pages(backend: Any) -> None:
                                 lambda k: ui.navigate.to(f"/new?tab=single&kind={k}" + (
                                     f"&{urlencode({'project': project})}" if project else "")))
                 with labeled("标题", "w-full"):
-                    title = ui.input(placeholder="留空时取" + ("问题现象" if kind == "bug" else "描述") + "的第一句"
-                                     ).props("outlined dense").classes("w-full")
+                    title = ui.input(placeholder="留空时取" + ("问题现象" if kind == "bug" else "描述") + "的第一句",
+                                     value=typed.get("title", "")).props("outlined dense").classes("w-full")
                 if id_field:
                     with labeled(id_field["label"].replace("ID", " ID"), "w-full"):
-                        id_w = ui.input().props("outlined dense").classes("w-full")
+                        id_w = ui.input(value=typed.get("id", "")).props("outlined dense").classes("w-full")
         with step("问题内容" if kind == "bug" else "需求内容"):
-            widgets = field_widgets([f for f in fields if f["key"] != "source_req_id"], kind)
+            widgets = field_widgets([f for f in fields if f["key"] != "source_req_id"], kind, typed.get("fields"))
+            for key, v in (typed.get("fields") or {}).items():       # emptied by hand: not the default again
+                if not v and key in widgets:
+                    widgets[key].value = v
         files: list[tuple[str, bytes]] = []
         att = next((f for f in fields if f["type"] == "attachments"), None)
         if att:
             with step("附件"), ui.column().classes("w-full gap-3"):
-                files = attachment_box(att, label=False)
+                files = attachment_box(att, label=False, files=old.get("files"))
         with step("跳过的流程"):
-            skip = skip_box(label="")
+            skip = skip_box(old.get("skip"), label="")
+        now: dict[str, Any] = {"typed": {}, "skip": []}
+
+        def note(*_: Any) -> None:
+            now["typed"].update(title=title.value or "", id=(id_w.value or "") if id_w is not None else "",
+                                fields={key: x.value for key, x in widgets.items()})
+            now["skip"][:] = skip_values(skip)
+        for x in (title, *([id_w] if id_w is not None else []), *widgets.values(), *skip.values()):
+            x.on_value_change(note)
+        note()
+        filled.hold(files=files, **now)
 
         def submit() -> bool:
             values = field_values(widgets)
@@ -803,6 +839,7 @@ def register_pages(backend: Any) -> None:
             if not rid:
                 ui.notify("不能提交：" + "；".join(check.errors), type="negative", multi_line=True)
                 return False
+            filled.done()
             ui.notify(f"已提交 {rid}，已加入队列", type="positive")
             for w in check.warnings[:-1]:
                 ui.notify(w, type="warning")
@@ -814,9 +851,9 @@ def register_pages(backend: Any) -> None:
             ui.space()
             submit_button("提交并入队", submit, {}, not blocked)
 
-    def batch_form(kind: str, project: str | None, blocked: bool) -> None:
+    def batch_form(kind: str, project: str | None, blocked: bool, filled: Any, old: dict[str, Any]) -> None:
         label = KIND_LABEL[kind]
-        state: dict[str, Any] = {"rows": [], "chosen": set(), "file": "", "problems": []}
+        state: dict[str, Any] = old.get("state") or {"rows": [], "chosen": set(), "file": "", "problems": []}
         sending: dict[str, Any] = {}
         with step("任务") as part:
             with part.head:
@@ -831,7 +868,11 @@ def register_pages(backend: Any) -> None:
             if any(f["type"] == "attachments" for f in backend.fields(kind)):
                 ui.label(f"表格导入不含附件：需要带截图、文件等附件的{label}，请用「单条录入」提交。").classes("wb-muted")
         with step("跳过的流程", help="这里的跳过设置对本次导入的全部条目生效。"):
-            skip = skip_box(label="")
+            skip = skip_box(old.get("skip"), label="")
+        skipped = skip_values(skip)
+        for x in skip.values():
+            x.on_value_change(lambda _: skipped.__setitem__(slice(None), skip_values(skip)))
+        filled.hold(state=state, skip=skipped)
 
         async def on_upload(e: Any) -> None:
             data = await e.file.read()
@@ -912,6 +953,7 @@ def register_pages(backend: Any) -> None:
             if not created:
                 ui.notify(f"没有导入任何{label}：" + "；".join(messages), type="negative", multi_line=True)
                 return False
+            filled.done()
             ui.notify(f"已导入 {len(created)} 条：{', '.join(created)}，已按表格顺序入队", type="positive", multi_line=True)
             for m in messages[:-1]:
                 ui.notify(m, type="warning", multi_line=True)
@@ -2527,7 +2569,7 @@ def register_pages(backend: Any) -> None:
     blocks = SimpleNamespace(
         frame=frame, page=page, card=card, chip=chip, btn=btn, banner=banner, labeled=labeled, section=section, tabs=tabs,
         confirm_dialog=confirm_dialog, error_box=error_box, dialog_head=dialog_head, native_pick=native_pick,
-        stall_banner=stall_banner, readonly_box=readonly_box, project_picker=project_picker, page_project=page_project,
+        stall_banner=stall_banner, readonly_box=readonly_box, project_picker=project_picker, page_project=page_project, kept=kept,
         attachment_box=attachment_box, models_used=models_used, **layout)
     register_design_pages(backend, blocks)
 

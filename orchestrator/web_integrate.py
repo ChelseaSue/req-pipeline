@@ -72,12 +72,19 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
         # 补充输入后重测: while the task waits for the review, only the map file and the component folders are saved
         inputs_only = bool(editing and editing["status"] == "it_review")
         # the task's project (user request 2026-12-23): the last one used by default, another one from 所属工程
-        name = w.page_project((base or {}).get("project") or "") or ""
+        filled = w.kept({x: base.get(x) for x in ("inputs", "settings")} if base else None)
+        name = w.page_project(filled.project or (base or {}).get("project") or "") or ""
         project = backend.cfg()["projects"].get(name) or {}
         repo = project.get("repo") or ""
         h = backend.home
         inp: dict[str, Any] = dict(base.get("inputs") or {}) if base else {}
         s: dict[str, Any] = dict(base.get("settings") or {}) if base else {}
+        old = filled.take(name, project)
+        if old:                                           # 返回: as it was left; what 项目信息 gives is read again
+            inp, s = old["inp"], old["s"]
+            if not base:
+                s.pop("ids", None)
+        filled.hold(inp=inp, s=s)
         s.setdefault("doc_version", "V0.1")
         s.setdefault("language", vz.remembered(h, "it_language", "zh"))
         s.setdefault("people", (vz.remembered(h, "people", {}) or {}).get(vz.root_key(repo), {}))
@@ -128,7 +135,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             inp["sad"] = iz.project_sad(project, inp)          # 项目信息's SAD, read-only here
             r = row("templates_dir")
             r["candidates"] = res["templates_dir"]
-            if not (r.get("source") == "手动选择" and r.get("paths")):
+            if not (r.get("paths") and (r.get("source") == "手动选择" or old and r["paths"][0] in r["candidates"])):
                 r["paths"], r["source"] = ((res["templates_dir"][:1], "脚本匹配") if len(res["templates_dir"]) == 1
                                            else ([], ""))
             row("map")["candidates"] = res["map"]
@@ -151,8 +158,9 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             st["comp_busy"] = True
             body.refresh()
             model = await run.io_bound(vz.sad_model, h, sad)
-            mods = (st["scan"] or {}).get("modules") or []
-            inp["components"] = vz.match_components(model["components"], mods, inp.get("components"), sad)
+            scan = st["scan"] or {}
+            inp["components"] = vz.match_components(model["components"], scan.get("modules") or [], inp.get("components"),
+                                                    sad, scan.get("vendor"))
             st["comp_error"], st["comp_busy"] = model.get("error", ""), False
 
         async def do_preview() -> None:
@@ -182,18 +190,18 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 inp[key] = Path(chosen).as_posix()
                 body.refresh()
 
-        async def pick_component_dir(short: str) -> None:
+        async def pick_component_dir(short: str, add: bool = False) -> None:
             chosen = await w.native_pick(folder_picker.pick_folder, f"选择组件 {short} 的源码目录", repo or None)
             if chosen:
                 for c in inp.get("components") or []:
                     if c["short"] == short:
-                        c.update(dir=Path(chosen).as_posix(), source="手动选择")
+                        vz.choose_dir(c, chosen, add)
                 body.refresh()
 
         def set_out_of_scope(short: str, on: bool) -> None:
             for c in inp.get("components") or []:
                 if c["short"] == short:
-                    c.update(dir="" if on else c.get("dir", ""), source="不在范围" if on else "")
+                    vz.set_scope(c, not on)
             body.refresh()
 
         def move(ref: str, d: int) -> None:
@@ -231,6 +239,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
             title = f"{name} {s.get('version', '')} 软件集成".strip()
             if inputs_only:
                 flow().update_draft(editing["id"], inputs=inp)
+                filled.done()
                 ui.notify("已保存目标机 map 和组件对应；回到任务页选择处理方式并提交", type="positive")
                 ui.navigate.to(f"/integrate/{editing['id']}")
                 return True
@@ -238,6 +247,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 t = flow().update_draft(editing["id"], title=title, inputs=inp, settings=s)
             else:
                 t = store().create(title=title, project=name, root=repo, inputs=inp, settings=s)
+            filled.done()
             try:
                 flow().submit(t["id"])
             except ActionError as e:
@@ -435,19 +445,20 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                                         with ui.element("td"):
                                             ui.label(c.get("name") or "—").classes("wb-small")
                                         with ui.element("td"):
-                                            ui.label("、".join(rel(x) for x in [c["dir"], *(c.get("extra_dirs") or [])])
-                                                     if c.get("dir") else ("—" if c.get("source") == "不在范围" else "未匹配")
-                                                     ).classes("wb-small" if c.get("dir") else "wb-muted")
+                                            w.component_dirs(c, rel)
                                         with ui.element("td"):
                                             if c.get("source") == "不在范围":
-                                                w.chip("不在本次范围（打桩）", "grey")
+                                                w.chip(f"{c.get('why') or '不在本次范围'}（打桩）", "grey")
                                             elif c.get("dir"):
                                                 w.chip(c.get("source") or "手动选择", SOURCE_TONE.get(c.get("source"), "blue"))
                                             else:
                                                 w.chip("未匹配", "red")
                                         with ui.element("td"):
                                             with ui.row().classes("gap-1 no-wrap wb-actions"):
-                                                w.btn("选择目录", lambda _=None, sh=c["short"]: pick_component_dir(sh), "link")
+                                                w.btn("更换目录" if c.get("dir") else "选择目录",
+                                                      lambda _=None, sh=c["short"]: pick_component_dir(sh), "link")
+                                                if c.get("dir") and c.get("source") != "不在范围":
+                                                    w.btn("添加目录", lambda _=None, sh=c["short"]: pick_component_dir(sh, True), "link")
                                                 if c.get("source") == "不在范围":
                                                     w.btn("纳入", lambda _=None, sh=c["short"]: set_out_of_scope(sh, False), "link")
                                                 else:

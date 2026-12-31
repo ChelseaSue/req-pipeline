@@ -422,6 +422,23 @@ def test_every_page_builds(server):
     assert "Traceback" not in text, text[-4000:]
 
 
+def test_every_page_can_go_back_and_forward(server):
+    """User request 2026-12-31: the workbench window has no browser bar."""
+    base, ids, _ = server
+    for u in ("/", "/new", "/project", "/models", "/verify/new/ut", f"/req/{ids[0]}"):
+        body = get(base + u)[1]
+        assert "history.back()" in body and "history.forward()" in body and "返回上一页" in body, u
+
+
+def test_a_new_task_page_carries_the_id_of_what_was_filled_in(server):
+    """返回 asks for the same address, id included, and gets the page as it was left (lesson 176)."""
+    base, _, _ = server
+    for u in ("/new", "/new?tab=batch", "/design/new/sad", "/verify/new/ut", "/integrate/new"):
+        kid = re.search(r"set\('keep','([0-9a-f]{16})'\)", get(base + u)[1]).group(1)
+        again = get(base + u + ("&" if "?" in u else "?") + f"keep={kid}")[1]
+        assert "set('keep'" not in again, u                                 # known: the address stays
+
+
 def test_every_page_has_the_four_blocks_and_no_current_project(server):
     """UI v5 frame (2026-12-18): side bar 开发 / 设计 / 验证 / 集成 + 项目信息. The 当前工程 of the top bar was
     removed (user request 2026-12-23): every new task chooses its 所属工程, by default the last one used."""
@@ -467,6 +484,10 @@ def test_the_submit_button_is_at_the_bottom_right(server):
     body = get(base + f"/design/{draft}")[1]
     assert "继续配置" in body and "确认并生成" not in body and "输入缺口确认" not in body
     assert "保存并入队" in get(base + f"/design/new/srs?from={draft}&edit=1")[1]
+    for path in ("/design/new/swdd?from=DS-010&edit=1", "/verify/new/ut?from=UT-001&edit=1"):    # lesson 174
+        body = get(base + path)[1]
+        assert "搜索或选择模块" in body and "添加目录" in body and "清空" in body and "清除搜索文字" in body, path
+    assert "选择详设" in body and "移除" in body                              # each row of the unit test page (lesson 175)
 
 
 def test_new_task_pages_are_roomy_and_the_lists_stay_dense(server):

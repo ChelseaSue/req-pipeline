@@ -116,6 +116,22 @@ def test_a_module_without_swdd_cannot_be_submitted(env):
     assert any("软件单元测试用例模板" in p for p in vz.problems_before_start(t))   # Excel deliverables need the templates
 
 
+def test_a_swdd_chosen_by_hand_is_the_one_the_agent_gets(env):
+    """User request 2026-12-31: 选择详设 on each row, for a module without a match or with the wrong one (lesson 175)."""
+    h, root, store, flow = env
+    t = ut_task(h, store, root, modules=("Can",))
+    own = root / "handover" / "can_design.md"                               # any folder, any name
+    own.parent.mkdir()
+    own.write_text("# Can\n", encoding="utf-8")
+    assert vz.swdd_unusable(own) == ""
+    assert ".md" in vz.swdd_unusable("x/Can_SWDD.docx") and "rendered" in vz.swdd_unusable("x/Can_SWDD.rendered.md")
+    t["inputs"]["swdd"]["Can"] = {"path": own.as_posix(), "candidates": [], "source": "手动选择"}
+    assert not any("SWDD" in p for p in vz.problems_before_start(t))
+    assert vz.build_ut_job(t, "Can", "x", "")["swdd"] == own.as_posix()
+    own.unlink()
+    assert any("模块 Can 的 SWDD 已不存在" in p for p in vz.problems_before_start(t))
+
+
 def test_unit_tests_run_one_agent_per_module_and_read_the_verdict_from_the_files(env):
     h, root, store, flow = env
     t = ut_task(h, store, root, modules=("Diag", "Power"))
@@ -339,6 +355,54 @@ def test_components_named_by_hyphenated_ids_are_matched_through_the_sads_compone
     rows = {r["short"]: (Path(r["dir"]).name if r["dir"] else "", r["source"])
             for r in vz.match_components(model["components"], mods, sad=sad)}
     assert rows == {"C-DIAG": ("Diag", "脚本匹配"), "C-PWR": ("Power", "脚本匹配"), "C-NEW": ("", "")}
+
+
+def test_a_component_gets_every_module_its_sad_names_and_no_supplier_code(tmp_path):
+    """Found on a real project (user question 2026-12-31): components of several folders were 未匹配, a component LIB
+    got a supplier's folder "lib", and folders of the same name in the boot loader were not told apart."""
+    root = tmp_path / "fw"
+    vendor_text = "/* Copyright (c) 2020 Vector Informatik GmbH. All rights reserved. */\nint x;\n"
+    for rel in ("prog/Source/HAL/Store/store.c", "prog/Source/BSW/EepEmu/eep.c", "prog/Source/HAL/Volt/volt.h",
+                "prog/Source/HAL/Volt/SRC/volt.c", "prog/Source/APP/E2E/e2e.c", "prog/Source/HAL/Crc/crc.c",
+                "boot/Source/Crc/crc.c", "prog/Source/BSW/Stack/E2E/lib_e2e.c", "prog/Source/main.c"):
+        write(root / rel, "int x;\n")
+    for rel in ("prog/Source/BSW/Stack/Com/com.c", "prog/Source/BSW/Stack/Dcm/dcm.c", "prog/Source/chip/lib/sdk.c",
+                "prog/Source/BSW/Config/cfg.c"):
+        write(root / rel, vendor_text)
+    found = vz.scan_it(Home(tmp_path / "home"), root)
+    mods, vendor = found["modules"], found["vendor"]
+    assert (root / "prog/Source/HAL").as_posix() in vz.find_modules(root)     # a module; its components are the folders below
+    names = {Path(m).relative_to(root / "prog/Source").as_posix() for m in mods if "/prog/Source/" in m}
+    assert "HAL/Volt" in names and "HAL/Volt/SRC" not in names            # one module, not a second one called SRC
+    assert {Path(v).name for v in vendor} == {"Com", "Dcm", "lib", "Config"} and set(vendor.values()) == {"供应商代码"}
+    sad = write(tmp_path / "SAD.md", "| 组件ID | 组件名 | 职责 |\n|---|---|---|\n| C-NVM | 存储 `Store` `EepEmu` | 读写 |\n"
+                "| C-LIB | 公共库 `Crc` `Filter` | 算法 |\n| C-E2E | 端到端保护 `E2E` | 校验 |\n| C-COM | 协议栈 `Com` `Dcm` | 通信 |\n"
+                "| C-IFC | 接口 `Volt` `Config` | 映射 |\n")
+    comps = [{"short": s, "id": f"C-{s}", "name": ""} for s in ("NVM", "LIB", "E2E", "COM", "IFC")]
+    rows = {r["short"]: r for r in vz.match_components(comps, mods, sad=sad, vendor=vendor)}
+    src = (root / "prog/Source").as_posix()
+    got = {k: [d.replace(src + "/", "") for d in vz.component_dirs(r)] for k, r in rows.items()}
+    assert got == {"NVM": ["HAL/Store", "BSW/EepEmu"], "LIB": ["HAL/Crc"], "E2E": ["APP/E2E"],
+                   "COM": ["BSW/Stack/Com", "BSW/Stack/Dcm"], "IFC": ["HAL/Volt"]}
+    assert rows["LIB"]["missing"] == ["Filter"] and [Path(d).name for d in rows["IFC"]["vendor_dirs"]] == ["Config"]
+    assert rows["COM"]["source"] == "不在范围" and rows["COM"]["why"] == "供应商代码"     # stubbed without a question
+    # a person's choices: kept by a rescan; the automatic ones are judged again
+    vz.set_scope(rows["COM"], True)
+    vz.choose_dir(rows["LIB"], (root / "prog/Source/HAL/Store").as_posix(), add=True)
+    vz.set_scope(rows["E2E"], False)
+    again = {r["short"]: r for r in vz.match_components(comps, mods, list(rows.values()), sad, vendor)}
+    assert again["COM"]["source"] == "手动选择" and len(vz.component_dirs(again["COM"])) == 2
+    assert [Path(d).name for d in vz.component_dirs(again["LIB"])] == ["Crc", "Store"] and again["LIB"]["missing"] == ["Filter"]
+    assert again["E2E"]["source"] == "不在范围" and again["NVM"]["source"] == "脚本匹配"
+    vz.choose_dir(again["LIB"], (root / "boot/Source/Crc").as_posix())                      # 更换目录: only this one
+    assert len(vz.component_dirs(again["LIB"])) == 1 and "missing" not in again["LIB"]
+    # what swit gets: the SRC sub-folder too (it looks for .c files in the folder itself only)
+    task = {"id": "IT-1", "kind": "it", "title": "t", "root": root.as_posix(), "out_dir": (root / "it").as_posix(),
+            "inputs": {"components": list(rows.values())}, "settings": {}}
+    cfg = vz.swit_project(task, {})
+    assert cfg["sources"]["component_dirs"]["IFC"] == ["prog/Source/HAL/Volt", "prog/Source/HAL/Volt/SRC"]
+    job = vz.build_it_job(task, tmp_path / "p.json", "")
+    assert job["modules_without_folder"] == {"LIB": ["Filter"]} and list(job["vendor_dirs"]) == ["IFC"]
 
 
 def test_old_format_templates_are_converted_by_the_workbench_before_the_agent_runs(env):

@@ -30,7 +30,7 @@ from typing import Any, Callable
 from orchestrator import control, gitops, projects, quota
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
-from orchestrator.design import ActionError, doc_names, find_modules, is_output
+from orchestrator.design import LAYOUT, SRC_EXTS, ActionError, code_folders, doc_names, find_modules, is_output, modules_by_origin  # noqa: F401
 from orchestrator.models import run_fields
 from orchestrator.store import _atomic_write, _read, now_iso, safe_filename
 
@@ -146,14 +146,33 @@ def is_swdd_name(name: str) -> bool:
         "software_detailed_design" in n or "swdd" in n or "详细设计" in n)
 
 
-def find_swdd(root: str | Path, module: str, project: dict[str, Any] | None = None) -> list[str]:
+def swdd_unusable(path: str | Path) -> str:
+    """Why a file chosen by hand cannot be a module's SWDD ("" when it can): swuv derives the cases from the flow
+    charts in the Markdown source, which the Word file and the rendered copy have only as pictures."""
+    n = Path(path).name.lower()
+    if n.endswith(".rendered.md"):
+        return "这是转换 Word 用的中间文件，流程图已经变成图片；请选同一目录里不带 .rendered 的 .md 文件"
+    if not n.endswith(".md"):
+        return "单元测试要从 Markdown 版详细设计里读流程图的分支，请选 .md 文件（和 Word 版在同一目录）"
+    return ""
+
+
+def swdd_base(project: dict[str, Any] | None) -> str:
+    """The project's 软件详细设计 folder in its working copy ("" without a project). Asks git when the setting is empty:
+    ask once for all modules, not once each (lesson 174)."""
+    if not (project and project.get("repo")):
+        return ""
+    return projects.abs_dir(project, projects.swdd_dir(project, project["repo"], project.get("target_branch") or ""))
+
+
+def find_swdd(root: str | Path, module: str, project: dict[str, Any] | None = None, base: str = "") -> list[str]:
     """SWDD candidates of a module. With the project: only <软件详细设计目录>/<模块>/ of 项目信息 (user request
-    2026-12-23). Without (a folder that is no registered project): <root>/aspice/swe.3/<模块>/ first, then the
-    module's folder under any folder named swdd."""
+    2026-12-23); `base`: that folder when the caller has it already (swdd_base). Without (a folder that is no
+    registered project): <root>/aspice/swe.3/<模块>/ first, then the module's folder under any folder named swdd."""
     root = Path(root)
     hits: list[Path] = []
     if project and project.get("repo"):
-        d = Path(projects.abs_dir(project, projects.swdd_dir(project, project["repo"], project.get("target_branch") or ""))) / module
+        d = Path(base or swdd_base(project)) / module
         return sorted(p.as_posix() for p in d.glob("*.md") if is_swdd_name(p.name)) if d.is_dir() else []
     d = root / SWDD_OUT / module
     if d.is_dir():
@@ -206,12 +225,14 @@ def scan_ut(h: Home, root: str | Path, project: dict[str, Any] | None = None) ->
         return res
     own = bool(project and project.get("repo") and projects.same_path(project["repo"], root))
     try:
-        res["modules"] = find_modules(root, (project or {}).get("module_roots") if own else None)
+        mods, res["vendor"] = modules_by_origin(root, (project or {}).get("module_roots") if own else None)
+        res["modules"] = [m for m in mods if m not in res["vendor"]]
     except OSError as e:
         res["error"] = f"识别模块失败：{e}"
         return res
+    base = swdd_base(project) if own else ""
     for m in res["modules"]:
-        res["swdd"][Path(m).name] = find_swdd(root, Path(m).name, project if own else None)
+        res["swdd"][Path(m).name] = find_swdd(root, Path(m).name, project if own else None, base)
     found = find_templates([root], tuple(k for k, _ in UT_TEMPLATES.values()) + (STRATEGY_KIND,))
     last = remembered(h, "ut_templates", {}) or {}
     for key, (kind, _) in UT_TEMPLATES.items():
@@ -291,51 +312,151 @@ def _sad_rows(sad: str | Path | None) -> list[list[str]]:
     return []
 
 
-def declared_modules(sad: str | Path | None, comps: list[dict[str, Any]], modules: list[str]) -> dict[str, str]:
-    """{component short: source folder} from the SAD's own tables: the row of a component (its ID or short name in
-    the first cell) that names exactly one existing module folder, like "C-BTN | 按键输入 `button` | ..." (found in
-    the demo-fw run, 2026-12-20: a SAD names components C-BTN while the folder is button)."""
-    folders = {Path(m).name: m for m in modules}
-    lower = {k.lower(): m for k, m in folders.items()}
-    out: dict[str, str] = {}
+def _folders_by_name(modules: list[str]) -> dict[str, list[str]]:
+    """{folder name in lower case: the module folders of that name}. A module that is only a SRC / Inc folder goes by
+    its parent's name."""
+    out: dict[str, list[str]] = {}
+    for m in modules:
+        p = Path(m)
+        if p.name.lower() in LAYOUT:
+            out.setdefault(p.parent.name.lower(), []).append(m)
+        out.setdefault(p.name.lower(), []).append(m)
+    return out
+
+
+def _named_modules(row: list[str], folders: dict[str, list[str]]) -> tuple[list[str], list[str]]:
+    """(module names of a component's table row that are folders, names that are none). The name cell may name several
+    (「非易失存储 `NVM` `EEP`」: all of them are the component); another cell counts only when it names a single one."""
+    spelled = {Path(m).name for ms in folders.values() for m in ms} | {Path(m).parent.name for ms in folders.values() for m in ms}
+    for cells in (row[1], " ".join(row[2:])):
+        code = [w.strip() for w in re.findall(r"`([^`]+)`", cells)]
+        # code names first (`gpio_hal`, any case), then words spelled exactly like a folder: a signal BUTTON is no module
+        hits = list(dict.fromkeys(w for w in code if w.lower() in folders)) \
+            or list(dict.fromkeys(w for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", cells) if w in spelled and w.lower() in folders))
+        first = cells is row[1]
+        missing = [w for w in dict.fromkeys(code) if w not in hits and re.fullmatch(r"[A-Za-z_]\w*", w)] if first else []
+        if first and (hits or missing) or len(hits) == 1:
+            return hits, missing
+    return [], []
+
+
+def _program(dirs: list[str]) -> str:
+    """The deepest folder that holds at least four fifths of `dirs`: the program the SAD is about, when the project has
+    several (an application and a boot loader with folders of the same names)."""
+    count: dict[str, int] = {}
+    for d in dirs:
+        for up in Path(d).parents:
+            count[up.as_posix()] = count.get(up.as_posix(), 0) + 1
+    held = [p for p, n in count.items() if n * 5 >= len(dirs) * 4]
+    return max(held, key=len) if held else ""
+
+
+def declared_modules(sad: str | Path | None, comps: list[dict[str, Any]], modules: list[str],
+                     vendor: dict[str, str] | None = None) -> dict[str, dict[str, list[str]]]:
+    """{component short: {"dirs": source folders, "missing": names that are no folder}} from the SAD's own tables: the
+    row of a component (its ID or short name in the first cell) that names module folders, like
+    "C-BTN | 按键输入 `button` | ..." (found in the demo-fw run, 2026-12-20: a SAD names components C-BTN while the
+    folder is button). A component may be several folders. A name several folders have is the one of the program the
+    other components are in, a supplier's folder last, then one among a supplier's folders (its E2E library beside the
+    project's own E2E module); still several: left to a person ("missing")."""
+    folders, vendor = _folders_by_name(modules), vendor or {}
+    rows: dict[str, tuple[list[str], list[str]]] = {}
     for row in _sad_rows(sad):
-        if len(row) < 2:
-            continue
-        key = row[0].strip("`*").strip()
-        for c in comps:
-            if not key or key not in (c["short"], c.get("id")) or c["short"] in out:
-                continue
-            cells = " ".join(row[1:])
-            # code names first (`gpio_hal`, any case), then words spelled exactly like a folder: a signal BUTTON
-            # in the same row is no module
-            code = {lower[w.strip().lower()] for w in re.findall(r"`([^`]+)`", cells) if w.strip().lower() in lower}
-            words = {folders[w] for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", cells) if w in folders}
-            for hits in (code, words):
-                if len(hits) == 1:
-                    out[c["short"]] = hits.pop()
-                    break
+        key = row[0].strip("`*").strip() if len(row) > 1 else ""
+        for c in comps if key else []:
+            if key in (c["short"], c.get("id")) and c["short"] not in rows:
+                names, missing = _named_modules(row, folders)
+                if names or missing:
+                    rows[c["short"]] = names, missing
+    program = _program([folders[n.lower()][0] for names, _ in rows.values() for n in names if len(folders[n.lower()]) == 1])
+
+    def among_vendor(m: str) -> bool:
+        beside = [x for x in modules if x != m and Path(x).parent == Path(m).parent]
+        return sum(x in vendor for x in beside) * 2 > len(beside)
+
+    def one(name: str) -> str:
+        cands = folders[name.lower()]
+        for keep in (lambda m: m.startswith(program + "/"), lambda m: m not in vendor, lambda m: not among_vendor(m)):
+            cands = [m for m in cands if keep(m)] or cands
+        return cands[0] if len(cands) == 1 else ""
+    out = {}
+    for short, (names, missing) in rows.items():
+        found = {n: one(n) for n in names}
+        out[short] = {"dirs": list(dict.fromkeys(d for d in found.values() if d)),
+                      "missing": [n for n, d in found.items() if not d] + missing}
     return out
 
 
 def match_components(comps: list[dict[str, Any]], modules: list[str], old: list[dict[str, Any]] | None = None,
-                     sad: str | Path | None = None) -> list[dict[str, Any]]:
-    """Each SAD component with its source folder: the folder of the same name (case, separators and SWC_ / COMP_
-    prefixes ignored), else the module the SAD's own component table names for it. Rows a person set keep their
-    choice (rule: a rescan keeps manual choices); the rest is left for a person to pick."""
-    by_name: dict[str, str] = {}
+                     sad: str | Path | None = None, vendor: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Each SAD component with its source folders ("dir", more in "extra_dirs"): the modules the SAD's own component
+    table names for it, else the folder of the same name (case, separators and SWC_ / COMP_ prefixes ignored). The SAD
+    goes first: a component LIB was given a supplier's folder "lib" (2026-12-31). "missing": modules the SAD names
+    that have no folder of their own. A component made of supplier or generated code only is out of scope: stubbed
+    (user decision 2026-12-31); such folders of another component are left out ("vendor_dirs"). Rows a person set keep
+    their choice (rule: a rescan keeps manual choices); the rest is left for a person to pick."""
+    vendor = vendor or {}
+    by_name: dict[str, list[str]] = {}
     for m in modules:
-        by_name.setdefault(_norm(Path(m).name), m)
-    declared = declared_modules(sad, comps, modules)
-    kept = {r["short"]: r for r in old or [] if r.get("source") in ("手动选择", "不在范围")}
+        by_name.setdefault(_norm(Path(m).name), []).append(m)
+    declared = declared_modules(sad, comps, modules, vendor)
+    kept = {r["short"]: r for r in old or [] if r.get("source") in ("手动选择", "不在范围") and not r.get("why")}
     rows = []
     for c in comps:
         if c["short"] in kept:
-            rows.append({**c, "dir": kept[c["short"]].get("dir", ""), "source": kept[c["short"]]["source"]})
+            r = kept[c["short"]]
+            rows.append({**c, "dir": r.get("dir", ""), "source": r["source"],
+                         **{k: r[k] for k in ("extra_dirs", "missing", "vendor_dirs") if r.get(k)}})
             continue
-        hit = next((by_name[k] for k in (_norm(c["short"]), _norm(c["name"]), _norm(c["id"])) if k and k in by_name), "") \
-            or declared.get(c["short"], "")
-        rows.append({**c, "dir": hit, "source": "脚本匹配" if hit else ""})
+        said = declared.get(c["short"])
+        if said:
+            dirs = said["dirs"]
+        else:
+            same = next((by_name[k] for k in (_norm(c["short"]), _norm(c["name"]), _norm(c["id"])) if k and k in by_name), [])
+            dirs = ([d for d in same if d not in vendor] or same)[:1]
+        theirs = [d for d in dirs if d in vendor]
+        own = [d for d in dirs if d not in vendor]
+        dirs = own or dirs
+        row = {**c, "dir": dirs[0] if dirs else "", "source": "脚本匹配" if dirs else ""}
+        if dirs[1:]:
+            row["extra_dirs"] = dirs[1:]
+        if said and said["missing"]:
+            row["missing"] = said["missing"]
+        if own and theirs:
+            row["vendor_dirs"] = theirs
+        elif theirs:
+            row.update(source="不在范围", why=vendor[theirs[0]])
+        rows.append(row)
     return rows
+
+
+def component_dirs(row: dict[str, Any]) -> list[str]:
+    return [d for d in (row.get("dir"), *(row.get("extra_dirs") or [])) if d]
+
+
+def choose_dir(row: dict[str, Any], path: str, add: bool = False) -> None:
+    """A person's source folder for a component, in place of the ones it has or one more."""
+    dirs = list(dict.fromkeys([*(component_dirs(row) if add else []), Path(path).as_posix()]))
+    for k in ("why", "extra_dirs") + (() if add else ("missing", "vendor_dirs")):
+        row.pop(k, None)
+    row.update(dir=dirs[0], source="手动选择", **({"extra_dirs": dirs[1:]} if dirs[1:] else {}))
+
+
+def set_scope(row: dict[str, Any], on: bool) -> None:
+    """A person takes a component into the integration (`on`) or out of it; its folders stay known."""
+    row.pop("why", None)
+    row["source"] = "不在范围" if not on else "手动选择" if row.get("dir") else ""
+
+
+def _with_layout(d: str) -> list[str]:
+    """A source folder and its SRC / Inc sub-folders: swit looks for the .c files in the folder itself only."""
+    p = Path(d)
+    try:
+        subs = sorted(x for x in p.iterdir() if x.is_dir() and x.name.lower() in LAYOUT
+                      and any(f.suffix.lower() in SRC_EXTS for f in x.iterdir()))
+    except OSError:
+        subs = []
+    return [d, *(x.as_posix() for x in subs)]
 
 
 def detect_mode(out: str | Path, sad: str | Path, model: str | Path | None) -> tuple[str, str]:
@@ -390,7 +511,7 @@ def scan_it(h: Home, root: str | Path, project: dict[str, Any] | None = None) ->
     res["templates_dir"] = dirs or ([last] if last and Path(last).is_dir() else [])
     res["map"] = sorted(p.as_posix() for p in _walk(root, (".map",)) if "swit_ws" not in p.as_posix())[:20]
     try:
-        res["modules"] = find_modules(root, (project or {}).get("module_roots") if own else None)
+        res["modules"], res["vendor"] = code_folders(root, (project or {}).get("module_roots") if own else None)
     except OSError as e:
         res["error"] = f"识别源码目录失败：{e}"
     return res
@@ -440,8 +561,11 @@ def problems_before_start(task: dict[str, Any]) -> list[str]:
         seen: dict[str, int] = {}
         for name, _ in mods:
             seen[name.lower()] = seen.get(name.lower(), 0) + 1
-            if not ((inputs.get("swdd") or {}).get(name) or {}).get("path"):
+            swdd = ((inputs.get("swdd") or {}).get(name) or {}).get("path")
+            if not swdd:
                 out.append(f"模块 {name} 没有 SWDD：先到「设计 → 软件详细设计」生成，或选择已有的 SWDD 文件")
+            elif not Path(swdd).is_file():
+                out.append(f"模块 {name} 的 SWDD 已不存在，请重新选择：{swdd}")
         out += [f"模块文件夹同名，结果会写到同一个目录：{n}" for n, c in seen.items() if c > 1]
         s = task.get("settings") or {}
         if s.get("deliverables"):
@@ -665,9 +789,9 @@ def swit_project(task: dict[str, Any], existing: dict[str, Any] | None = None) -
     tpl["files"] = {k: Path(p).name for k, p in (inputs.get("template_files") or {}).items() if p in have.get(k, [])}
     src = cfg.setdefault("sources", {})
     src["root"] = root.as_posix()
-    src["component_dirs"] = {c["short"]: ([rel(c["dir"]), *(rel(x) for x in c["extra_dirs"])] if c.get("extra_dirs")
-                                          else rel(c["dir"]))
-                             for c in comps if c.get("dir") and c.get("source") != "不在范围"}
+    dirs = {c["short"]: [rel(x) for d in component_dirs(c) for x in _with_layout(d)]
+            for c in comps if c.get("dir") and c.get("source") != "不在范围"}
+    src["component_dirs"] = {k: v if len(v) > 1 else v[0] for k, v in dirs.items()}
     cfg.setdefault("scope", {})["components"] = sorted(src["component_dirs"])
     cfg.setdefault("target", {})["map_file"] = next(iter((inputs.get("map") or {}).get("paths") or []), "")
     cfg.setdefault("output", {})["dir"] = "."
@@ -684,7 +808,11 @@ def build_it_job(task: dict[str, Any], project_file: Path, build: str) -> dict[s
                             "defects": reg.get("defects", "")} if reg.get("on") else None),
             "build_command": build,
             "out_of_scope": [c["short"] for c in (task.get("inputs") or {}).get("components") or []
-                             if c.get("source") == "不在范围"]}
+                             if c.get("source") == "不在范围"],
+            "vendor_dirs": {c["short"]: c["vendor_dirs"] for c in (task.get("inputs") or {}).get("components") or []
+                            if c.get("vendor_dirs") and c.get("source") != "不在范围"},
+            "modules_without_folder": {c["short"]: c["missing"] for c in (task.get("inputs") or {}).get("components") or []
+                                       if c.get("missing") and c.get("source") != "不在范围"}}
 
 
 def it_prompt(task: dict[str, Any], job_path: Path) -> str:
@@ -694,6 +822,9 @@ def it_prompt(task: dict[str, Any], job_path: Path) -> str:
             "- 项目配置里工作台写好的键（project、sad.path、templates.dir、sources.root、sources.component_dirs、"
             "scope.components、target.map_file、content_language、workspace、output.dir）不要改；"
             "include_dirs / defines / environment_difference 等由你按工程实际补全。\n"
+            "- 任务文件的 `modules_without_folder` 是 SAD 写明、但没有单独目录的模块（按组件列出），多半是公共目录下的单独文件："
+            "找到对应的 .c 后写进 `sources.glue_sources` 一起编译，找不到的写进 `notes`。"
+            "`vendor_dirs` 是这些组件里的供应商代码和工具生成的代码：不编译进来，在边界打桩，需要它们的头文件时加进 include_dirs。\n"
             f"- 工作区和交付物都在 {out_dir(task)}。不要修改被测源码和 SAD；不要改工作区以外的文件。\n"
             "- 按 skill 的流程跑到 build 和 check；测试失败如实记录，不要为了通过改测试的期望值。\n\n"
             "完成后按要求的 JSON 返回：`mode` 实际执行的模式；`rounds` build / check 用到的轮次（回归时是首轮和回归轮，"

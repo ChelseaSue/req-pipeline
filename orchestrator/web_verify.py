@@ -105,7 +105,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         # output folder, read-only here; an older task made for any folder is matched to a project by its root
         own_project = (base or {}).get("project") or (backend.project_by_repo(base["root"]) if base and base.get("root")
                                                        else "") or ""
-        pname = w.page_project(own_project)
+        filled = w.kept({x: base.get(x) for x in ("title", "inputs", "settings", "regression")} if base else None)
+        pname = w.page_project(filled.project or own_project)
         cur = backend.cfg()["projects"].get(pname or "") or {}
         root0 = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
         st: dict[str, Any] = {
@@ -113,7 +114,16 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             "inputs": projects.page_inputs(base, backend.cfg()["projects"].get(own_project)),
             "settings": dict(base.get("settings") or {}) if base else {},
             "regression": dict(base.get("regression") or {}) if base else {},
-            "scan": {}, "busy": False, "error": "", "auto": {"title": "", "out": ""}, "mode_why": ""}
+            "scan": {}, "busy": False, "error": "", "auto": {"title": "", "out": ""}, "mode_why": "",
+            "scanned": False}
+        old = (filled.take(pname or "", cur) or {}).get("st")
+        if old:                                           # 返回: as it was left; what 项目信息 gives is read again below
+            old.pop("swdd_base", None)
+            st = {**old, "root": root0, "busy": False, "comp_busy": False}
+            found = st["inputs"].get("swdd") or {}        # a SWDD made meanwhile (去生成) is looked for again
+            for name in [n for n, x in found.items() if not x.get("path")]:
+                del found[name]
+        filled.hold(st=st)
         h = backend.home
         if kind == "ut":
             st["settings"] = {"asil": "QM", "statement": 100, "branch": 100, "deliverables": True, **st["settings"]}
@@ -122,7 +132,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             st["settings"] = {"language": vz.remembered(h, "it_language", "zh"), "version": "", "doc_version": "V0.1",
                               "people": people,
                               **st["settings"]}
-            st["mode_why"] = st["settings"].get("mode_why", "")
+            st["mode_why"] = st["mode_why"] or st["settings"].get("mode_why", "")
         if kind in ("ut", "it"):
             st["settings"]["ids"] = projects.id_scheme(cur)   # the ID rule of the task's project (项目信息 page)
             bound = vz.bind_project({"kind": kind, "inputs": st["inputs"]}, cur)
@@ -182,7 +192,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 if people_root() and not any((st["settings"].get("people") or {}).values()):
                     st["settings"]["people"] = people_root()
                 await refresh_components()
-            st["busy"], st["error"] = False, res.get("error", "")
+            st["busy"], st["error"], st["scanned"] = False, res.get("error", ""), True
             title = f"{pname or Path(st['root']).name}{vz.KIND_TITLE[kind]}"
             if not (title_in.value or "").strip() or title_in.value == st["auto"]["title"]:
                 title_in.value = st["title"] = st["auto"]["title"] = title
@@ -192,7 +202,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
 
         def apply_ut(res: dict[str, Any]) -> None:
             mods = row("modules")
-            mods["candidates"] = res["modules"]
+            mods["candidates"], st["vendor"] = res["modules"], res.get("vendor") or {}
             if not (mods.get("source") == "手动选择"):
                 mods["paths"] = res["modules"][:1] if len(res["modules"]) == 1 else [p for p in mods.get("paths") or []
                                                                                     if p in res["modules"]]
@@ -221,8 +231,9 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             st["comp_busy"] = True
             comps_view.refresh()
             model = await run.io_bound(vz.sad_model, h, sad)
-            mods = (st["scan"] or {}).get("modules") or []
-            st["inputs"]["components"] = vz.match_components(model["components"], mods, st["inputs"].get("components"), sad)
+            scan = st["scan"] or {}
+            st["inputs"]["components"] = vz.match_components(model["components"], scan.get("modules") or [],
+                                                             st["inputs"].get("components"), sad, scan.get("vendor"))
             st["comp_error"], st["comp_busy"] = model.get("error", ""), False
             mode, why = await run.io_bound(vz.detect_mode, st["out"] or vz.default_out(st["root"], "it"), sad,
                                            model.get("model"))
@@ -259,33 +270,64 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             mods = row("modules")
             mods["candidates"] = list(dict.fromkeys((mods.get("candidates") or []) + [p]))
             mods["paths"], mods["source"] = list(dict.fromkeys((mods.get("paths") or []) + [p])), "手动选择"
-            name = Path(p).name
-            st["inputs"].setdefault("swdd", {}).setdefault(name, {"path": "", "candidates": vz.find_swdd(st["root"], name, cur),
-                                                                   "source": ""})
-            sw = st["inputs"]["swdd"][name]
-            if not sw.get("path") and len(sw["candidates"]) == 1:
-                sw.update(path=sw["candidates"][0], source="脚本匹配")
             body.refresh()
 
-        def toggle_module(path: str, on: bool) -> None:
-            mods = row("modules")
-            paths = [p for p in mods.get("paths") or [] if p != path] + ([path] if on else [])
-            mods["paths"], mods["source"] = [p for p in mods.get("candidates") or [] if p in paths], "手动选择"
-            body.refresh()                    # the count under the table and the 缺少详设 colour follow the choice
+        def swdd_folder() -> str:
+            if "swdd_base" not in st:
+                st["swdd_base"] = vz.swdd_base(cur)
+            return st["swdd_base"]
 
-        async def pick_component_dir(short: str) -> None:
+        def swdd_of(name: str) -> dict[str, Any]:
+            """The SWDD of a module; looked for when the scan has not (a folder added by hand)."""
+            known = st["inputs"].setdefault("swdd", {})
+            if name not in known:
+                cands = vz.find_swdd(st["root"], name, cur, swdd_folder())
+                one = len(cands) == 1
+                known[name] = {"path": cands[0] if one else "", "candidates": cands, "source": "脚本匹配" if one else ""}
+            return known[name]
+
+        async def pick_swdd(name: str) -> None:
+            """The SWDD of one module by hand: none found, or not the right one (user request 2026-12-31)."""
+            now, base_ = swdd_of(name).get("path") or "", swdd_folder()
+            start = now or (str(Path(base_) / name) if base_ and Path(base_).is_dir() else st["root"]) or None
+            chosen = await w.native_pick(folder_picker.pick_file, f"选择模块 {name} 的详细设计", start,
+                                         (("Markdown", "*.md"),))
+            if not chosen:
+                return
+            why = vz.swdd_unusable(chosen)
+            if why:
+                ui.notify(why, type="warning", multi_line=True)
+                return
+            swdd_of(name).update(path=Path(chosen).as_posix(), source="手动选择")
+            module_table.refresh()
+            actions.refresh()
+
+        def set_modules(paths: list[str]) -> None:
+            """The modules chosen in the multiple choice; only the table is redrawn, so its menu stays open."""
+            mods = row("modules")
+            mods["paths"], mods["source"] = paths, "手动选择"
+            module_table.refresh()
+            module_state.refresh()
+            actions.refresh()
+
+        def drop_modules(paths: list[str]) -> None:
+            mods = row("modules")
+            mods["paths"], mods["source"] = [p for p in mods.get("paths") or [] if p not in paths], "手动选择"
+            body.refresh()                                # the choice box shows the ticks: drawn again too
+
+        async def pick_component_dir(short: str, add: bool = False) -> None:
             chosen = await w.native_pick(folder_picker.pick_folder, f"选择组件 {short} 的源码目录", st["root"] or None)
             if chosen:
                 for c in st["inputs"].get("components") or []:
                     if c["short"] == short:
-                        c.update(dir=Path(chosen).as_posix(), source="手动选择")
+                        vz.choose_dir(c, chosen, add)
                 comps_view.refresh()
                 actions.refresh()
 
         def set_out_of_scope(short: str, on: bool) -> None:
             for c in st["inputs"].get("components") or []:
                 if c["short"] == short:
-                    c.update(dir="" if on else c.get("dir", ""), source="不在范围" if on else "")
+                    vz.set_scope(c, not on)
             comps_view.refresh()
             actions.refresh()
 
@@ -322,6 +364,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 t = flow().update_draft(editing["id"], **fields)
             else:
                 t = store().create(kind=kind, **{**fields, "title": st["title"]})
+            filled.done()
             try:
                 flow().submit(t["id"])
             except ActionError as e:
@@ -420,50 +463,66 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                     w.btn("脚本扫描目录", do_scan, icon="search")   # the submit is at the bottom right only (user 2026-12-20)
                 yield part
 
+        @ui.refreshable
+        def module_state() -> None:
+            mods = row("modules")
+            n = len(mods.get("paths") or [])
+            w.chip(*((f"已选 {n} 个", "blue") if n else ("待选择", "amber") if mods.get("candidates") else ("缺少必需", "red")))
+
+        @ui.refreshable
+        def module_table() -> None:
+            """The chosen modules, one row each (user request 2026-12-31: not every folder of the project)."""
+            chosen = row("modules").get("paths") or []
+            if not chosen:
+                ui.label("在上面选择模块后，这里列出每个模块的详细设计").classes("wb-empty")
+                return
+            with table(("模块", "源码目录", "SWDD", "状态", "操作")):
+                for p in chosen:
+                    name = Path(p).name
+                    sw = swdd_of(name)
+                    with ui.element("tr"):
+                        with ui.element("td"):
+                            ui.label(name).classes("font-bold wb-nowrap")
+                        with ui.element("td"):
+                            ui.label(rel(p)).classes("wb-small").tooltip(p)
+                        with ui.element("td"):
+                            if sw.get("path"):
+                                w.file_text(rel(sw["path"]), sw["path"])
+                            elif len(sw.get("candidates") or []) > 1:
+                                ui.select({"": f"{len(sw['candidates'])} 份，请选择", **{c: rel(c) for c in sw["candidates"]}},
+                                          value="", on_change=lambda e, n=name: (
+                                              st["inputs"]["swdd"][n].update(path=e.value or "", source="手动选择"),
+                                              module_table.refresh(), actions.refresh())
+                                          ).props("outlined dense").classes("w-full")
+                            else:
+                                ui.label("项目信息的软件详细设计目录里没有").classes("wb-muted")
+                        with ui.element("td"):
+                            if sw.get("path"):
+                                w.chip(sw.get("source") or "手动选择", SOURCE_TONE.get(sw.get("source"), "blue"))
+                            else:
+                                w.chip("缺少详设", "red")
+                        with ui.element("td"):
+                            with ui.row().classes("gap-3 no-wrap wb-actions"):
+                                w.btn("选择详设", lambda _=None, n=name: pick_swdd(n), "link")
+                                if not sw.get("path"):
+                                    w.btn("去生成", lambda: ui.navigate.to("/design/new/swdd"), "link")
+                                w.btn("移除", lambda _=None, q=p: drop_modules([q]), "link")
+
         def ut_body() -> None:
             mods = row("modules")
-            chosen = set(mods.get("paths") or [])
-            cands = list(dict.fromkeys((mods.get("candidates") or []) + list(chosen)))
-            with scan_step("模块与详细设计", "SWDD 取自项目信息的软件详细设计目录（"
-                           + (rel(projects.abs_dir(cur, projects.swdd_dir(cur, st["root"], cur.get("target_branch") or "")))
-                              if cur else "未设置") + "/<模块>/），没有的先到「设计 → 软件详细设计」生成；每个模块单独跑一次 agent"):
-                if cands:
-                    with table(("选择", "模块", "源码目录", "SWDD", "状态", "操作")):
-                        for p in cands:
-                            name = Path(p).name
-                            sw = (st["inputs"].get("swdd") or {}).get(name) or {}
-                            with ui.element("tr"):
-                                with ui.element("td"):
-                                    ui.checkbox(value=p in chosen, on_change=lambda e, q=p: toggle_module(q, bool(e.value)))
-                                with ui.element("td"):
-                                    ui.label(name).classes("font-bold wb-nowrap")
-                                with ui.element("td"):
-                                    ui.label(rel(p)).classes("wb-small").tooltip(p)
-                                with ui.element("td"):
-                                    if sw.get("path"):
-                                        w.file_text(rel(sw["path"]), sw["path"])
-                                    elif len(sw.get("candidates") or []) > 1:
-                                        ui.select({"": f"{len(sw['candidates'])} 份，请选择",
-                                                   **{c: rel(c) for c in sw["candidates"]}},
-                                                  value="", on_change=lambda e, n=name: (
-                                                      st["inputs"]["swdd"][n].update(path=e.value or "", source="手动选择"),
-                                                      body.refresh())).props("outlined dense").classes("w-full")
-                                    else:
-                                        ui.label("项目信息的软件详细设计目录里没有").classes("wb-muted")
-                                with ui.element("td"):
-                                    if sw.get("path"):
-                                        w.chip(sw.get("source") or "手动选择", SOURCE_TONE.get(sw.get("source"), "blue"))
-                                    else:
-                                        w.chip("缺少详设", "red" if p in chosen else "amber")
-                                with ui.element("td"):
-                                    with ui.row().classes("gap-1 no-wrap wb-actions"):
-                                        if not sw.get("path"):
-                                            w.btn("去生成", lambda: ui.navigate.to("/design/new/swdd"), "link")
-                else:
-                    ui.label("没有识别到模块：在「项目信息 → 编译与模块」设置模块根目录，或手动添加模块目录").classes("wb-empty")
-                with ui.row().classes("items-center gap-3"):
-                    w.btn("添加模块目录", add_module, "outline", icon="add")
-                    ui.label(f"已选 {len(chosen)} 个模块").classes("wb-small")
+            chosen = list(mods.get("paths") or [])
+            with scan_step("模块与详细设计", "SWDD 取自项目信息的软件详细设计目录（" + (rel(swdd_folder()) if cur else "未设置")
+                           + "/<模块>/），没有找到或找到的不对时点「选择详设」自己选，还没有的先到「设计 → 软件详细设计」生成；每个模块单独跑一次 agent"):
+                with ui.element("div").classes("wb-items"):
+                    vendor = st.get("vendor") or {}
+                    listed = (mods.get("candidates") or []) + chosen + (list(vendor) if st.get("show_vendor") else [])
+                    w.module_row("模块（源码目录）", {c: rel(c) for c in dict.fromkeys(listed)},
+                                 chosen, vendor=vendor, shown=bool(st.get("show_vendor")),
+                                 show=lambda on: (st.update(show_vendor=on), body.refresh()),
+                                 picked=set_modules, state=module_state, listed=True, add=add_module,
+                                 clear=lambda _=None: drop_modules(list(row("modules").get("paths") or [])),
+                                 hint="按「项目信息 → 编译与模块」的模块根目录识别，没设置时自动识别；没有列出的点「添加目录」")
+                module_table()
             s = st["settings"]
             with w.step("覆盖目标", help="模块已有 ut_spec.json 时沿用其中的安全等级和覆盖目标；这里的值用于新建的 ut_spec.json"):
                 with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(3,1fr)"):
@@ -572,10 +631,12 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             matched = sum(1 for c in comps if c.get("source") == "脚本匹配")
             left = sum(1 for c in comps if not c.get("dir") and c.get("source") != "不在范围")
             with w.step("组件与源码目录", help=
-                           "脚本按名字匹配（忽略大小写和 SWC_ 这类前缀）；匹配不上的选择源码目录，没有源码的组件（如供应商 MCAL）"
-                           "选「不在本次范围」，测试时在边界打桩"):
+                           "先用 SAD 组件表写明的模块目录（可以有多个），没有写的按名字匹配。匹配不上的选择源码目录；没有源码或本次不测的"
+                           "选「不在本次范围」，测试时在边界打桩；只有供应商代码或工具生成代码的组件自动打桩"):
                 if comps:
-                    ui.label(f"{len(comps)} 个组件：脚本匹配 {matched} 个" + (f"，{left} 个未匹配" if left else "")
+                    stubbed = sum(1 for c in comps if c.get("why") and c.get("source") == "不在范围")
+                    ui.label(f"{len(comps)} 个组件：脚本匹配 {matched} 个" + (f"，供应商代码自动打桩 {stubbed} 个" if stubbed else "")
+                             + (f"，{left} 个未匹配" if left else "")
                              ).classes("wb-small" + (" wb-warn" if left else ""))
                 if st.get("comp_busy"):
                     with ui.row().classes("items-center gap-3"):
@@ -595,13 +656,10 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                             with ui.element("td"):
                                 ui.label(c.get("name") or "—").classes("wb-small")
                             with ui.element("td"):
-                                if c.get("dir"):
-                                    ui.label(rel(c["dir"])).classes("wb-small").tooltip(c["dir"])
-                                else:
-                                    ui.label("—" if c.get("source") == "不在范围" else "未匹配").classes("wb-muted")
+                                w.component_dirs(c, rel)
                             with ui.element("td"):
                                 if c.get("source") == "不在范围":
-                                    w.chip("不在本次范围（打桩）", "grey")
+                                    w.chip(f"{c.get('why') or '不在本次范围'}（打桩）", "grey")
                                 elif c.get("dir"):
                                     w.chip(c.get("source") or "手动选择", SOURCE_TONE.get(c.get("source"), "blue"))
                                 else:
@@ -610,6 +668,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                                 with ui.row().classes("gap-1 no-wrap wb-actions"):
                                     w.btn("更换目录" if c.get("dir") else "选择目录",
                                           lambda _=None, sh=c["short"]: pick_component_dir(sh), "link")
+                                    if c.get("dir") and c.get("source") != "不在范围":
+                                        w.btn("添加目录", lambda _=None, sh=c["short"]: pick_component_dir(sh, True), "link")
                                     if c.get("source") == "不在范围":
                                         w.btn("纳入", lambda _=None, sh=c["short"]: set_out_of_scope(sh, False), "link")
                                     else:
@@ -678,7 +738,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 if base:
                     w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(f"/verify/{base['id']}"))
                 actions()
-        if st["root"] and not base:
+        if st["root"] and not base and (filled.changed or not st["scanned"]):
             ui.timer(0.1, do_scan, once=True)
 
     def qt_page() -> None:

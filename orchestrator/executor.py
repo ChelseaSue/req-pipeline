@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import gitops, projects
+from orchestrator import code_origin, gitops, projects
 from orchestrator.machine import AGENT_STEPS, Outcome
 from orchestrator.modules import changed_modules
 from orchestrator.store import kind_of, merges, now_iso
@@ -228,7 +228,8 @@ class RealExecutor:
         _, target, _, wt = self._paths(req)
         files = gitops.changed_files(wt, target)
         req["artifacts"]["changed_files"] = files
-        return changed_modules(files, projects.module_roots(self._project(req), wt, "HEAD"))
+        # supplier and generated code gets no SWDD and no unit test (user decision 2026-12-31); it is still reviewed
+        return changed_modules(code_origin.own_files(wt, files), projects.module_roots(self._project(req), wt, "HEAD"))
 
     def accept_review(self, req: dict[str, Any]) -> None:
         """A person let the code go on although the review was not passed."""

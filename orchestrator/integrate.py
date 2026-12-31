@@ -904,7 +904,7 @@ class IntegrateFlow(quota.Pausable):
                 return Path(path).as_posix()
             return cand.as_posix() if cand.is_dir() else ""
         comps = [{**c, "dir": comp_dir(c["dir"]) if c.get("dir") else "",
-                  **({"extra_dirs": [x for x in map(comp_dir, c["extra_dirs"]) if x]} if c.get("extra_dirs") else {})}
+                  **{k: [x for x in map(comp_dir, c[k]) if x] for k in ("extra_dirs", "vendor_dirs") if c.get(k)}}
                  for c in inp.get("components") or []]
         # the SAD the person had changed from the review page is the original file (user decision 2026-12-22)
         sad = self.sad_paths(task)

@@ -354,3 +354,14 @@ def test_remove_worktree_finishes_when_git_unregistered_but_folder_remains(tmp_p
     assert wt.exists() and gitops.checked_out_at(repo, "feature/R") is None
     assert gitops.remove_worktree(repo, wt, "feature/R", delete_branch=True) == []
     assert not wt.exists() and not gitops.branch_exists(repo, "feature/R")
+
+
+def test_changed_supplier_code_gets_no_detailed_design_and_no_unit_test(tmp_path, repo, cfg):
+    """User decision 2026-12-31: a regenerated configuration or a new SDK version is no module to design and test."""
+    def edit(wt):
+        write(wt / "src" / "button" / "button.c", "int button(void) { return 2; }\n")
+        write(wt / "src" / "candrv" / "candrv.c", "/* Copyright (c) 2020 Vector Informatik GmbH */\nint can;\n")
+    store, wf, rid = setup(tmp_path, cfg, [edit])
+    drive(wf)
+    req = store.load(rid)
+    assert req["changed_modules"] == ["button"] and "src/candrv/candrv.c" in req["artifacts"]["changed_files"]

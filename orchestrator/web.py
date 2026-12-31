@@ -32,6 +32,8 @@ class Backend:
         self.port = port
         self.code_version = code_version        # the code this server runs (version.py); "" outside a server
         self.token = ""                         # accepted by /api/shutdown (launcher.new_token)
+        from orchestrator.web_keep import Keeper
+        self.keeper = Keeper()                  # what is filled in on the 新建 pages, for 返回
         self.shutdown_soon = lambda: None       # set by serve(): stop this server a moment later
         self.upgrades: dict[str, Any] = {}      # cli -> the latest cli_update.Upgrade of this server
         self.cli_status: dict[str, Any] = {}    # cli -> cli_update.Status of the last 检测新版本

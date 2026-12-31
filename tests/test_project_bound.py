@@ -87,3 +87,18 @@ def test_the_integration_board_takes_the_sad_and_the_folder_from_the_project(tmp
     assert iz.project_sad({**p, "docs": {}}, old)["paths"] == ["D:/x/SAD.md"]      # none registered: what the task had
     assert vz.project_out(p, "it") == (root / "tests/integration").as_posix()
     assert vz.project_out({**p, "integration_test": {}}, "it") == (root / projects.DEFAULT_IT_ROOT).as_posix()
+
+
+def test_the_scan_asks_git_for_the_swdd_folder_once_however_many_modules_there_are(tmp_path, monkeypatch):
+    """Lesson 174: asked once per module, 182 modules took over 6 s."""
+    from orchestrator.config import Home
+    root = project(tmp_path)
+    write(root / "docs/swdd/Diag/fw_Diag_Software_Detailed_Design_Document_EN.md")
+    commit_all(root)
+    calls, real = [], gitops.tracked_files
+    monkeypatch.setattr(gitops, "tracked_files", lambda *a: (calls.append(a), real(*a))[1])
+    h = Home(tmp_path / "home")
+    h.root.mkdir(parents=True, exist_ok=True)
+    found = vz.scan_ut(h, root, entry(root, docs={}))                     # 软件详细设计 folder not set: recognised
+    assert len(found["modules"]) == 3 and len(calls) == 1
+    assert [len(found["swdd"][m]) for m in ("Can", "Diag", "Power")] == [0, 1, 0]

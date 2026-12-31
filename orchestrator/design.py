@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import callgraph, control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update, tbds
+from orchestrator import callgraph, code_origin, control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update, tbds
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.models import run_fields
@@ -531,12 +531,46 @@ def source_files(root: str | Path) -> list[str]:
 def find_modules(root: str | Path, roots: list[str] | None = None) -> list[str]:
     """The module folders under `root`: the direct sub-folders of the module roots (the project's setting, else the
     ones recognised like the project page does: src, Source, ...) that hold C sources; without module roots, every
-    folder that holds C sources. Absolute paths."""
+    folder that holds C sources (its SRC / Inc sub-folders are part of it). Absolute paths."""
+    return _modules_and_files(root, roots)[0]
+
+
+# sub-folders that only sort a module's files: Volt/SRC/volt_prg.c belongs to the module Volt, not to a module "SRC"
+LAYOUT = {"src", "source", "sources", "inc", "include", "includes"}
+
+
+def _whole_modules(folders: set[str]) -> list[str]:
+    """`folders` with a module's SRC / Inc sub-folders counted as the module; one that holds modules itself
+    (App/Source/<module>/) and a top-level src stay."""
+    out = set()
+    for f in folders:
+        up = f.rpartition("/")[0]
+        sorting = f.rsplit("/", 1)[-1].lower() in LAYOUT and up
+        out.add(up if sorting and not any(x.startswith(f + "/") for x in folders) else f)
+    return sorted(out)
+
+
+def _modules_and_files(root: str | Path, roots: list[str] | None = None) -> tuple[list[str], list[str]]:
     root = Path(root)
     src = [f for f in _files_in(root) if f.lower().endswith(SRC_EXTS) and not _skipped(f)]
     roots = [str(r).strip("/") for r in roots or [] if str(r).strip()] or projects.detect_module_roots(src)
-    mods = projects.modules_in(src, roots) if roots else sorted({f.rsplit("/", 1)[0] for f in src if "/" in f})
-    return [(root / m).as_posix() for m in mods]
+    mods = projects.modules_in(src, roots) if roots else _whole_modules({f.rsplit("/", 1)[0] for f in src if "/" in f})
+    return [(root / m).as_posix() for m in mods], src
+
+
+def modules_by_origin(root: str | Path, roots: list[str] | None = None) -> tuple[list[str], dict[str, str]]:
+    """(the module folders, {folder: 供应商代码 / 工具生成} for those that get no detailed design and no unit test)."""
+    mods, src = _modules_and_files(root, roots)
+    return mods, code_origin.of_folders(root, src, mods)
+
+
+def code_folders(root: str | Path, roots: list[str] | None = None) -> tuple[list[str], dict[str, str]]:
+    """Like `modules_by_origin`, with every other folder that holds C sources after the modules: a SAD names components
+    below them too (module root Source, component folder Source/HAL/Volt)."""
+    mods, src = _modules_and_files(root, roots)
+    every = _whole_modules({f.rsplit("/", 1)[0] for f in src if "/" in f})
+    out = list(dict.fromkeys(mods + [(Path(root) / m).as_posix() for m in every]))
+    return out, code_origin.of_folders(root, src, out)
 
 
 def _found(out: dict[str, list[str]], root: Path, autosar: str = "") -> dict[str, Any]:
@@ -559,7 +593,8 @@ def _scan_swdd(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
     own = bool(project and project.get("repo") and projects.same_path(project["repo"], root))
     out: dict[str, list[str]] = {k: [] for k in input_keys("swdd")}
     try:
-        out["modules"] = find_modules(root, (project or {}).get("module_roots") if own else None)
+        mods, vendor = modules_by_origin(root, (project or {}).get("module_roots") if own else None)
+        out["modules"] = [m for m in mods if m not in vendor]
     except OSError as e:
         return {"inputs": out, "autosar": "", "error": f"识别模块失败：{e}"}
     sads = []
@@ -577,7 +612,7 @@ def _scan_swdd(root: Path, project: dict[str, Any] | None) -> dict[str, Any]:
         out["swdd_template"] = [(root / f).as_posix() for f in files if dn.kind_of(f) == "swdd_form"]
     except OSError:
         pass
-    return _found(out, root)
+    return {**_found(out, root), "vendor": vendor}
 
 
 def scan(kind: str, root: str | Path, project: dict[str, Any] | None = None) -> dict[str, Any]:

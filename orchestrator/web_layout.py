@@ -38,6 +38,10 @@ ONLINE_SCRIPT = """<script>(()=>{const el=document.documentElement;let last=Date
   setInterval(()=>{const now=Date.now();if(now-last>5000)off();last=now;
     el.classList.toggle('wb-online',!!(window.did_handshake&&window.socket&&window.socket.connected&&now>=hold))},200)
   })()</script>"""
+# 返回 / 前进 in the top bar are grey while there is no page to go to (Navigation API; without it both stay usable)
+HISTORY_SCRIPT = """<script>(()=>{const el=document.documentElement,n=window.navigation;if(!n)return;
+  const show=()=>{el.classList.toggle('wb-no-back',!n.canGoBack);el.classList.toggle('wb-no-forward',!n.canGoForward)};
+  show();n.addEventListener('currententrychange',show);addEventListener('pageshow',show)})()</script>"""
 # a .wb-scroll drawn again (its page part was redrawn after 提交确认) stands where the person had scrolled it to
 KEEP_SCRIPT = """<script>(()=>{const at={};
 document.addEventListener('scroll',e=>{const b=e.target;if(b.dataset&&b.dataset.keep&&b.dataset.set)at[b.dataset.keep]=b.scrollTop},true);
@@ -161,15 +165,15 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
         with box:
             yield box
 
-    def item(label: str, *, required: bool = False, summary: Any = "", chip_: tuple[str, str] | None = None,
+    def item(label: str, *, required: bool = False, summary: Any = "", chip_: Any = None,
              actions: Any = (), body: Callable | None = None, open_: bool = False, todo: bool = False,
-             fold: dict[str, bool] | None = None, key: str = "", hint: str = "") -> None:
-        """One input: name | what is used (a text, or a function drawing a control) | state | actions, and its files
-        folded below. `actions`: (text, function[, tooltip]). `todo`: something is left for the person (orange edge)."""
+             fold: dict[str, bool] | None = None, key: str = "", hint: str = "") -> Any:
+        """One input: name | what is used (a text, or a function drawing a control) | state ((text, tone), or a function
+        drawing it) | actions, and its files folded below. `actions`: (text, function[, tooltip]). `todo`: something is left for the person (orange edge)."""
         fold = {} if fold is None else fold
         key = key or label
         is_open = bool(body) and fold.get(key, open_)
-        with ui.element("div").classes("wb-item" + (" todo" if todo else "")):
+        with ui.element("div").classes("wb-item" + (" todo" if todo else "")) as whole:
             with ui.element("div").classes("wb-item-head"):
                 arrow = (ui.button(icon="chevron_right").props(f'flat round dense aria-label="展开或收起 {label}"').classes(
                     "wb-arrow" + (" open" if is_open else "")) if body else ui.element("span").classes("wb-arrow"))
@@ -179,7 +183,9 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
                 with ui.element("div").classes("wb-item-sum") as line:
                     summary() if callable(summary) else ui.label(summary)
                 with ui.element("div").classes("wb-item-state"):
-                    if chip_:
+                    if callable(chip_):
+                        chip_()
+                    elif chip_:
                         chip(*chip_)
                 with ui.element("div").classes("wb-item-acts wb-actions"):
                     for text, fn, *tip in actions:
@@ -200,6 +206,88 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
                 for part in (name, *(() if callable(summary) else (line,))):
                     part.classes("cursor-pointer")
                     part.on("click", turn)
+        return whole
+
+    def module_row(label: str, opts: dict[str, str], chosen: list[str], *, picked: Callable, add: Callable,
+                   clear: Callable, state: Callable, hint: str = "", required: bool = True, listed: bool = False,
+                   closed: Callable | None = None, vendor: dict[str, str] | None = None, shown: bool = False,
+                   show: Callable | None = None) -> None:
+        """The modules of a task (软件详细设计, 软件单元测试): a search box to choose from the folders found, 添加目录 and
+        清空, all on one line. The box holds the search text only (user, 2026-12-31: chosen modules among it read as a
+        muddle); the chosen ones are listed below it, or by the page itself (`listed`).
+        `closed`: the menu closed after the first module was chosen or the last one dropped (what is left to do changed).
+        `vendor`: {folder: 供应商代码 / 工具生成}, not among the choices until `show`n (user decision 2026-12-31: such code
+        gets no detailed design and no unit test)."""
+        row: dict[str, Any] = {"now": list(chosen)}
+        vendor = vendor or {}
+        left_out = [p for p in vendor if p not in opts]
+        names = {p: f"{t}（{vendor[p]}）" if p in vendor else t for p, t in opts.items()}
+
+        def choose() -> None:
+            def change(e: Any) -> None:
+                value = row["now"] = list(e.value or [])
+                row["box"].classes(remove="todo") if value else row["box"].classes(add="todo")
+                picked(value)
+                if not listed:
+                    chosen_list.refresh()
+            sel = row["sel"] = ui.select(names, multiple=True, value=chosen, with_input=True, on_change=change).props(
+                f'outlined dense placeholder="识别到 {len(opts)} 个，搜索或选择模块" '
+                'hide-selected').classes("w-full wb-modules")
+            # the search text stays after a choice, to go on choosing among its matches; ✕ clears it (user, 2026-12-31)
+            with sel.add_slot("append"):
+                wipe = ui.icon("close").classes("wb-wipe").tooltip("清除搜索文字")
+            wipe.set_visibility(False)
+            wipe.on("mousedown.prevent", js_handler="() => {}")      # the box keeps the focus, its menu stays open
+            # .prevent: the field is a <label>, a click in it would click the box as well and close the menu
+            wipe.on("click.stop.prevent", lambda: (sel.run_method("updateInputValue", ""), sel.run_method("focus")))
+            sel.on("input-value", lambda e: wipe.set_visibility(bool(e.args)))
+            if closed:
+                sel.on("popup-hide", lambda: closed() if bool(row["now"]) != bool(chosen) else None)
+
+        def drop(path: str) -> None:
+            row["sel"].set_value([x for x in row["now"] if x != path])
+            if closed and not row["now"]:
+                closed()
+
+        @ui.refreshable
+        def chosen_list() -> None:
+            if not row["now"]:
+                return
+            with ui.element("div").classes("wb-picked"):
+                for path in row["now"]:
+                    text = opts.get(path, path)
+                    with ui.element("div").classes("wb-picked-one"):
+                        with ui.element("div").classes("wb-file-text"):
+                            ui.label(Path(text).name).classes("wb-file-name")
+                            ui.label(folder_text(text)).classes("wb-file-dir")
+                        ui.button(icon="close", on_click=lambda _=None, q=path: drop(q)).props(
+                            f'flat round dense size=sm aria-label="移除 {text}"').tooltip("移除")
+        row["box"] = item(label, required=required, hint=hint, todo=not chosen, chip_=state,
+                          summary=choose if opts else "没有识别到模块，可以手动添加模块目录",
+                          actions=[("添加目录", add), ("清空", clear, "移除所有已选的模块")])
+        if opts and not listed:
+            with row["box"]:
+                chosen_list()
+        if show and vendor and (left_out or shown):
+            with row["box"], ui.element("div").classes("wb-not-listed"):
+                ui.label(f"已列出 {len(vendor)} 个供应商代码、工具生成的目录" if shown else
+                         f"另有 {len(left_out)} 个供应商代码、工具生成的目录没有列出：不做详细设计和单元测试"
+                         ).classes("wb-small")
+                btn("不列出" if shown else "显示", lambda _=None: show(not shown), "link")
+
+    def component_dirs(c: dict[str, Any], rel: Callable) -> None:
+        """The source folders of a SAD component, one line each, and the modules its SAD names that have no folder."""
+        dirs = [d for d in (c.get("dir"), *(c.get("extra_dirs") or [])) if d]
+        for d in dirs:
+            ui.label(rel(d)).classes("wb-small").tooltip(d)
+        if not dirs:
+            ui.label("—" if c.get("source") == "不在范围" else "未匹配").classes("wb-muted")
+        if c.get("vendor_dirs") and c.get("source") != "不在范围":
+            ui.label("不纳入供应商代码：" + "、".join(Path(d).name for d in c["vendor_dirs"])).classes("wb-small").tooltip(
+                "\n".join(rel(d) for d in c["vendor_dirs"]))
+        if c.get("missing") and c.get("source") != "不在范围":
+            ui.label("SAD 还写了 " + "、".join(c["missing"]) + "：没有单独的目录，或有几个同名目录").classes("wb-small wb-warn").tooltip(
+                "有目录的点「添加目录」补上；是公共目录下的单独文件时不用处理，测试时由 agent 找到后一起编译")
 
     def file_text(rel: str, full: str = "", copies: list[str] | None = None) -> None:
         """A file on two lines: its name, then its folder in grey (the full path is the tooltip)."""
@@ -368,7 +456,7 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
                 ui.label("所属工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称）").classes("wb-warn")
                 btn("去项目信息填写", go, "link")
 
-    return dict(help_icon=help_icon, step=step, group=group, item=item, file_text=file_text, file_line=file_line,
+    return dict(help_icon=help_icon, step=step, group=group, item=item, module_row=module_row, component_dirs=component_dirs, file_text=file_text, file_line=file_line,
                 ask_version=ask_version, out_file=out_file, tile=tile, action_bar=action_bar, id_line=id_line,
                 submit_button=submit_button, ask_uncommitted=ask_uncommitted, activity_log=activity_log, stop_reason=stop_reason,
                 paused_banner=paused_banner, scroll_box=scroll_box,

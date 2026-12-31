@@ -41,6 +41,9 @@ a{color:var(--primary)}
 .wb-nav a{color:var(--muted);text-decoration:none;font-size:17px;padding:0 24px;height:68px;display:flex;white-space:nowrap;
   align-items:center;border-bottom:3px solid transparent}
 .wb-nav a.active{color:var(--primary);font-weight:700;border-bottom-color:var(--primary)}
+.wb-history{flex:none;margin:0 12px 0 -10px}
+.wb-history .q-btn{color:var(--muted)!important;min-height:40px!important;min-width:40px!important;padding:0!important}
+.wb-no-back .wb-back,.wb-no-forward .wb-forward{opacity:.35;pointer-events:none}
 .wb-menu-btn{display:none!important;color:var(--text)!important;min-height:40px!important;padding:0 8px!important}
 
 /* page */
@@ -313,6 +316,12 @@ html:not(.wb-online) .wb-update{display:none!important}
 .wb-item-name{font-weight:700;display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
 .wb-item-sum{color:var(--muted);font-size:15px;min-width:0;overflow-wrap:anywhere}
 .wb-item-sum .chip{margin-top:8px}
+.wb-not-listed{border-top:1px solid var(--line);padding:6px 22px 6px 54px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wb-picked{border-top:1px solid var(--line);background:#FAFBFD;border-radius:0 0 12px 12px;padding:12px 22px 14px 54px;display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:8px 14px;max-height:330px;overflow-y:auto}
+.wb-picked-one{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 8px 6px 14px;min-width:0}
+.wb-picked-one .q-btn{color:var(--muted)}
+.wb-wipe{font-size:18px;color:var(--muted);cursor:pointer} .wb-wipe:hover{color:var(--text)}
 .wb-item-acts{display:flex;gap:14px;justify-content:flex-end}
 .wb-loose .wb-item .q-field--outlined .q-field__control{min-height:44px;padding:0 14px}
 .wb-loose .wb-item .q-field--dense .q-field__marginal{min-height:44px} .wb-loose .wb-item .q-field__native{font-size:15px}
