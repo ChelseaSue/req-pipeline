@@ -48,7 +48,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import code_review, control, gitops, models, projects, quota, srs_check
+from orchestrator import code_review, control, gitops, models, projects, quota, srs_check, task_inputs
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import ActionError
@@ -166,6 +166,27 @@ def linked_items(reqs: list[dict[str, Any]], ref: str) -> dict[str, str] | None:
         if r.get("feature_branch") and r["feature_branch"] == name:
             return {"id": r["id"], "title": r["title"]}
     return None
+
+
+def input_rows(task: dict[str, Any]) -> list[dict[str, str]]:
+    """Every file and folder chosen for the task (输入文件 on its page); the branches are in 任务信息."""
+    from orchestrator import verify as vz
+    inp, rec = task.get("inputs") or {}, (task.get("inputs") or {}).get("previous_record") or ""
+    out = [] if (task.get("settings") or {}).get("skip_it") else vz.input_rows(
+        {"kind": "it", "inputs": inp, "regression": {"on": bool(rec), "previous": rec}})
+    for key, label in (("deliver_templates", "交付文件模板目录"), ("prev_deliver", "上个版本的交付文件目录")):
+        if inp.get(key):
+            out.append(task_inputs.row(label, inp[key]))
+    return out
+
+
+def missing_labels(task: dict[str, Any]) -> list[str]:
+    """The optional inputs nothing was chosen for."""
+    inp, out = task.get("inputs") or {}, []
+    if not (task.get("settings") or {}).get("skip_it"):
+        out += [] if (inp.get("map") or {}).get("paths") else ["目标机 map 文件"]
+        out += [] if inp.get("previous_record") else ["上一轮测试记录"]
+    return out
 
 
 # ------------------------------------------------------------------ before a task may be queued
@@ -1592,6 +1613,7 @@ class IntegrateFlow(quota.Pausable):
         if problems:
             raise ActionError("；".join(problems))
         task["results"], task["work"] = {}, {}
+        task_inputs.note(task, input_rows(task), (self.cfg.get("projects") or {}).get(task["project"]))
         self._go(task, "merging", "提交并入队")
 
     def retry(self, iid: str) -> None:
@@ -1742,12 +1764,15 @@ class IntegrateFlow(quota.Pausable):
 
     def update_draft(self, iid: str, **changes: Any) -> dict[str, Any]:
         task = self.store.load(iid)
+        p = (self.cfg.get("projects") or {}).get(task["project"])
+        task_inputs.before_change(task, input_rows(task), p)
         if task["status"] == "it_review":
             # 补充输入后重测: only the integration test inputs a person may add while the task waits
             inp = changes.get("inputs") or {}
             for k in ("map", "components"):
                 if k in inp:
                     task["inputs"][k] = inp[k]
+            task_inputs.note(task, input_rows(task), p)
             self.store.save(task)
             return task
         if task["status"] not in ("draft", "failed", "cancelled"):

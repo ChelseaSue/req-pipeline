@@ -18,7 +18,7 @@ from typing import Any
 from orchestrator import design as dz
 from orchestrator import folder_picker, input_files, placing, projects, srs_update
 from orchestrator import webdata as wd
-from orchestrator import quota
+from orchestrator import quota, web_inputs
 from orchestrator.agents import reason_short
 
 NONE = "none"                       # 都不用, among the candidates of a row
@@ -159,6 +159,14 @@ def open_folder(path: str) -> None:
             os.startfile(str(p if p.exists() else p.parent))   # type: ignore[attr-defined]
     except (OSError, AttributeError):
         pass
+
+
+def open_file(path: str) -> None:
+    """Open a report or a deliverable with its program (the workbench runs on the user's own computer)."""
+    try:
+        os.startfile(path)        # type: ignore[attr-defined]
+    except (OSError, AttributeError):
+        open_folder(path)
 
 
 def register_design_pages(backend: Any, w: Any) -> None:
@@ -1453,6 +1461,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
                 with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):
                     with ui.column().classes("gap-5").style("flex:1.4;min-width:0"):
                         conflicts_card(t)              # confirmed one by one before acceptance (2026-12-25)
+                        web_inputs.draw(ui, w, t, dz.input_rows(t), flow().project(t), words, extra=dz.updated_rows(t),
+                                        missing=dz.missing_labels(t), open_=not t.get("results"))
                         doc_cards(shown)
                         feedback_history(t)
                     with ui.column().classes("gap-5").style("flex:1;min-width:0"):

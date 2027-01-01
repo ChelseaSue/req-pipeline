@@ -203,7 +203,8 @@ html:not(.wb-online) .wb-update{display:none!important}
 
 /* the document card of a task page: files, checks, remarks; each a bordered list of rows of one kind */
 .wb-part{font-weight:700;font-size:15px;color:var(--muted);margin-top:8px;margin-bottom:-4px}
-.wb-rows{border:1px solid var(--line);border-radius:12px;width:100%;overflow:hidden}
+.wb-rows{border:1px solid var(--line);border-radius:12px;width:100%;overflow:hidden;container-type:inline-size}
+@container (max-width:460px){.wb-docfile{flex-wrap:wrap} .wb-docfile .wb-file-text{flex:1 1 0} .wb-docfile .wb-item-acts{width:100%;padding-left:48px;justify-content:flex-start}}   /* two columns in a narrow window */
 .wb-row{width:100%;border-bottom:1px solid var(--line)} .wb-row:last-child{border-bottom:0}
 .wb-docfile{display:flex;align-items:center;gap:14px;padding:12px 18px}
 .wb-docfile .wb-out-mark{width:34px;height:34px;border-radius:8px;font-size:12px} .wb-docfile .wb-file-dir{font-size:13px;margin-top:0}

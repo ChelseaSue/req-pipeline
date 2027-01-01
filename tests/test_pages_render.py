@@ -205,6 +205,8 @@ def design_items(h: Home, repo: Path) -> list[str]:
     # sent back by the person: queued for the round of changes (2026-12-30)
     t = s.create(kind="sad", title="sad-sent-back", project="", root=str(repo), word=False, output_dir=(repo / "design").as_posix(),
                  inputs={"srs": {"paths": [now.as_posix()], "candidates": [], "source": "手动选择"}})
+    t["input_log"] = [{"time": "2026-12-30T08:00:00+08:00", "files": [{"label": "通信矩阵", "path": "D:/old/旧矩阵.xlsx"}]},
+                      {"time": "2026-12-30T09:00:00+08:00", "files": [{"label": "软件需求规范 SRS", "path": now.as_posix()}]}]
     t.update(results={"sad": {"md": md.as_posix(), "tbd": 0, "summary": "生成了", "conflicts": [
                  {"item": "超时", "srs": "300 ms", "code": "", "document": "500 ms", "adopted": "300 ms"}]}},
              feedback=[{"round": 1, "text": "改 3.2 节", "files": [], "time": "2026-12-30T10:00:00+08:00"}], resume_to="revise")
@@ -542,6 +544,25 @@ def test_the_task_page_is_in_parts_and_what_is_settled_is_folded(server):
     sent = next(b for b in pages if "sad-sent-back" in b)
     assert "待确认的事项：1 处冲突" in sent and "wb-fold" in sent
     assert any("追溯覆盖" in b and "未追溯 1 项" in b and "检查结果" in b and "核对与说明" in b for b in pages)
+
+
+def test_every_task_page_shows_its_input_files_and_what_came_in_later(server):
+    """User request 2027-01-01: the task page listed what it wrote, not what it was given."""
+    base, ids, _ = server
+    pages = {i: get(f"{base}/{'design' if i.startswith('DS-') else 'verify' if i[:3] in ('UT-', 'IT-') else 'integrate'}/{i}")[1]
+             for i in ids if i[:3] in ("DS-", "UT-", "IT-", "IN-")}
+    review = next(b for b in pages.values() if "srs-review" in b)
+    for text in ("输入文件（1 项，中途补充 1 项）", "中途补充", "意见的附件 · 第 1 轮修改 12-25 10:00", "截图.png", "没有提供：", "通信矩阵"):
+        assert text in review, text
+    changed = next(b for b in pages.values() if "sad-sent-back" in b)
+    for text in ("中途补充 1 项", "修改配置时加入 12-30 09:00", "now_SRS.md", "修改配置时去掉：旧矩阵.xlsx（通信矩阵）"):
+        assert text in changed, text
+    swdd = next(b for b in pages.values() if "swdd-done" in b)
+    assert "输入文件（3 项）" in swdd and "ModB" in swdd
+    ut, it = (next(b for i, b in pages.items() if i.startswith(p) and f"{k}-done" in b) for p, k in (("UT-", "ut"), ("IT-", "it")))
+    assert "ModA 的软件详细设计" in ut and "ModA 的源码" in ut and "中途补充" not in ut
+    assert "组件 MODA 的源码" in it and "SWE.5 模板目录" in it and "没有提供：目标机 map 文件" in it
+    assert any("交付文件模板目录" in b for i, b in pages.items() if i.startswith("IN-"))
 
 
 def test_a_task_paused_at_the_limit_says_when_it_goes_on(server):

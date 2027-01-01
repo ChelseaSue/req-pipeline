@@ -6,7 +6,6 @@ the task page (progress, per-module results / the integration test report, failu
 The building blocks (frame, card, btn, ...) come from web_pages.register_pages, passed in as `w`."""
 from __future__ import annotations
 
-import os
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,10 +13,10 @@ from typing import Any
 
 from orchestrator import folder_picker, projects
 from orchestrator import verify as vz
-from orchestrator import quota
+from orchestrator import quota, web_inputs
 from orchestrator.agents import reason_short
 from orchestrator.design import ActionError
-from orchestrator.web_design import CANCEL_TEXT, hm, open_folder, push_text, work_info, work_open_button
+from orchestrator.web_design import CANCEL_TEXT, hm, open_file, open_folder, push_text, work_info, work_open_button
 
 SOURCE_TONE = {"脚本匹配": "green", "手动选择": "blue", "上次使用": "blue", "不在范围": "grey"}
 
@@ -48,14 +47,6 @@ def progress_text(t: dict[str, Any]) -> str:
 
 def _mode(t: dict[str, Any]) -> str:
     return "regression" if (t.get("regression") or {}).get("on") else (t.get("settings") or {}).get("mode") or "full"
-
-
-def open_file(path: str) -> None:
-    """Open a report or a deliverable with its program (the workbench runs on the user's own computer)."""
-    try:
-        os.startfile(path)        # type: ignore[attr-defined]
-    except (OSError, AttributeError):
-        open_folder(path)
 
 
 def tool_problems(kind: str) -> list[str]:
@@ -996,6 +987,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             results(t, "metrics")
             with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):
                 with ui.column().classes("gap-5").style("flex:1.6;min-width:0"):
+                    web_inputs.draw(ui, w, t, vz.input_rows(t), flow().project(t), seen, missing=vz.missing_labels(t),
+                                    open_=not res)
                     results(t, "detail")
                     if s in ("queued", "paused") + vz.AUTO and not res:
                         with w.card():

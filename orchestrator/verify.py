@@ -27,7 +27,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import control, gitops, projects, quota
+from orchestrator import control, gitops, projects, quota, task_inputs
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.design import LAYOUT, SRC_EXTS, ActionError, code_folders, doc_names, find_modules, is_output, modules_by_origin  # noqa: F401
@@ -667,6 +667,41 @@ def git_head(root: str | Path) -> str:
 def module_list(task: dict[str, Any]) -> list[tuple[str, str]]:
     paths = ((task.get("inputs") or {}).get("modules") or {}).get("paths") or []
     return [(Path(p).name, Path(p).as_posix()) for p in paths]
+
+
+def input_rows(task: dict[str, Any]) -> list[dict[str, str]]:
+    """Every file and folder chosen for the task (输入文件 on its page)."""
+    inputs, s, out = task.get("inputs") or {}, task.get("settings") or {}, []
+
+    def take(key: str, label: str) -> None:
+        r = inputs.get(key) or {}
+        out.extend(task_inputs.row(label, p, r.get("source", "")) for p in r.get("paths") or [])
+    if task["kind"] == "ut":
+        for name, path in module_list(task):
+            sw = (inputs.get("swdd") or {}).get(name) or {}
+            if sw.get("path"):
+                out.append(task_inputs.row(f"{name} 的软件详细设计", sw["path"], sw.get("source", "")))
+            out.append(task_inputs.row(f"{name} 的源码", path, (inputs.get("modules") or {}).get("source", "")))
+        take("strategy", "单元验证策略")
+        for key, (_, label) in UT_TEMPLATES.items() if s.get("deliverables") else ():
+            take(f"tpl_{key}", label)
+        return out
+    take("sad", "软件架构设计 SAD")
+    take("map", "目标机 map 文件")
+    reg = task.get("regression") or {}
+    if reg.get("on") and reg.get("previous"):
+        out.append(task_inputs.row("上一轮测试记录", reg["previous"]))
+    take("templates_dir", "SWE.5 模板目录")
+    for c in inputs.get("components") or []:
+        if c.get("dir") and c.get("source") != "不在范围":
+            out += [task_inputs.row(f"组件 {c['short']} 的源码", d, c.get("source", "")) for d in component_dirs(c)]
+    return out
+
+
+def missing_labels(task: dict[str, Any]) -> list[str]:
+    """The optional inputs nothing was chosen for."""
+    key, label = ("strategy", "单元验证策略") if task["kind"] == "ut" else ("map", "目标机 map 文件")
+    return [] if ((task.get("inputs") or {}).get(key) or {}).get("paths") else [label]
 
 
 def problems_before_start(task: dict[str, Any]) -> list[str]:
@@ -1422,6 +1457,7 @@ class VerifyFlow(quota.Pausable):
         if problems:
             raise ActionError("；".join(problems))
         task["results"] = {}
+        task_inputs.note(task, input_rows(task), self.project(task))
         self._go(task, GEN[task["kind"]], "提交并入队")
 
     def retry(self, vid: str) -> None:
@@ -1450,6 +1486,7 @@ class VerifyFlow(quota.Pausable):
         task = self.store.load(vid)
         if task["status"] not in ("draft", "failed", "paused", "cancelled"):
             raise ActionError(f"{vid} 正在排队或执行，不能修改配置")
+        task_inputs.before_change(task, input_rows(task), self.project(task))
         task.update(changes)
         if task["status"] != "draft":
             self.store.transition(task, "draft", "human", "修改配置")

@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from orchestrator import callgraph, code_origin, control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update, tbds
+from orchestrator import callgraph, code_origin, control, gitops, input_files, placing, projects, quota, review_items, srs_check, srs_update, task_inputs, tbds
 from orchestrator.agents import fail_text
 from orchestrator.config import CODE_ROOT, Home
 from orchestrator.models import run_fields
@@ -793,6 +793,27 @@ def gap_rows(task: dict[str, Any]) -> list[dict[str, Any]]:
                      "choice": choice, "text": "" if paths else (missing_text(kind, key) or ("不使用" if kind == "swdd" else "")),
                      "required": key in required, "kind": "input"})
     return rows
+
+
+def input_rows(task: dict[str, Any]) -> list[dict[str, str]]:
+    """Every file and folder chosen for the task (输入文件 on its page)."""
+    return [task_inputs.row(r["label"], p, r.get("source", "")) for r in gap_rows(task) for p in r.get("paths") or []]
+
+
+def updated_rows(task: dict[str, Any]) -> list[dict[str, str]]:
+    """The documents that were there before and are updated by the task: the copies made when it started."""
+    if is_trace(task["kind"]) or not task.get("backup"):
+        return []
+    old = [earlier_md(task, doc) for doc in docs_of(task["kind"]) if doc != "swdd"]
+    if "swdd" in docs_of(task["kind"]):
+        old += [f.as_posix() for name, _ in module_list(task)
+                if (f := Path(task["backup"]) / "swdd" / name / swdd_md(task, name).name).is_file()]
+    return [task_inputs.row("原来的文档（在它上面更新）", f) for f in old if f]
+
+
+def missing_labels(task: dict[str, Any]) -> list[str]:
+    """The input rows nothing was chosen for."""
+    return [r["label"] for r in gap_rows(task) if not r.get("paths") and r["state"] != "passed"]
 
 
 def row_decisions(task: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2579,8 +2600,8 @@ class DesignFlow(quota.Pausable):
             raise ActionError(f"附件超过 {FEEDBACK_MAX_BYTES // 1024 // 1024} MB：" + "、".join(big))
         word = list(word or []) + self._take_edits(task)[1]
         if word:
-            files += [(f"手动修改_{f.name}", f.read_bytes()) for f in word]
-            text += ("\n另外，验收人在项目文件夹里直接改过这些文件（见附件 " + "、".join(f"手动修改_{f.name}" for f in word)
+            files += [(f"{task_inputs.HAND_CHANGED}{f.name}", f.read_bytes()) for f in word]
+            text += ("\n另外，验收人在项目文件夹里直接改过这些文件（见附件 " + "、".join(f"{task_inputs.HAND_CHANGED}{f.name}" for f in word)
                      + "）：和 Markdown 对照，把其中手动改的内容同步到 Markdown，它们会由 Markdown 重新生成。")
         rounds = task.setdefault("feedback", [])
         n = len(rounds) + 1
@@ -3050,6 +3071,7 @@ class DesignFlow(quota.Pausable):
         task["conflict_review"] = {}                  # and so were the confirmed conflicts
         task["seeded"] = {}                           # a Word file converted by the earlier run
         task.pop("accept_error", None)
+        task_inputs.note(task, input_rows(task), self.project(task))
         self._go(task, first_step(task["kind"]), "提交并入队")
 
     def retry(self, did: str) -> None:
@@ -3080,6 +3102,7 @@ class DesignFlow(quota.Pausable):
         task = self.store.load(did)
         if task["status"] not in ("draft", "failed", "paused", "cancelled", "done", "review"):
             raise ActionError(f"{did} 正在排队或执行，不能修改配置")
+        task_inputs.before_change(task, input_rows(task), self.project(task))
         task.update(changes)
         if task["status"] != "draft":
             self.store.transition(task, "draft", "human", "修改配置")

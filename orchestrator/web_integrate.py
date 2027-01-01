@@ -11,11 +11,10 @@ from typing import Any
 from orchestrator import folder_picker, projects
 from orchestrator import integrate as iz
 from orchestrator import verify as vz
-from orchestrator import quota, web_review
+from orchestrator import quota, web_inputs, web_review
 from orchestrator.agents import reason_short
 from orchestrator.design import ActionError
-from orchestrator.web_design import SOURCE_TONE, hm, open_folder
-from orchestrator.web_verify import open_file
+from orchestrator.web_design import SOURCE_TONE, hm, open_file, open_folder
 
 
 def progress_text(t: dict[str, Any]) -> str:
@@ -652,6 +651,8 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 ui.label(f"{hm(n['time'])} {n['text']}").classes("wb-small wb-warn")
             with ui.row().classes("w-full gap-5 wb-cols no-wrap items-start"):
                 with ui.column().classes("gap-5").style("flex:1.6;min-width:0"):
+                    web_inputs.draw(ui, w, t, iz.input_rows(t), (backend.cfg().get("projects") or {}).get(t["project"]),
+                                    seen, missing=iz.missing_labels(t), open_=not res)
                     results(t)
                 with ui.column().classes("gap-5").style("flex:1;min-width:0"):
                     with w.card():
