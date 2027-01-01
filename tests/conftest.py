@@ -1,8 +1,39 @@
-"""No test installs cscope or needs it: the call tables of a SWDD come from here. A test about them uses its own."""
+"""What every test gets: a limit on how often a flow may be stepped, and a stand-in for cscope (no test installs it or
+needs it: the call tables of a SWDD come from here; a test about them uses its own)."""
+import functools
 import json
 from pathlib import Path
 
 import pytest
+
+
+TICKS = 150             # far above what any test needs: a loop that gets here waits for a state that never comes
+
+
+def bounded(tick, limit=TICKS):
+    """tick() that fails the test after `limit` calls. Tests wait with "while status != ...: tick()": when a new state
+    makes a task stop earlier, such a loop never ends and the whole run hangs (lesson 118)."""
+    left = [limit]
+
+    @functools.wraps(tick)
+    def step(*args, **kw):
+        left[0] -= 1
+        if left[0] < 0:
+            pytest.fail(f"推进了 {limit} 次还没有到等待的状态")       # not an Exception: no retry loop swallows it
+        return tick(*args, **kw)
+    step.limit = limit
+    return step
+
+
+def flows():
+    from orchestrator import design, integrate, machine, scheduler, verify
+    return [machine.Workflow, design.DesignFlow, verify.VerifyFlow, integrate.IntegrateFlow, scheduler.Scheduler]
+
+
+@pytest.fixture(autouse=True)
+def no_endless_loops(monkeypatch):
+    for cls in flows():
+        monkeypatch.setattr(cls, "tick", bounded(cls.tick))
 
 
 @pytest.fixture(autouse=True)

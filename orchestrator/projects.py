@@ -731,12 +731,15 @@ def local_branches(repo: str | Path) -> list[str]:
 
 # The 编译与模块 card and the output folders (详细设计 / 单元测试 / 集成测试) of the 项目信息 page: read fresh each time
 SOFT_KEYS = ("build", "module_roots", "docs.swdd_dir", "unit_test.root", "integration_test.root", "worktree_root", "ids")
-DEFAULT_SWDD_DIR = "aspice/swe.3"           # like the design board's SWDD output (user decision 2026-12-23)
-DEFAULT_IT_ROOT = "aspice/swe.5"            # swit's workspace and deliverables, as the verification board had it
+# Default output folders under the project (user rules 2026-12-19): the only place they are written down
+ASPICE_OUT = {"srs": "aspice/swe.1", "sad": "aspice/swe.2", "swdd": "aspice/swe.3", "ut": "aspice/swe.4",
+              "it": "aspice/swe.5"}
+DEFAULT_SWDD_DIR = ASPICE_OUT["swdd"]       # like the design board's SWDD output (user decision 2026-12-23)
+DEFAULT_IT_ROOT = ASPICE_OUT["it"]          # swit's workspace and deliverables, as the verification board had it
 # names on the page and in messages, without the SRS / SAD / SWDD / SWUV prefixes (user request 2026-12-23)
 SWDD_LABEL, SWUV_LABEL, SWIT_LABEL = "软件详细设计", "软件单元测试", "软件集成测试"
 # shared with the 验证板块 (user decision 2026-12-19: unit tests live in <工程>/aspice/swe.4/<模块>/ for both)
-DEFAULT_UNIT_TEST = {"root": "aspice/swe.4", "deliverables": False}
+DEFAULT_UNIT_TEST = {"root": ASPICE_OUT["ut"], "deliverables": False}
 
 
 def _norm_path(p: Any) -> str:

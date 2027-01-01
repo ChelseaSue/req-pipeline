@@ -397,7 +397,8 @@ def fake_integrate_runner(agent: str, spec: Any, prompt: str, *, workdir: Any, t
         return ok({"summary": f"（假）保留两边的改动，解决了 {len(files)} 个文件的冲突",
                    "files": [{"path": f, "how": "两边都保留"} for f in files], "needs_human": "", "notes": ""})
     if step == "fixing":
-        tracked = subprocess.run(["git", "-C", str(wd), "ls-files", "*.c"], capture_output=True, text=True).stdout.split()
+        tracked = subprocess.run(["git", "-C", str(wd), "ls-files", "*.c"], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace").stdout.split()
         target = wd / (tracked[0] if tracked else "fix.c")
         with open(target, "a", encoding="utf-8") as f:
             f.write("/* (fake) integration fix */\n")

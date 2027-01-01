@@ -214,8 +214,7 @@ def missing_text(kind: str, key: str) -> str:
     return INPUTS[key].get("missing_text", "")
 
 
-# default output folders under the project (user rules 2026-12-19)
-DOC_OUT = {"srs": "aspice/swe.1", "sad": "aspice/swe.2", "swdd": "aspice/swe.3"}
+DOC_OUT = {doc: projects.ASPICE_OUT[doc] for doc in ("srs", "sad", "swdd")}
 
 
 def default_out(base: str | Path, doc: str) -> str:

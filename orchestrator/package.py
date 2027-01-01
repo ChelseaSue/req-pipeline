@@ -46,7 +46,8 @@ def personal_markers(repo: Path, extra: list[str] | None = None) -> list[str]:
     for name in (os.environ.get("USERNAME"), os.environ.get("USER"), Path.home().name):
         if name and len(name) >= 3 and name.lower() not in {"user", "admin", "administrator", "runner"}:
             marks.add(name)
-    email = subprocess.run(["git", "-C", str(repo), "config", "user.email"], capture_output=True, text=True).stdout.strip()
+    email = subprocess.run(["git", "-C", str(repo), "config", "user.email"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace").stdout.strip()
     if email:
         marks.add(email)
     try:
@@ -201,7 +202,8 @@ def sync_dir(dest: Path, repo: Path = CODE_ROOT,
         raise PackageError(f"目录不存在：{dest}")
     git_dir = dest / ".git"
     record_path = git_dir / SYNC_RECORD if git_dir.is_dir() else None
-    record: dict[str, str] = {}
+    record: dict[str, str | None] = {}
+    changed: list[str] = []
     if record_path and record_path.is_file():
         record = json.loads(record_path.read_text(encoding="utf-8"))
 
@@ -222,7 +224,8 @@ def sync_dir(dest: Path, repo: Path = CODE_ROOT,
 
     tops = {Path(p).parts[0] for p in files if len(Path(p).parts) > 1}
     stale = [p for p in set(tracked) | set(record)
-             if p not in files and ((len(Path(p).parts) > 1 and Path(p).parts[0] in tops) or p in record)]
+             if p not in files and (dest / p).is_file()
+             and ((len(Path(p).parts) > 1 and Path(p).parts[0] in tops) or record.get(p))]
     written = 0
     for rel, data in files.items():
         f = dest / rel
@@ -234,7 +237,10 @@ def sync_dir(dest: Path, repo: Path = CODE_ROOT,
     for rel in stale:
         (dest / rel).unlink(missing_ok=True)
     if record_path:
-        done = {**{p: None for p in stale}, **{p: _sha(d) for p, d in files.items()}}     # None: deleted by the sync
+        # None: deleted by a sync and not committed yet. Once committed the path is forgotten, so it is not counted
+        # again and a file the user puts there later is the user's own.
+        gone = {*stale, *(p for p in record if p in changed and not (dest / p).exists())}
+        done = {**{p: None for p in gone}, **{p: _sha(d) for p, d in files.items()}}
         record_path.write_text(json.dumps(done, ensure_ascii=False, indent=0), encoding="utf-8")
     notes.append(f"已同步到 {dest}（提交 {commit}）：{len(files)} 个文件，更新 {written} 个，删除 {len(stale)} 个；"
                  "没有提交，请在那里检查后自己提交")

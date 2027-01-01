@@ -172,6 +172,7 @@ def _listener_pid(port: int) -> int:
         return 0
     try:
         out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=15,
+                             encoding="utf-8", errors="replace",      # only the ASCII lines are read
                              creationflags=subprocess.CREATE_NO_WINDOW).stdout
     except (OSError, subprocess.TimeoutExpired):
         return 0

@@ -2,7 +2,7 @@
 import pytest
 
 from orchestrator import gitops
-from orchestrator.package import PackageError, sync_dir
+from orchestrator.package import SYNC_RECORD, PackageError, sync_dir
 from tests.test_gitops import repo, sh, write  # noqa: F401  (fixture reuse)
 
 
@@ -68,3 +68,28 @@ def test_the_users_uncommitted_edits_stop_the_sync(tmp_path, repo, dest):
     assert "src/main.c" in str(e.value) and "notes.txt" in str(e.value)
     assert "return 42" in (dest / "src" / "main.c").read_text()        # untouched
     assert gitops.is_dirty(dest)
+
+
+def test_a_file_deleted_by_an_earlier_sync_is_counted_once(tmp_path, repo, dest):
+    """The old record kept a deleted file for ever: each sync said "删除 1 个" although nothing was deleted."""
+    assert "删除 1 个" in sync(repo, dest, tmp_path)[-1]
+    assert "删除 0 个" in sync(repo, dest, tmp_path)[-1]                  # not committed yet: not the user's deletion, not new
+    sh(dest, "add", "-A"); sh(dest, "commit", "-qm", "release 2")
+    assert "删除 0 个" in sync(repo, dest, tmp_path)[-1]
+    assert "old.c" not in (dest / ".git" / SYNC_RECORD).read_text(encoding="utf-8")
+
+
+def test_the_users_own_file_at_a_deleted_path_is_kept(tmp_path, repo, dest):
+    """Once the deletion is committed the path is free: a file the user commits there is not part of the release."""
+    write(repo / "tool.txt", "ours\n")
+    sh(repo, "add", "-A"); sh(repo, "commit", "-qm", "tool")
+    sync(repo, dest, tmp_path)
+    sh(dest, "add", "-A"); sh(dest, "commit", "-qm", "release 2")
+    sh(repo, "rm", "-q", "tool.txt"); sh(repo, "commit", "-qm", "no tool")
+    sync(repo, dest, tmp_path)
+    assert not (dest / "tool.txt").exists()
+    sh(dest, "add", "-A"); sh(dest, "commit", "-qm", "release 3")
+    write(dest / "tool.txt", "mine\n")
+    sh(dest, "add", "-A"); sh(dest, "commit", "-qm", "my own file")
+    sync(repo, dest, tmp_path)
+    assert (dest / "tool.txt").read_text() == "mine\n"

@@ -4,7 +4,7 @@
 → SWDD 与单元验证 → 按任务的选择合入当期开发分支，或保留在临时分支上（默认）。
 
 - **安装和使用**：见 [docs/安装与使用说明.md](docs/安装与使用说明.md)（双击 `install.cmd` 安装，桌面"软件研发工作台"使用）。
-- **流程设计**：见 `docs/workflow/`：工作流说明、流程图（`.drawio`）、落地实施步骤（含经验与改进总表）。
+- **流程设计**：见 `docs/workflow/`：工作流说明、流程图（`.drawio`）、落地实施步骤（含经验与改进总表）。改代码前先看 `CLAUDE.md` 里的开发规则。
 - **Claude Code skill 入口**：本目录的 `SKILL.md`（安装时挂到 `~/.claude/skills/req-pipeline`）。
 
 ## 目录

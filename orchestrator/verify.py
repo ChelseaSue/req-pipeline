@@ -48,8 +48,8 @@ STATUS_LABEL = {"draft": "待提交", "queued": "排队中", "gen_ut": "单元�
 STATUS_TONE = {"draft": "amber", "queued": "grey", "gen_ut": "blue", "gen_it": "blue", "export": "blue", "done": "green",
                "failed": "red", "paused": "purple", "cancelled": "grey"}
 ID_RE = re.compile(r"^(UT|IT)-(\d+)\.json$")
-OUT = {"ut": "aspice/swe.4", "it": "aspice/swe.5"}   # under the 当前工程 (user rule 2026-12-19)
-SWDD_OUT = "aspice/swe.3"                        # where 设计 → 软件详细设计 writes the SWDD of a module
+OUT = {kind: projects.ASPICE_OUT[kind] for kind in ("ut", "it")}   # under the 当前工程 (user rule 2026-12-19)
+SWDD_OUT = projects.DEFAULT_SWDD_DIR             # where 设计 → 软件详细设计 writes the SWDD of a module
 DEFAULT_TIMEOUT_S = {"gen_ut": 7200, "gen_it": 14400}
 ASIL = ("QM", "A", "B", "C", "D")
 LANGUAGES = {"zh": "中文", "en": "英文", "bilingual": "中英双语"}
@@ -657,7 +657,7 @@ def previous_records(store: "VerifyStore", root: str) -> tuple[str, str]:
 def git_head(root: str | Path) -> str:
     try:
         r = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
-                           timeout=20)
+                           encoding="utf-8", errors="replace", timeout=20)
         return r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""

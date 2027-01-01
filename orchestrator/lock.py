@@ -33,7 +33,7 @@ class InstanceLock:
     def holder(path: Path) -> int | None:
         """PID of the live process holding the lock, or None (no lock file, or a stale one)."""
         try:
-            pid = int(Path(path).read_text().strip() or 0)
+            pid = int(Path(path).read_text(encoding="utf-8").strip() or 0)
         except (OSError, ValueError):
             return None
         return pid if pid and _pid_alive(pid) else None
@@ -48,7 +48,7 @@ class InstanceLock:
                 return self
             except FileExistsError:
                 try:
-                    pid = int(self.path.read_text().strip() or 0)
+                    pid = int(self.path.read_text(encoding="utf-8").strip() or 0)
                 except (OSError, ValueError):
                     pid = 0
                 if pid and _pid_alive(pid):
