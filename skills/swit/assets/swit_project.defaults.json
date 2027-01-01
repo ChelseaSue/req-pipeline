@@ -40,7 +40,7 @@
     }
   },
   "scope": {
-    "_comment": "components: short names integrated with REAL code this round (empty = all components in the SAD). boundary: stubbed with CMock. exclusions: neither integrated nor stubbed (vendor MCAL/BSW/OS), with reason.",
+    "_comment": "components: short names integrated with REAL code this round (empty = all the SAD designs; the ones it only configures are left out). boundary: stubbed with CMock. exclusions: {component, reason, requirements} = a component of the SAD that is stubbed and gets no cases; {name, reason} = something else neither integrated nor stubbed.",
     "components": [],
     "boundary_headers": [],
     "exclusions": []

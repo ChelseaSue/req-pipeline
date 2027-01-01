@@ -260,15 +260,33 @@ def sha256(path: str | Path) -> str:
     return h.hexdigest()
 
 
+def _parser() -> int:
+    """The version of swit's reading rules (PARSER in its model.py): what an older one read is read again."""
+    try:
+        m = re.search(r"^PARSER = (\d+)", (SKILLS / "swit" / "scripts" / "sad" / "model.py").read_text(encoding="utf-8"), re.M)
+    except OSError:
+        m = None
+    return int(m.group(1)) if m else 0
+
+
+def _meta(model: Path) -> dict[str, Any]:
+    try:
+        return json.loads(model.read_text(encoding="utf-8")).get("meta") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def sad_model(h: Home, sad: str | Path) -> dict[str, Any]:
     """The SAD's architecture model by swit's own ingest (components, interfaces, ...), cached per SAD content in
-    <home>/runs/_swit_scan/<sha>/. {"components": [...], "error": ""}."""
+    <home>/runs/_swit_scan/<sha>/. {"components": [...], "error": ""}. Of each component also what the architecture
+    says of it: "type", "layer", "requirements", "design" (swit's design_of) and "changed", the number of its new or
+    modified interfaces."""
     sad = Path(sad)
     if not sad.is_file():
         return {"components": [], "error": f"SAD 不存在：{sad}"}
     d = h.runs / "_swit_scan" / sha256(sad)[:16]
     model = d / "ws" / "sad" / "arch_model.json"
-    if not model.is_file():
+    if not model.is_file() or _meta(model).get("parser", 1) < _parser():
         d.mkdir(parents=True, exist_ok=True)
         cfg = {"project": {"name": "scan"}, "workspace": (d / "ws").as_posix(), "sad": {"path": sad.as_posix()},
                "templates": {"dir": ""}}
@@ -280,7 +298,13 @@ def sad_model(h: Home, sad: str | Path) -> dict[str, Any]:
         data = json.loads(model.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         return {"components": [], "error": f"读不了 SAD 解析结果：{e}"}
-    comps = [{"short": c.get("short") or c.get("id") or c.get("name"), "id": c.get("id") or "", "name": c.get("name") or ""}
+    changed: dict[str, int] = {}
+    for i in data.get("interfaces") or []:
+        if i.get("status") in ("new", "modified"):
+            changed[i["component"]] = changed.get(i["component"], 0) + 1
+    comps = [{"short": c.get("short") or c.get("id") or c.get("name"), "id": c.get("id") or "", "name": c.get("name") or "",
+              "type": c.get("type") or "", "layer": c.get("layer") or "", "design": c.get("design") or "",
+              "requirements": c.get("requirements") or [], "changed": changed.get(c.get("short"), 0)}
              for c in data.get("components") or []]
     return {"components": [c for c in comps if c["short"]], "model": model.as_posix(), "sha": data.get("meta", {}).get("sha256", ""),
             "error": "" if comps else ("SAD 里没有识别到组件：集成测试要用按公司架构模板结构写的 SAD（有「软件组件 Software Components」章，每个组件一节，"
@@ -387,20 +411,39 @@ def declared_modules(sad: str | Path | None, comps: list[dict[str, Any]], module
     return out
 
 
+CONFIG_ONLY, BOUGHT, BY_CODE = "只配置", "外购件", "架构文档没写，按代码判断"
+BASE_LAYER = re.compile(r"(?i)mcal|amal|微控制器|(^|[^a-z])bsw([^a-z]|$)|基础软件")
+
+
+def architecture_scope(c: dict[str, Any], origin: str = "") -> tuple[bool, str]:
+    """(in the integration test, why) of a component by what the architecture document says of it (user decision
+    2026-12-31: the integration test follows the architecture design). BSW / MCAL and bought components that are only
+    configured are stubbed; of the ones the architecture changes only the new and modified interfaces are tested.
+    `origin`: what the file headers of its folders say, asked only when the document gives neither type nor layer."""
+    design = c.get("design")
+    if design == "config":
+        return False, BOUGHT if c.get("type") == "COTS" and not BASE_LAYER.search(c.get("layer") or "") else CONFIG_ONLY
+    if design == "changed":
+        return True, f"只测新增和修改的接口（{c['changed']} 个）" if c.get("changed") else "只测新增和修改的接口"
+    return (False, f"{origin}：{BY_CODE}") if origin and not design else (True, "")
+
+
 def match_components(comps: list[dict[str, Any]], modules: list[str], old: list[dict[str, Any]] | None = None,
                      sad: str | Path | None = None, vendor: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Each SAD component with its source folders ("dir", more in "extra_dirs"): the modules the SAD's own component
     table names for it, else the folder of the same name (case, separators and SWC_ / COMP_ prefixes ignored). The SAD
     goes first: a component LIB was given a supplier's folder "lib" (2026-12-31). "missing": modules the SAD names
-    that have no folder of their own. A component made of supplier or generated code only is out of scope: stubbed
-    (user decision 2026-12-31); such folders of another component are left out ("vendor_dirs"). Rows a person set keep
-    their choice (rule: a rescan keeps manual choices); the rest is left for a person to pick."""
+    that have no folder of their own. What is integrated is the architecture's word (architecture_scope, "why"); the
+    file headers decide only where it has none, and which folders of a component taken in are left out ("vendor_dirs").
+    Rows a person set keep their choice (rule: a rescan keeps manual choices; "taken": taken in by a person, no folder
+    yet); the rest is left for a person to pick."""
     vendor = vendor or {}
     by_name: dict[str, list[str]] = {}
     for m in modules:
         by_name.setdefault(_norm(Path(m).name), []).append(m)
     declared = declared_modules(sad, comps, modules, vendor)
     kept = {r["short"]: r for r in old or [] if r.get("source") in ("手动选择", "不在范围") and not r.get("why")}
+    taken = {r["short"] for r in old or [] if r.get("taken")}
     rows = []
     for c in comps:
         if c["short"] in kept:
@@ -424,8 +467,11 @@ def match_components(comps: list[dict[str, Any]], modules: list[str], old: list[
             row["missing"] = said["missing"]
         if own and theirs:
             row["vendor_dirs"] = theirs
-        elif theirs:
-            row.update(source="不在范围", why=vendor[theirs[0]])
+        inside, why = architecture_scope(c, vendor[theirs[0]] if theirs and not own else "")
+        if c["short"] in taken:
+            row["taken"] = True
+        elif not inside:
+            row.update(source="不在范围", why=why)
         rows.append(row)
     return rows
 
@@ -437,7 +483,7 @@ def component_dirs(row: dict[str, Any]) -> list[str]:
 def choose_dir(row: dict[str, Any], path: str, add: bool = False) -> None:
     """A person's source folder for a component, in place of the ones it has or one more."""
     dirs = list(dict.fromkeys([*(component_dirs(row) if add else []), Path(path).as_posix()]))
-    for k in ("why", "extra_dirs") + (() if add else ("missing", "vendor_dirs")):
+    for k in ("why", "taken", "extra_dirs") + (() if add else ("missing", "vendor_dirs")):
         row.pop(k, None)
     row.update(dir=dirs[0], source="手动选择", **({"extra_dirs": dirs[1:]} if dirs[1:] else {}))
 
@@ -445,7 +491,62 @@ def choose_dir(row: dict[str, Any], path: str, add: bool = False) -> None:
 def set_scope(row: dict[str, Any], on: bool) -> None:
     """A person takes a component into the integration (`on`) or out of it; its folders stay known."""
     row.pop("why", None)
+    row.pop("taken", None)
     row["source"] = "不在范围" if not on else "手动选择" if row.get("dir") else ""
+    if on and not row.get("dir"):
+        row["taken"] = True
+
+
+def left_out(comps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [c for c in comps if c.get("source") == "不在范围"]
+
+
+def _tested(comps: list[dict[str, Any]], model: dict[str, Any]) -> set[str]:
+    """The keys of the interfaces that get a case of their own (swit's common.tested_model on this page's scope)."""
+    rows, out = {c["short"]: c for c in comps}, {c["short"] for c in left_out(comps)}
+    return {i["key"] for i in model.get("interfaces") or [] if i["component"] not in out
+            and not ((rows.get(i["component"]) or {}).get("design") == "changed" and i.get("status") not in ("new", "modified"))}
+
+
+REQ_ID = re.compile(r"(?i)^(软件)?需求\s*(id|编号|标识)|^req(uirement)?\.?\s*id")
+TEST_FIELD = re.compile(r"(?i)^(测试|验证)(方式|方法|阶段|级别|手段)?(\s*(test|verif).*)?$|^(test|verification)( (level|method|stage))?s?$")
+SWE6 = re.compile(r"(?i)swe\.?\s*6|合格性")
+
+
+def srs_tests(srs: str | Path | None) -> dict[str, str] | None:
+    """{requirement ID: its 测试 field} of an SRS (.md / .docx), one table per requirement or one row each. None: no
+    SRS, or no requirement in it."""
+    out: dict[str, str] = {}
+    now, cols = "", None
+    for row in _sad_rows(srs):
+        cells = [re.sub(r"[`*]", "", c).strip() for c in row]
+        if REQ_ID.match(cells[0]):
+            col = next((j for j, c in enumerate(cells) if j and TEST_FIELD.match(c)), 0)
+            now, cols = ("", col) if col else (cells[1] if len(cells) > 1 else "", None)
+            if now:
+                out.setdefault(now, "")
+        elif now and len(cells) > 1 and TEST_FIELD.match(cells[0]):
+            out[now] = cells[1]
+        elif cols and len(cells) > cols and re.fullmatch(r"[\w.-]+-\d+", cells[0]):
+            out[cells[0]] = cells[cols]
+        elif cols and len(cells) <= cols:
+            cols = None
+    return out or None
+
+
+def untested(comps: list[dict[str, Any]], tests: dict[str, str] | None) -> list[dict[str, Any]]:
+    """The requirements of components left out that no component taken in implements and whose 测试 field has no
+    software qualification test (SWE.6): nobody would test them. [{"id", "components", "test"}]; `test` None: the SRS
+    has no such requirement."""
+    if tests is None:
+        return []
+    held = {r for c in comps if c.get("source") != "不在范围" for r in c.get("requirements") or []}
+    out: dict[str, dict[str, Any]] = {}
+    for c in left_out(comps):
+        for r in c.get("requirements") or []:
+            if r not in held and not SWE6.search(tests.get(r) or ""):
+                out.setdefault(r, {"id": r, "components": [], "test": tests.get(r)})["components"].append(c["short"])
+    return list(out.values())
 
 
 def _with_layout(d: str) -> list[str]:
@@ -459,9 +560,30 @@ def _with_layout(d: str) -> list[str]:
     return [d, *(x.as_posix() for x in subs)]
 
 
-def detect_mode(out: str | Path, sad: str | Path, model: str | Path | None) -> tuple[str, str]:
+def _scope_differs(out: str | Path, model: str | Path | None, comps: list[dict[str, Any]] | None) -> bool:
+    """The interfaces to test now are not the ones the workspace has active cases for."""
+    if not comps or not model:
+        return False
+    try:
+        cases = json.loads((Path(out) / "swit_ws" / "cases" / "cases.json").read_text(encoding="utf-8"))["cases"]
+        want = _tested(comps, json.loads(Path(model).read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError):
+        return False
+    return want != {c.get("anchor_key") for c in cases if c.get("status") == "Active" and c.get("category") == "interface"}
+
+
+def detect_mode(out: str | Path, sad: str | Path, model: str | Path | None,
+                comps: list[dict[str, Any]] | None = None) -> tuple[str, str]:
     """(mode, why) like `swit.py status`: no baseline -> full; SAD unchanged -> execute; anchors changed ->
-    sad-change (only formatting changed -> execute)."""
+    sad-change (only formatting changed -> execute). The components to integrate (`comps`) are not the ones the cases
+    were made for -> sad-change too: a component taken in now has no cases yet."""
+    mode, why = _mode_by_sad(out, sad, model)
+    if mode == "execute" and _scope_differs(out, model, comps):
+        return "sad-change", "纳入集成测试的组件或接口和现有用例不一致：补上新纳入的用例，停用不再需要的"
+    return mode, why
+
+
+def _mode_by_sad(out: str | Path, sad: str | Path, model: str | Path | None) -> tuple[str, str]:
     base = Path(out) / "swit_ws" / "baseline" / "arch_model.json"
     if not base.is_file():
         return "full", "还没有基线：这个工程第一次做集成测试"
@@ -469,7 +591,8 @@ def detect_mode(out: str | Path, sad: str | Path, model: str | Path | None) -> t
         meta = json.loads(base.read_text(encoding="utf-8")).get("meta") or {}
     except (OSError, ValueError):
         return "full", "基线文件读不了，按首次测试处理"
-    if Path(sad).is_file() and meta.get("sha256") == sha256(sad):
+    same = Path(sad).is_file() and meta.get("sha256") == sha256(sad)
+    if same and not (model and meta.get("parser", 1) < _parser()):      # read by older rules: compared again
         return "execute", "SAD 与基线相同"
     if not model or not Path(model).is_file():
         return "sad-change", "SAD 文件与基线不同（没能比较架构锚点）"
@@ -481,14 +604,14 @@ def detect_mode(out: str | Path, sad: str | Path, model: str | Path | None) -> t
         changed = True
     if changed:
         return "sad-change", "SAD 的架构锚点与基线不同：" + (outp.splitlines()[-1] if outp else "")
-    return "execute", "SAD 文件改过，但架构锚点没有变化（只是格式）"
+    return "execute", "SAD 与基线相同" if same else "SAD 文件改过，但架构锚点没有变化（只是格式）"
 
 
 def scan_it(h: Home, root: str | Path, project: dict[str, Any] | None = None) -> dict[str, Any]:
     """SAD candidates (<root>/aspice/swe.2, the project's SAD), the SWE.5 template folder (under the root, else the
     one used last time), target map files and the module folders."""
     root = Path(root)
-    res: dict[str, Any] = {"sad": [], "templates_dir": [], "map": [], "modules": [], "error": ""}
+    res: dict[str, Any] = {"sad": [], "templates_dir": [], "map": [], "modules": [], "error": "", "srs_tests": None}
     if not root.is_dir():
         res["error"] = f"目录不存在：{root}"
         return res
@@ -514,6 +637,8 @@ def scan_it(h: Home, root: str | Path, project: dict[str, Any] | None = None) ->
         res["modules"], res["vendor"] = code_folders(root, (project or {}).get("module_roots") if own else None)
     except OSError as e:
         res["error"] = f"识别源码目录失败：{e}"
+    if own:
+        res["srs_tests"] = srs_tests(projects.doc_file(project or {}, "srs"))
     return res
 
 
@@ -792,7 +917,12 @@ def swit_project(task: dict[str, Any], existing: dict[str, Any] | None = None) -
     dirs = {c["short"]: [rel(x) for d in component_dirs(c) for x in _with_layout(d)]
             for c in comps if c.get("dir") and c.get("source") != "不在范围"}
     src["component_dirs"] = {k: v if len(v) > 1 else v[0] for k, v in dirs.items()}
-    cfg.setdefault("scope", {})["components"] = sorted(src["component_dirs"])
+    scope = cfg.setdefault("scope", {})
+    scope["components"] = sorted(src["component_dirs"])
+    # what is not integrated and why: swit makes no cases for it and says so in the strategy, the matrix and the report
+    scope["exclusions"] = [e for e in scope.get("exclusions") or [] if not e.get("component")] + \
+        [{"component": c["short"], "name": c.get("name") or c["short"], "reason": c.get("why") or "人工排除",
+          "requirements": c.get("requirements") or []} for c in left_out(comps)]
     cfg.setdefault("target", {})["map_file"] = next(iter((inputs.get("map") or {}).get("paths") or []), "")
     cfg.setdefault("output", {})["dir"] = "."
     return cfg
@@ -807,8 +937,7 @@ def build_it_job(task: dict[str, Any], project_file: Path, build: str) -> dict[s
             "regression": ({"previous": reg.get("previous", ""), "range": reg.get("range", ""),
                             "defects": reg.get("defects", "")} if reg.get("on") else None),
             "build_command": build,
-            "out_of_scope": [c["short"] for c in (task.get("inputs") or {}).get("components") or []
-                             if c.get("source") == "不在范围"],
+            "out_of_scope": [c["short"] for c in left_out((task.get("inputs") or {}).get("components") or [])],
             "vendor_dirs": {c["short"]: c["vendor_dirs"] for c in (task.get("inputs") or {}).get("components") or []
                             if c.get("vendor_dirs") and c.get("source") != "不在范围"},
             "modules_without_folder": {c["short"]: c["missing"] for c in (task.get("inputs") or {}).get("components") or []
@@ -820,11 +949,13 @@ def it_prompt(task: dict[str, Any], job_path: Path) -> str:
             "使用 `swit` skill，按其中的「工作台调用模式（验证任务）」执行。\n"
             f"- 任务文件：{job_path.as_posix()}。先读它：项目配置文件、模式、回归输入、编译命令都在里面；不要提问。\n"
             "- 项目配置里工作台写好的键（project、sad.path、templates.dir、sources.root、sources.component_dirs、"
-            "scope.components、target.map_file、content_language、workspace、output.dir）不要改；"
+            "scope.components、scope.exclusions 里带 component 的项、target.map_file、content_language、workspace、output.dir）不要改；"
             "include_dirs / defines / environment_difference 等由你按工程实际补全。\n"
             "- 任务文件的 `modules_without_folder` 是 SAD 写明、但没有单独目录的模块（按组件列出），多半是公共目录下的单独文件："
             "找到对应的 .c 后写进 `sources.glue_sources` 一起编译，找不到的写进 `notes`。"
             "`vendor_dirs` 是这些组件里的供应商代码和工具生成的代码：不编译进来，在边界打桩，需要它们的头文件时加进 include_dirs。\n"
+            "- 集成测试的范围跟着架构设计走：`scope.exclusions` 里的组件在边界打桩，不给它们自身写用例；架构里 BSW / MCAL 只改了一部分的，"
+            "只测新增和修改的接口。这些由 skill 的脚本处理，不要自己把它们加回来；我们的组件调用它们的顺序、参数和错误处理照常测。\n"
             f"- 工作区和交付物都在 {out_dir(task)}。不要修改被测源码和 SAD；不要改工作区以外的文件。\n"
             "- 按 skill 的流程跑到 build 和 check；测试失败如实记录，不要为了通过改测试的期望值。\n\n"
             "完成后按要求的 JSON 返回：`mode` 实际执行的模式；`rounds` build / check 用到的轮次（回归时是首轮和回归轮，"

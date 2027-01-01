@@ -29,7 +29,8 @@ import openpyxl
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
-from common import Project, load_json, utf8_console  # noqa: E402
+from common import (Project, excluded_components, integrated_components, load_json, tested_model,  # noqa: E402
+                    untested_interfaces, utf8_console)
 from rounds import CATS, by_category, load_round, metrics, ratio, verdict  # noqa: E402
 import xlsx_util as X  # noqa: E402
 from convert import convert  # noqa: E402
@@ -256,7 +257,8 @@ def _remark(prj, c):
     return ''
 
 
-def build_trace(prj, reg, model, change):
+def build_trace(prj, reg, full, change):
+    model, skip = tested_model(prj, full), untested_interfaces(prj, full)
     out = out_path(prj, 'trace')
     wb, reused = template_book(prj, 'trace', out, living=True)
     act = [c for c in reg['cases'] if c['status'] == 'Active']
@@ -294,6 +296,9 @@ def build_trace(prj, reg, model, change):
                     for c in cs:
                         rows.append({'anchor_name': a['name'], 'anchor_id': a['id'] or 'NO-ID',
                                      'case_name': c['name'], 'case_id': c['id'], 'remark': _remark(prj, c)})
+                for a in (x for x in full['interfaces'] if x['key'] in skip) if cat == 'interface' else ():
+                    rows.append({'anchor_name': a['name'], 'anchor_id': a['id'] or 'NO-ID', 'case_name': '', 'case_id': '',
+                                 'remark': prj.text('不在集成测试范围：', 'Not in the integration test: ') + skip[a['key']]})
             _fill_trace_sheet(ws, rows, stats[cat], direction)
     out_, ver = finish(wb, prj, out, change, reused, 'trace')
     return out_, ver, stats
@@ -415,8 +420,9 @@ def build_report(prj, reg, model, rounds, defects, change):
     fcov = ratio(tot.get('functions_hit', 0), tot.get('functions_total', 0)) if tot else None
     ccov = ratio(tot.get('calls_hit', 0), tot.get('calls_total', 0)) if tot else None
     design = {}
+    tested, left_out = tested_model(prj, model), excluded_components(prj, model)
     for cat in CATS:
-        anchors = model[MODEL_KEY[cat]]
+        anchors = tested[MODEL_KEY[cat]]
         keys = {c['anchor_key'] for c in act if c['category'] == cat}
         design[cat] = ratio(sum(1 for a in anchors if a['key'] in keys), len(anchors))
     dfx = defects or []
@@ -468,10 +474,8 @@ def build_report(prj, reg, model, rounds, defects, change):
                              'exit': ir.get('exit_ok') if j == 0 else None})
     else:
         mods = {}
-        scope = set(prj.get('scope.components') or [c['short'] for c in model['components']])
-        for c in model['components']:
-            if c['short'] in scope:
-                mods.setdefault(c['module'], []).append(c['short'])
+        for c in integrated_components(prj, model):
+            mods.setdefault(c['module'], []).append(c['short'])
         tbd = T('【TBD-人工填写，取自 235 软件集成记录】', '【TBD-fill from AU-QR-R&D-235 integration record】')
         for j, (mod, comps) in enumerate(mods.items()):
             sec2.append({'round': T('首次集成', 'First time integration') if j == 0 else None,
@@ -550,6 +554,10 @@ def build_report(prj, reg, model, rounds, defects, change):
              f"Architecture coverage: interfaces {design['interface']:.0%}, dynamic behaviours {design['dynamic']:.0%}; "
              f"execution/pass rates see section 1; {transferred} target-hardware cases transferred to SWE.6; "
              f"{len(open_d)} open defects.") if design['interface'] is not None else ''
+    if left_out:
+        clar += T(f"不在集成测试范围的组件 {len(left_out)} 个（边界打桩，原因和对应需求见测试策略）：",
+                  f" {len(left_out)} components are not in the integration test (stubbed; reasons and requirements in the strategy): ") \
+            + T('、', ', ').join(left_out) + T('。', '.')
 
     # ---------- write bottom-up so inserted rows do not shift sections still to be written
     sec = _sections(ws)

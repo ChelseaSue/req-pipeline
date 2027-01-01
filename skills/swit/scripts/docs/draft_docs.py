@@ -20,7 +20,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from common import Project, host_tool, load_json, save_json, utf8_console  # noqa: E402
+from common import (Project, excluded_components, host_tool, load_json, save_json, tested_model,  # noqa: E402
+                    untested_interfaces, utf8_console)
 
 
 def tool_version(cmd):
@@ -40,7 +41,10 @@ def tool_version(cmd):
 
 
 def ctx(prj: Project):
-    model = load_json(prj.wsp('sad', 'arch_model.json'))
+    """(the architecture with only the test objects, the active cases)."""
+    full = load_json(prj.wsp('sad', 'arch_model.json'))
+    gone = excluded_components(prj, full)
+    model = dict(tested_model(prj, full), components=[c for c in full['components'] if c['short'] not in gone])
     reg = load_json(prj.wsp('cases', 'cases.json'), default={'cases': []})
     act = [c for c in reg['cases'] if c['status'] == 'Active']
     return model, act
@@ -54,6 +58,34 @@ def case_ids(prj):
         pre = f"{s['product']}-SWIT-{s['project']}-"
         return pre + prj.text('<组件或SYS>-XXXXX', '<component or SYS>-XXXXX'), pre + 'SYS-00001'
     return 'SWIT-XXXXX', 'SWIT-00001'
+
+
+def left_out_blocks(prj):
+    """The components and services of the architecture that are no test object, why, and their requirements."""
+    T = prj.text
+    full = load_json(prj.wsp('sad', 'arch_model.json'))
+    gone = excluded_components(prj, full)
+    skip = untested_interfaces(prj, full)
+    kept = {}
+    for i in full['interfaces']:
+        if i['key'] in skip and i['component'] not in gone:
+            kept.setdefault(i['component'], []).append(i['name'])
+    rows = [[str(n), k, e['name'], e['reason'], ', '.join(e['requirements']) or '-'] for n, (k, e) in enumerate(gone.items(), 1)]
+    out = []
+    if rows:
+        out += [{'p': T('以下组件不作为集成测试的对象：架构只做了选型和配置，或由人排除。它们在边界打桩，我们的组件对它们的调用顺序、参数和错误处理仍在测试范围内；'
+                        '它们自身的功能由软件合格性测试（SWE.6）按对应的软件需求验证：',
+                        'The following components are no object of the integration test (selected and configured only, or left out by a person). '
+                        'They are stubbed at the boundary; the calls our components make to them are still tested, and their own function '
+                        'is verified in SWE.6 against the software requirements:')},
+                {'table': {'header': [T('序号', 'No.'), T('组件', 'Component'), T('名称', 'Name'), T('原因', 'Reason'),
+                                      T('对应的软件需求', 'Software requirements')], 'rows': rows},
+                 'caption': T('不在集成测试范围的组件', 'Components not in the integration test')}]
+    if kept:
+        out += [{'p': T('以下组件只测本项目新建或修改的接口，沿用的接口不单独设计用例：',
+                        'Of the following components only the interfaces this project adds or changes are tested; these are taken over unchanged:')},
+                {'bullets': [f"{k}: {', '.join(v)}" for k, v in kept.items()]}]
+    return out
 
 
 def anchor_tables(prj, model, act):
@@ -175,7 +207,7 @@ def strategy(prj: Project):
         {'round': T('第1轮', 'Round 1'), 'components': comps_by_mod.get(m, []), 'note': m}
         for m in [x['short'] for x in model['modules']]]
     seq_rows = [[str(i), r['round'], ', '.join(r['components']), r.get('note', '')] for i, r in enumerate(order, 1)]
-    excl = prj.get('scope.exclusions') or []
+    excl = [e for e in prj.get('scope.exclusions') or [] if not e.get('component')]
     envdiff = prj.get('environment_difference') or T('【TBD-宿主机与目标机环境差异说明】', '【TBD-host vs target environment differences】')
     n_cases = len(act)
     by_ex = {}
@@ -226,7 +258,7 @@ def strategy(prj: Project):
             {'p': T('宿主机与目标机环境差异：', 'Differences between host and target environment: ') + envdiff},
             {'p': T('安全相关用例如需在量产一致的目标硬件上复现，转 SWE.6 执行并记录硬件/软件/工具版本。',
                     'Safety-related cases that must be reproduced on production-equivalent hardware are executed in SWE.6 with hardware / software / tool versions recorded.')}]},
-        {'match': r'(?i)^集成对象|^integration objects', 'blocks': [{'fill_table': 0, 'rows': obj_rows}] + anchor_tables(prj, model, act) + (
+        {'match': r'(?i)^集成对象|^integration objects', 'blocks': [{'fill_table': 0, 'rows': obj_rows}] + anchor_tables(prj, model, act) + left_out_blocks(prj) + (
             [{'p': T('不集成也不打桩的对象：', 'Objects neither integrated nor stubbed:')},
              {'bullets': [f"{e['name']}: {e['reason']}" for e in excl]}] if excl else [])},
         {'match': r'(?i)^集成方法|^integration methods', 'blocks': [{'p': prj.get('strategy.method_text') or T(
@@ -251,7 +283,7 @@ def strategy(prj: Project):
                     f'Cases are derived from the architecture anchors: {n_cases} in total (host {by_ex.get("host", 0)}, target static check '
                     f'{by_ex.get("target-static", 0)}, review {by_ex.get("review", 0)}, transferred to SWE.6 {by_ex.get("swe6", 0)}).')},
             {'fill_table': 0, 'rows': [
-                ['1', prj.get('project.software_name'), T('软件架构设计中定义的全部接口', 'All interfaces defined in the architecture'), '', T('接口测试', 'Interface testing'), 'Ceedling/CMock (host SIL)'],
+                ['1', prj.get('project.software_name'), T('软件架构设计中定义的接口（不在集成测试范围的见测试策略）', 'Interfaces defined in the architecture (the ones not in scope: see the test strategy)'), '', T('接口测试', 'Interface testing'), 'Ceedling/CMock (host SIL)'],
                 ['2', prj.get('project.software_name'), T('状态机/运行模式及组件间动态行为（时序）', 'State machines / operating modes and dynamic behaviour (sequences)'), '', T('功能测试', 'Functional testing'), 'Ceedling/CMock (host SIL)'],
                 ['3', prj.get('project.software_name'), T('周期/时基/超时（节拍计数）', 'Periods / time bases / timeouts (tick counting)'), '', T('性能测试', 'Performance testing'), 'Ceedling (host SIL)'],
                 ['4', prj.get('project.software_name'), T('资源消耗', 'Resource consumption'), 'ROM / RAM', T('性能测试', 'Performance testing'), T('目标机链接 map', 'Target linker map')],

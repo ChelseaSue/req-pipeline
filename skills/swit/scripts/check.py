@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import CASE_ID_RE, Project, load_json, utf8_console  # noqa: E402
+from common import CASE_ID_RE, Project, load_json, tested_model, utf8_console  # noqa: E402
 
 LEFTOVER = re.compile(r'【TBD|人工填写|【样本示例|【填写说明|待填')
 DUE = {'full': ['strategy', 'guide', 'cases', 'trace', 'record', 'report'],
@@ -95,8 +95,9 @@ def run(prj: Project, mode: str, rnd_names):
     if pend:
         add('FAIL', f'{len(pend)} 条用例仍是草稿/待复核（draft/stale），不得进入交付物：{", ".join(pend[:8])}{" ..." if len(pend) > 8 else ""}')
     keys = {c['anchor_key'] for c in act}
+    tested = tested_model(prj, model)
     for cat, mk in (('interface', 'interfaces'), ('dynamic', 'dynamic'), ('resource', 'resource'), ('performance', 'performance')):
-        miss = [a['name'] for a in model.get(mk, []) if a['key'] not in keys]
+        miss = [a['name'] for a in tested.get(mk, []) if a['key'] not in keys]
         if miss:
             add('FAIL', f'{cat}: {len(miss)} 个架构锚点没有用例：{", ".join(miss[:6])}')
     by = {c['id']: c for c in reg['cases']}

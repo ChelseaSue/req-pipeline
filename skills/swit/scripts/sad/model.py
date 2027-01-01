@@ -12,6 +12,14 @@ IDs follow the configuration management guide (item_ids.py: <product>-SWAD-<proj
 sad-generator writes them) and are taken verbatim; a component's short name is the ID's requirement-name segment.
 An anchor without an ID keeps id=null and key "NOID:<slug>" and is reported - IDs are never invented.
 
+What is tested follows the architecture (user decision 2027-01-01): each component carries "type" (COTS / STD / Reused /
+Dev, as the SAD says), "layer", "requirements" and "design":
+  config    a BSW / MCAL or other bought component that is only configured: no test object of its own
+  changed   the same, with services this project adds or changes: only those (interface "status" new / modified)
+  own       everything else: all its interfaces
+  ''        the SAD says neither type nor layer
+common.test_interfaces() applies it.
+
 Usage:
   model.py --ir ws/sad/sad_ir.json [--project swit_project.json] [--supplement ws/sad/arch_supplement.json]
            -o ws/sad/arch_model.json [--summary] [--list]
@@ -32,6 +40,7 @@ import item_ids  # noqa: E402
 FUNC_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\s*\(')
 MEASURE_RE = re.compile(r'(≤|<=|<|≥|>=|>|=|not exceed|must not exceed|less than|within|不超过|小于|大于)?\s*'
                         r'(\d+(?:\.\d+)?)\s*(us|µs|μs|ms|s|min|%|kb|kbyte|kbytes|byte|bytes|b|k|mb|hz|khz|mhz)\b', re.I)
+PARSER = 2        # raise it when the same SAD gives other anchors: a baseline parsed by older rules is compared again
 TIME_UNITS = {'us', 'µs', 'μs', 'ms', 's', 'min'}
 
 
@@ -161,15 +170,84 @@ def find_components(root, prof):
         mod = {'id': m.id, 'name': m.title, 'short': mshort, 'num': m.num, '_node': m}
         modules.append(mod)
         for c in m.children:
-            if cex.search(c.title):
+            if cex.search(c.title) and not re.match(prof['component_type']['title_regex'], c.title):
                 continue
             p = item_ids.parts(c.id) if c.id else None
             comps.append({'id': c.id, 'name': c.title,
                           'short': p['name'] if p else (c.id or short(c.title, prof['component_short_regex'])),
-                          'num': c.num, 'module': mshort, 'module_id': m.id,
+                          'num': c.num, 'module': mshort, 'module_id': m.id, 'layer': m.title,
                           'upstream': refs_req(c.upstream), 'downstream': [a for a, _ in c.downstream],
                           '_node': c})
     return chapter, modules, comps
+
+
+TYPES = (('COTS', r'(?i)cots|外购|商用'), ('STD', r'(?i)^std|^标准|^standard'), ('Reused', r'(?i)reuse|复用|沿用'),
+         ('Dev', r'(?i)^dev|自研|新开发|自主开发'))
+STATUS = (('unchanged', r'(?i)未改|未修改|不变|unchanged|not modified'), ('modified', r'(?i)修改|modif|changed'),
+          ('new', r'(?i)新建|新增|^new|added'))
+REQ_RE = re.compile(r'[A-Za-z][A-Za-z0-9_.]*(?:-[A-Za-z0-9_.]+)*-\d+')
+
+
+def _word(table, text):
+    return next((k for k, rx in table if re.search(rx, text or '')), '')
+
+
+def _cell(r, i):
+    return norm(r[i]).strip('`* ') if i is not None and i < len(r) else ''
+
+
+def plain_name(title, prof):
+    """「COTS：CAN 驱动」 -> 「CAN 驱动」."""
+    return re.sub(prof['component_type']['title_regex'], '', norm(title))
+
+
+def find_types(root, comps, prof):
+    """type and requirements of each component: the prefix of its heading, and the SAD's component tables (one row per
+    component, found by its ID in any cell or by its name; a table may have the ID in its last column)."""
+    ct = prof['component_type']
+    th, nh, rh = (re.compile(ct[k]) for k in ('header_regex', 'name_header_regex', 'requirement_header_regex'))
+    by = {}
+    for c in comps:
+        c['type'] = ''
+        c['requirements'] = []
+        m = re.match(ct['title_regex'], norm(c['name']))
+        if m:
+            c['type'] = _word(TYPES, m.group(1))
+        for k in (c['id'], plain_name(c['name'], prof)):
+            if k:
+                by.setdefault(k, c)
+    for n in root.walk():
+        for b in n.body:
+            if b['t'] != 'tbl' or len(b['rows']) < 2:
+                continue
+            head = [norm(x) for x in b['rows'][0]]
+            ti = next((i for i, h in enumerate(head) if th.search(h)), None)
+            ri = next((i for i, h in enumerate(head) if rh.search(h)), None)
+            ni = next((i for i, h in enumerate(head) if nh.search(h)), None)
+            if ti is None and ri is None:
+                continue
+            for r in b['rows'][1:]:
+                c = next((by[norm(x).strip('`* ')] for x in r if norm(x).strip('`* ') in by), None)
+                if c is None and ni is not None:
+                    c = by.get(norm(re.sub(r'`[^`]*`', '', r[ni] if ni < len(r) else '')))
+                if c is None:
+                    continue
+                if not c['type']:
+                    c['type'] = _word(TYPES, _cell(r, ti))
+                if ri is not None and ri < len(r):
+                    c['requirements'] += [x for x in REQ_RE.findall(r[ri]) if x not in c['requirements']]
+
+
+def design_of(c, interfaces, prof):
+    """config / changed / own / '' (see the module's docstring). A component of the MCAL layer is a configured one
+    whoever wrote the code, unless the SAD says it is newly developed; a BSW layer counts only without a type
+    (a project's own scheduler in the BSW layer is its own design)."""
+    ct = prof['component_type']
+    bought = c['type'] in ('COTS', 'STD') or c['type'] != 'Dev' and re.search(ct['mcal_regex'], c['layer'] or '') \
+        or not c['type'] and re.search(ct['bsw_regex'], c['layer'] or '')
+    if bought:
+        return 'changed' if any(i['component'] == c['short'] and i['status'] in ('new', 'modified') for i in interfaces) else 'config'
+    return 'own' if c['type'] else ''
 
 
 def _kv_rows(rows):
@@ -187,6 +265,7 @@ def find_interfaces(comps, prof, warnings):
     syn = re.compile(ip['syntax_row_regex'])
     hdr = re.compile(ip['api_table_header_regex'])
     exw = re.compile(ip['exclude_within_regex'])
+    usw, chw = re.compile(ip['used_within_regex']), re.compile(ip['changed_within_regex'])
     idre = re.compile(prof['item_detection']['id_regex'])
     out, seen = [], {}
     for c in comps:
@@ -195,6 +274,8 @@ def find_interfaces(comps, prof, warnings):
             if n is not cn and (exw.search(n.title) or any(exw.search(a.title) for a in n.ancestors()
                                                            if a is not cn and cn in list(a.ancestors()) + [cn])):
                 continue
+            within = [a.title for a in [n, *n.ancestors()] if a is not cn and cn in list(a.ancestors())]
+            part = 'changed' if any(chw.search(t) for t in within) else 'used' if any(usw.search(t) for t in within) else ''
             for b in n.body:
                 if b['t'] != 'tbl' or not b['rows']:
                     continue
@@ -205,8 +286,11 @@ def find_interfaces(comps, prof, warnings):
                     fm = FUNC_RE.search(sig)
                     name = fm.group(1) if fm else re.sub(r'\s+', '', n.title)
                     kv = _kv_rows(rows)
-                    _add_if(out, seen, warnings, c, name, sig, n.id if n is not cn else None,
-                            n.label(), kv, n.upstream, n.downstream)
+                    iid = n.id if n is not cn else None
+                    if not iid:
+                        m = idre.search(' '.join(kv.get('接口ID', kv.get('接口编号', []))))
+                        iid = m.group(0) if m else None
+                    _add_if(out, seen, warnings, c, name, sig, iid, n.label(), kv, n.upstream, n.downstream, part)
                     continue
                 head = [norm(x) for x in rows[0]]
                 col = next((i for i, h in enumerate(head) if hdr.match(h)), None)
@@ -224,26 +308,46 @@ def find_interfaces(comps, prof, warnings):
                         m = idre.search(r[idcol])
                         iid = m.group(0) if m else None
                     kv = {head[i]: [r[i]] for i in range(min(len(head), len(r))) if head[i]}
-                    _add_if(out, seen, warnings, c, fm.group(1), r[col], iid, n.label(), kv, [], [])
+                    _add_if(out, seen, warnings, c, fm.group(1), r[col], iid, n.label(), kv, [], [], part)
     return out
 
 
-def _add_if(out, seen, warnings, comp, name, sig, iid, where, kv, upstream, downstream):
+def _field(kv, zh, en):
+    """A row / column by its name in Chinese, English or both (「描述Description」, 「参数(输入)Parameters (in)」)."""
+    for k, v in kv.items():
+        if re.fullmatch(rf'(?i)(?:(?:{zh})\s*(?:{en})?|{en})', k):
+            return v
+    return []
+
+
+def _add_if(out, seen, warnings, comp, name, sig, iid, where, kv, upstream, downstream, part=''):
     key = (comp['short'], name)
-    if key in seen:
+    status = _word(STATUS, ' '.join(_field(kv, '状态', 'Status'))) or {'changed': 'modified', 'used': 'unchanged'}.get(part, '')
+    old = next((i for i in out if (i['component'], i['name']) == key), None) if key in seen else None
+    if old is not None and part and old['part'] and part != old['part']:
+        # the list of used services and the full description of a changed one: one interface, the fuller text kept
+        status = status if part == 'changed' or old['status'] == 'unchanged' else old['status']
+        if part == 'changed':
+            out.remove(old)
+            iid = iid or old['id']
+        else:
+            old['status'] = old['status'] if old['part'] == 'changed' else status
+            return
+    elif key in seen:
         warnings.append({'level': 'WARN', 'code': 'DUP-INTERFACE',
                          'msg': f"{comp['short']}.{name} 在 SAD 中出现多次（{seen[key]} / {where}），只保留第一处"})
         return
     seen[key] = where
-    out.append({'id': iid, 'name': name, 'signature': norm(sig), 'component': comp['short'],
+    out.append({'id': iid, 'name': name, 'signature': norm(sig).strip('`'), 'component': comp['short'],
                 'component_id': comp['id'], 'module': comp['module'], 'module_id': comp['module_id'],
-                'where': where,
-                'description': ' / '.join(kv.get('Description', kv.get('描述', []))),
-                'params_in': kv.get('Parameters (in)', kv.get('入参', [])),
-                'params_out': kv.get('Parameters (out)', kv.get('出参', [])),
-                'returns': ' / '.join(kv.get('Return value', kv.get('返回值', []))),
-                'reentrancy': ' / '.join(kv.get('Reentrancy', [])),
-                'sync': ' / '.join(kv.get('Sync/Async', [])),
+                'where': where, 'status': status, 'part': part,
+                'description': ' / '.join(_field(kv, '描述', 'Description')),
+                'params_in': _field(kv, r'入参|参数\s*\(输入\)', r'Parameters \(in\)'),
+                'params_out': _field(kv, r'出参|参数\s*\(输出\)', r'Parameters \(out\)'),
+                'returns': ' / '.join(_field(kv, '返回值', 'Return value')),
+                'reentrancy': ' / '.join(_field(kv, '可重入性', 'Reentrancy')),
+                'sync': ' / '.join(_field(kv, '同步/异步', 'Sync/Async')),
+                'used_by': ' '.join(_field(kv, '使用者|使用方', 'Used by|Users?|Consumers?')),
                 'upstream': refs_req(upstream), 'downstream': [a for a, _ in downstream],
                 'consumers': []})
 
@@ -255,11 +359,18 @@ def find_dependencies(comps, interfaces, prof, aliases=None):
     resolves to a documented interface counts as a use of that interface.
     """
     dep_re = re.compile(prof['dependency_section_regex'])
+    srv_re = re.compile(r'(?i)服务|接口|函数|\bapi|service|interface|function')
     aliases = aliases or {}
     by_name = {}
     for itf in interfaces:
         by_name.setdefault(itf['name'], []).append(itf)
         by_name.setdefault(itf['name'].lower(), []).append(itf)
+    named = {plain_name(c['name'], prof): c['short'] for c in comps}
+    for itf in interfaces:                        # the SAD's own 使用者 column / row
+        for who in re.split(r'[、,，;；/]\s*|\s{2,}', itf.pop('used_by', '')):
+            short_ = named.get(norm(who))
+            if short_ and short_ != itf['component'] and short_ not in itf['consumers']:
+                itf['consumers'].append(short_)
     for c in comps:
         used, sigs = [], {}
         for n in c['_node'].walk():
@@ -267,6 +378,12 @@ def find_dependencies(comps, interfaces, prof, aliases=None):
                 continue
             for b in n.body:
                 if b['t'] == 'tbl':
+                    # 「提供组件 | 服务Service | …」: the service column names the function without brackets
+                    col = next((i for i, h in enumerate(b['rows'][0]) if srv_re.search(h or '')), None) if b['rows'] else None
+                    for r in b['rows'][1:] if col is not None else []:
+                        fn = _cell(r, col)
+                        if re.fullmatch(r'[A-Za-z_]\w*', fn) and (fn in by_name or '_' in fn):
+                            used.append(fn)
                     for r in b['rows']:
                         for cell in r[:1]:
                             for fn in FUNC_RE.findall(cell):
@@ -437,6 +554,9 @@ def build(ir, prof, extra_anchors=None, supplement=None, aliases=None):
         warnings.append({'level': 'FAIL', 'code': 'NO-COMPONENT-CHAPTER',
                          'msg': '未找到软件组件章节（components_chapter_regex），无法得到组件与接口'})
     interfaces = find_interfaces(comps, prof, warnings)
+    find_types(root, comps, prof)
+    for c in comps:
+        c['design'] = design_of(c, interfaces, prof)
     find_dependencies(comps, interfaces, prof, aliases)
     anchors = find_anchors(root, chapter, modules, prof, extra_anchors)
 
@@ -448,7 +568,7 @@ def build(ir, prof, extra_anchors=None, supplement=None, aliases=None):
 
     model = {
         'meta': {'source': ir['source'], 'sha256': ir['sha256'], 'format': ir['format'], 'item_mode': mode,
-                 'aliases_used': len(aliases or {})},
+                 'aliases_used': len(aliases or {}), 'parser': PARSER},
         'modules': [{k: v for k, v in m.items() if not k.startswith('_')} for m in modules],
         'components': [{k: v for k, v in c.items() if not k.startswith('_')} for c in comps],
         'interfaces': interfaces,
@@ -462,6 +582,7 @@ def build(ir, prof, extra_anchors=None, supplement=None, aliases=None):
     for itf in interfaces:
         itf['key'] = f"interface:{itf['id']}" if itf['id'] else f"interface:NOID:{itf['component']}.{itf['name']}"
         itf['category'] = 'interface'
+        itf.pop('part', None)
         itf['hash'] = content_hash({k: itf[k] for k in ('name', 'signature', 'description', 'params_in',
                                                          'params_out', 'returns', 'consumers')})
     for cat in ('dynamic', 'resource', 'performance'):
@@ -511,7 +632,9 @@ def check(model):
 def summary(model, listing=False):
     lines = [f"SAD: {Path(model['meta']['source']).name}  (item mode: {model['meta']['item_mode']})",
              f"  modules      {len(model['modules']):4d}  {', '.join(m['short'] for m in model['modules'])}",
-             f"  components   {len(model['components']):4d}",
+             f"  components   {len(model['components']):4d}  (" + ', '.join(
+                 f"{d or 'type not stated'} {n}" for d in ('own', 'changed', 'config', '')
+                 if (n := sum(c['design'] == d for c in model['components']))) + ')',
              f"  interfaces   {len(model['interfaces']):4d}",
              f"  dynamic      {len(model['dynamic']):4d}",
              f"  resource     {len(model['resource']):4d}",
@@ -520,7 +643,8 @@ def summary(model, listing=False):
     if listing:
         for c in model['components']:
             n = sum(1 for i in model['interfaces'] if i['component'] == c['short'])
-            lines.append(f"    [{c['module']}] {c['id'] or 'NO-ID'} {c['name']}  interfaces={n}  "
+            lines.append(f"    [{c['module']}] {c['id'] or 'NO-ID'} {c['name']}  type={c['type'] or '-'} "
+                         f"design={c['design'] or '-'} interfaces={n}  "
                          f"uses={len(c.get('uses', []))} external={len(c.get('uses_external', []))}")
         for cat in ('dynamic', 'resource', 'performance'):
             for a in model[cat]:

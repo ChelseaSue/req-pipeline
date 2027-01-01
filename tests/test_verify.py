@@ -385,7 +385,7 @@ def test_a_component_gets_every_module_its_sad_names_and_no_supplier_code(tmp_pa
     assert got == {"NVM": ["HAL/Store", "BSW/EepEmu"], "LIB": ["HAL/Crc"], "E2E": ["APP/E2E"],
                    "COM": ["BSW/Stack/Com", "BSW/Stack/Dcm"], "IFC": ["HAL/Volt"]}
     assert rows["LIB"]["missing"] == ["Filter"] and [Path(d).name for d in rows["IFC"]["vendor_dirs"]] == ["Config"]
-    assert rows["COM"]["source"] == "不在范围" and rows["COM"]["why"] == "供应商代码"     # stubbed without a question
+    assert rows["COM"]["source"] == "不在范围" and rows["COM"]["why"] == "供应商代码：架构文档没写，按代码判断"
     # a person's choices: kept by a rescan; the automatic ones are judged again
     vz.set_scope(rows["COM"], True)
     vz.choose_dir(rows["LIB"], (root / "prog/Source/HAL/Store").as_posix(), add=True)
@@ -403,6 +403,121 @@ def test_a_component_gets_every_module_its_sad_names_and_no_supplier_code(tmp_pa
     assert cfg["sources"]["component_dirs"]["IFC"] == ["prog/Source/HAL/Volt", "prog/Source/HAL/Volt/SRC"]
     job = vz.build_it_job(task, tmp_path / "p.json", "")
     assert job["modules_without_folder"] == {"LIB": ["Filter"]} and list(job["vendor_dirs"]) == ["IFC"]
+
+
+SCOPE_SAD = """# 软件架构设计
+
+## 7.2.3 组件定义
+
+| 组件ID | 组件名 | 层 | 类型 | 实现需求 |
+|---|---|---|---|---|
+| AB-SWAD-P1-APP-00001 | 应用 `app` | 应用层 | Dev | AB-SWRD-P1-APP-00001 |
+| AB-SWAD-P1-OSA-00001 | 任务调度 `osa` | BSW层 | Reused | AB-SWRD-P1-OSA-00001 |
+| AB-SWAD-P1-SPI-00001 | 总线驱动 `spi` | MCAL层 | Reused | AB-SWRD-P1-SPI-00001、AB-SWRD-P1-SPI-00002、AB-SWRD-P1-APP-00001 |
+| AB-SWAD-P1-WDG-00001 | 看门狗驱动 `wdg` | MCAL层 | Reused | AB-SWRD-P1-WDG-00001 |
+| AB-SWAD-P1-STK-00001 | 协议栈 `stk` | 服务层 | COTS | AB-SWRD-P1-STK-00001 |
+
+## 8 软件组件 Software Components
+
+### 8.1 应用层
+
+#### 8.1.1 应用 AB-SWAD-P1-APP-00001
+
+### 8.2 BSW层
+
+#### 8.2.1 复用：任务调度 AB-SWAD-P1-OSA-00001
+
+### 8.3 服务层
+
+#### 8.3.1 COTS：协议栈 AB-SWAD-P1-STK-00001
+
+### 8.4 MCAL层
+
+#### 8.4.1 复用：总线驱动 AB-SWAD-P1-SPI-00001
+
+#### 8.4.2 复用：看门狗驱动 AB-SWAD-P1-WDG-00001
+
+##### 使用的APIs Used APIs
+
+| 接口ID | 接口名 | 原型 | 说明 | 状态Status |
+|---|---|---|---|---|
+| AB-SWAD-P1-WDG-00002 | Wdg_Trigger | `void Wdg_Trigger(void)` | 喂狗 | 修改 |
+| AB-SWAD-P1-WDG-00003 | Wdg_Reset | `void Wdg_Reset(void)` | 复位 | 未改变 |
+"""
+
+
+def scope_rows(h, tmp_path, old=None, vendor=None):
+    sad = tmp_path / "SAD.md"
+    if not sad.is_file():
+        write(sad, SCOPE_SAD)
+    model = vz.sad_model(h, sad)
+    mods = [(tmp_path / "fw" / m).as_posix() for m in ("app", "osa", "spi", "wdg", "stk")]
+    return model, vz.match_components(model["components"], mods, old, sad, vendor)
+
+
+def test_the_architecture_decides_what_the_integration_test_covers(tmp_path):
+    """User decision 2026-12-31: the integration test follows the architecture design, not the headers of the code."""
+    h = Home(tmp_path / "home")
+    h.root.mkdir(parents=True)
+    own = {(tmp_path / "fw/app").as_posix(): "供应商代码"}          # the header says otherwise: the architecture counts
+    model, rows = scope_rows(h, tmp_path, vendor=own)
+    by = {r["short"]: r for r in rows}
+    assert {k: r.get("why", "") for k, r in by.items() if r["source"] == "不在范围"} == {"SPI": "只配置", "STK": "外购件"}
+    assert by["OSA"]["source"] == by["APP"]["source"] == by["WDG"]["source"] == "脚本匹配"      # OSA: our own, in the BSW layer
+    assert vz.architecture_scope(by["WDG"])[1] == "只测新增和修改的接口（1 个）"
+    # a person's choice stays after a rescan, also for a component without a folder
+    vz.set_scope(by["SPI"], True)
+    by["STK"]["dir"] = ""
+    vz.set_scope(by["STK"], True)
+    vz.set_scope(by["OSA"], False)
+    _, again = scope_rows(h, tmp_path, rows)
+    again = {r["short"]: r for r in again}
+    assert {k for k, r in again.items() if r["source"] == "不在范围"} == {"OSA"}
+    task = {"id": "IT-1", "kind": "it", "title": "t", "root": (tmp_path / "fw").as_posix(), "out_dir": tmp_path.as_posix(),
+            "inputs": {"components": list(again.values())}, "settings": {}}
+    other = {"name": "Bootloader", "reason": "r"}
+    cfg = vz.swit_project(task, {"scope": {"exclusions": [other, {"component": "GONE", "reason": "old"}]}})
+    assert cfg["scope"]["exclusions"] == [other, {"component": "OSA", "name": again["OSA"]["name"], "reason": "人工排除",
+                                                  "requirements": ["AB-SWRD-P1-OSA-00001"]}]
+    assert "OSA" not in cfg["scope"]["components"] and vz.build_it_job(task, tmp_path / "p.json", "")["out_of_scope"] == ["OSA"]
+
+
+def test_a_scan_by_older_rules_is_read_again_and_a_changed_scope_gets_its_cases(tmp_path):
+    h = Home(tmp_path / "home")
+    h.root.mkdir(parents=True)
+    model, rows = scope_rows(h, tmp_path)
+    path = Path(model["model"])
+    full = json.loads(path.read_text(encoding="utf-8"))
+    old = json.loads(json.dumps(full))
+    old["meta"].pop("parser")
+    old["components"] = old["components"][:1]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert len(vz.sad_model(h, tmp_path / "SAD.md")["components"]) == 5
+    ws = tmp_path / "it" / "swit_ws"
+    write(ws / "baseline" / "arch_model.json", json.dumps(full))
+    key = next(i["key"] for i in full["interfaces"] if i["name"] == "Wdg_Trigger")
+    write(ws / "cases" / "cases.json", json.dumps({"cases": [{"status": "Active", "category": "interface", "anchor_key": key}]}))
+    mode = lambda: vz.detect_mode(tmp_path / "it", tmp_path / "SAD.md", model["model"], rows)[0]      # noqa: E731
+    assert mode() == "execute"
+    vz.set_scope(next(r for r in rows if r["short"] == "WDG"), False)
+    assert mode() == "sad-change"
+
+
+def test_requirements_nobody_would_test_are_pointed_out(tmp_path):
+    h = Home(tmp_path / "home")
+    h.root.mkdir(parents=True)
+    _, rows = scope_rows(h, tmp_path)
+    one = "| 需求ID | AB-SWRD-P1-{} |\n|---|---|\n| 标题 | t |\n| 测试 | {} |\n\n"
+    srs = write(tmp_path / "SRS.md", one.format("SPI-00001", "SWE.5 集成测试") + one.format("STK-00001", "SWE.6 软件合格性测试")
+                + one.format("APP-00001", "SWE.5 集成测试") + one.format("WDG-00001", "SWE.4 单元测试"))
+    tests = vz.srs_tests(srs)
+    assert tests["AB-SWRD-P1-SPI-00001"] == "SWE.5 集成测试" and len(tests) == 4
+    # APP-00001 is implemented by APP too, WDG is tested (its changed part), STK has a qualification test
+    assert vz.untested(rows, tests) == [{"id": "AB-SWRD-P1-SPI-00001", "components": ["SPI"], "test": "SWE.5 集成测试"},
+                                        {"id": "AB-SWRD-P1-SPI-00002", "components": ["SPI"], "test": None}]
+    listed = write(tmp_path / "list.md", "| 需求ID | 标题 | 测试方法 |\n|---|---|---|\n| AB-SWRD-P1-SPI-00001 | t | SWE.6 |\n")
+    assert vz.srs_tests(listed) == {"AB-SWRD-P1-SPI-00001": "SWE.6"}
+    assert vz.srs_tests("") is None and vz.untested(rows, None) == []                     # not compared, said on the page
 
 
 def test_old_format_templates_are_converted_by_the_workbench_before_the_agent_runs(env):

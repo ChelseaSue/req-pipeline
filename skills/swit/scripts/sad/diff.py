@@ -27,7 +27,8 @@ def anchors(model):
     for c in model.get('components', []):
         k = f"component:{c['id'] or c['short']}"
         out[k] = ('components', {'key': k, 'id': c['id'], 'name': c['name'],
-                                 'hash': c['name'] + '|' + ','.join(c.get('uses', []))})
+                                 'hash': c['name'] + '|' + ','.join(c.get('uses', [])),
+                                 **({'status': c['design']} if 'design' in c else {})})      # config -> changed: other cases
     return out
 
 
@@ -39,7 +40,7 @@ def diff(base, new):
     for k, (cat, x) in b.items():
         if k not in a:
             res['added'].append({'key': k, 'category': cat, 'id': x.get('id'), 'name': x.get('name')})
-        elif a[k][1].get('hash') != x.get('hash'):
+        elif a[k][1].get('hash') != x.get('hash') or a[k][1].get('status', x.get('status')) != x.get('status'):
             res['modified'].append({'key': k, 'category': cat, 'id': x.get('id'), 'name': x.get('name')})
     for k, (cat, x) in a.items():
         if k not in b:

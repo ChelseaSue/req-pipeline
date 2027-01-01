@@ -289,6 +289,71 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
             ui.label("SAD 还写了 " + "、".join(c["missing"]) + "：没有单独的目录，或有几个同名目录").classes("wb-small wb-warn").tooltip(
                 "有目录的点「添加目录」补上；是公共目录下的单独文件时不用处理，测试时由 agent 找到后一起编译")
 
+    def component_table(comps: list[dict[str, Any]], rel: Callable, table: Callable, state: dict[str, Any], *,
+                        pick: Callable, scope: Callable, redraw: Callable, tests: dict[str, str] | None) -> None:
+        """The SAD's components of an integration test (软件集成测试, 新建集成任务): the ones taken in with their folders;
+        the ones left out (the architecture only configures them, or a person said so) folded below; and a reminder of
+        the requirements nobody would test. pick(short, add), scope(short, out); tests: verify.srs_tests."""
+        from orchestrator import verify as vz
+        out = vz.left_out(comps)
+        taken = [c for c in comps if c not in out]
+
+        def rows(some: list[dict[str, Any]], gone: bool) -> None:
+            with table(("组件", "SAD 名称", "对应的软件需求" if gone else "源码目录", "原因" if gone else "来源 / 状态", "操作")):
+                for c in some:
+                    with ui.element("tr"):
+                        with ui.element("td"):
+                            ui.label(c["short"]).classes("font-bold wb-nowrap")
+                        with ui.element("td"):
+                            ui.label(c.get("name") or "—").classes("wb-small")
+                        with ui.element("td"):
+                            if gone:
+                                reqs = c.get("requirements") or []
+                                ui.label(f"{len(reqs)} 条" if reqs else "—").classes("wb-small").tooltip("\n".join(reqs) or "架构文档没有写")
+                            else:
+                                component_dirs(c, rel)
+                        with ui.element("td"):
+                            if gone:
+                                chip(f"{c.get('why') or '人工排除'}（打桩）", "grey")
+                            else:
+                                if c.get("dir"):
+                                    chip(c.get("source") or "手动选择", "green" if c.get("source") == "脚本匹配" else "blue")
+                                else:
+                                    chip("未匹配", "red")
+                                part = vz.architecture_scope(c)[1] if c.get("design") == "changed" else ""
+                                if part:
+                                    ui.label(part).classes("wb-small")
+                        with ui.element("td"):
+                            with ui.row().classes("gap-1 no-wrap wb-actions"):
+                                if gone:
+                                    btn("纳入", lambda _=None, sh=c["short"]: scope(sh, False), "link")
+                                    continue
+                                btn("更换目录" if c.get("dir") else "选择目录", lambda _=None, sh=c["short"]: pick(sh, False), "link")
+                                if c.get("dir"):
+                                    btn("添加目录", lambda _=None, sh=c["short"]: pick(sh, True), "link")
+                                btn("不在本次范围", lambda _=None, sh=c["short"]: scope(sh, True), "link")
+        if taken:
+            rows(taken, False)
+        gaps = vz.untested(comps, tests)
+        if gaps:
+            lines = [f"{g['id']}（{'、'.join(g['components'])}）：" + ("软件需求文档里没有找到这一条" if g["test"] is None else
+                     f"「测试」栏写的是 {g['test']}" if g["test"] else "「测试」栏没有写") for g in gaps]
+            banner(f"{len(gaps)} 条软件需求可能没有测试覆盖",
+                   "只由不纳入的组件实现，「测试」栏也没有写软件合格性测试（SWE.6）。请在软件需求里补上，或把对应组件纳入。不影响提交。\n"
+                   + "\n".join(lines[:8]) + (f"\n…… 另有 {len(lines) - 8} 条" if len(lines) > 8 else ""), "amber")
+        elif out and tests is None:
+            ui.label("所属工程没有登记软件需求文档，或文档里没有识别到需求：没有核对不纳入的组件对应的需求是否有软件合格性测试"
+                     ).classes("wb-small")
+        if out:
+            def turn() -> None:
+                state["left_out"] = not state.get("left_out")
+                redraw()
+            with ui.row().classes("items-center gap-3"):
+                ui.label(f"不纳入集成测试的组件 {len(out)} 个，在边界打桩").classes("wb-small")
+                btn("收起" if state.get("left_out") else "显示", turn, "link")
+            if state.get("left_out"):
+                rows(out, True)
+
     def file_text(rel: str, full: str = "", copies: list[str] | None = None) -> None:
         """A file on two lines: its name, then its folder in grey (the full path is the tooltip)."""
         with ui.element("div").classes("wb-file-text") as box:
@@ -456,7 +521,7 @@ def register_layout(ui: Any, chip: Callable, btn: Callable, banner: Callable) ->
                 ui.label("所属工程还没有设置 ID 规则（产品英文名缩写、平台/客户+项目名称）").classes("wb-warn")
                 btn("去项目信息填写", go, "link")
 
-    return dict(help_icon=help_icon, step=step, group=group, item=item, module_row=module_row, component_dirs=component_dirs, file_text=file_text, file_line=file_line,
+    return dict(help_icon=help_icon, step=step, group=group, item=item, module_row=module_row, component_dirs=component_dirs, component_table=component_table, file_text=file_text, file_line=file_line,
                 ask_version=ask_version, out_file=out_file, tile=tile, action_bar=action_bar, id_line=id_line,
                 submit_button=submit_button, ask_uncommitted=ask_uncommitted, activity_log=activity_log, stop_reason=stop_reason,
                 paused_banner=paused_banner, scroll_box=scroll_box,

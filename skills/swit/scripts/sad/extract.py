@@ -213,6 +213,17 @@ MD_IMG = re.compile(r'!\[[^\]]*\]\(([^)\s]+)')
 MD_FENCE = re.compile(r'^\s*```\s*([\w-]*)')
 
 
+def md_plain(s: str) -> str:
+    """The text without Markdown marks. A `*` inside `code` or a prototype (u16 *p) is a pointer, not emphasis."""
+    out = []
+    for i, part in enumerate(s.split('`')):
+        if i % 2 == 0:
+            part = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'\1', part)
+            part = re.sub(r'(?<![A-Za-z0-9_*])\*(?=[^\s*])([^*]+?)(?<=\S)\*(?![A-Za-z0-9_*])', r'\1', part)
+        out.append(part)
+    return ''.join(out)
+
+
 def _md_row(line: str) -> list[str]:
     s = line.strip()
     if s.startswith('|'):
@@ -248,7 +259,7 @@ def extract_md(path: Path, img_dir: Path, rel_prefix: str) -> list[dict]:
             continue
         m = MD_HEAD.match(line)
         if m:
-            num, title = split_heading(re.sub(r'[*`]', '', m.group(2)))
+            num, title = split_heading(md_plain(m.group(2)))
             blocks.append({'t': 'h', 'lvl': len(m.group(1)), 'num': num, 'text': title})
             i += 1
             continue
@@ -257,7 +268,7 @@ def extract_md(path: Path, img_dir: Path, rel_prefix: str) -> list[dict]:
             while i < len(lines) and lines[i].strip().startswith('|'):
                 r = _md_row(lines[i])
                 if not all(re.fullmatch(r':?-{2,}:?', c) or c == '' for c in r):
-                    rows.append([re.sub(r'[*`]', '', c) for c in r])
+                    rows.append([md_plain(c) for c in r])
                 i += 1
             blocks.append({'t': 'tbl', 'rows': rows, 'imgs': []})
             continue

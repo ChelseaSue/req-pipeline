@@ -139,7 +139,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                 r["paths"], r["source"] = ((res["templates_dir"][:1], "脚本匹配") if len(res["templates_dir"]) == 1
                                            else ([], ""))
             row("map")["candidates"] = res["map"]
-            if not inp.get("components"):
+            if any("design" not in c for c in inp.get("components") or [{}]):       # none yet, or judged by older rules
                 await refresh_components()
             st["busy"] = False
             body.refresh()
@@ -429,7 +429,7 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                                   "上个版本的集成测试记录或回归测试记录（xlsx）", (("Excel", "*.xlsx"),))
                 comps = inp.get("components") or []
                 if st["comp_busy"] or st["comp_error"] or comps:
-                    with w.section("组件与源码目录", "SAD 里的组件逐个对应到源码目录；不在本次范围的组件打桩"):
+                    with w.section("组件与源码目录", "按架构设计决定测什么：BSW / MCAL 和外购件只做配置的打桩，改了代码的只测新增和修改的接口，其余组件纳入"):
                         if st["comp_busy"]:
                             with ui.row().classes("items-center gap-3"):
                                 ui.spinner()
@@ -437,33 +437,8 @@ def register_integrate_pages(backend: Any, w: Any) -> None:
                         elif st["comp_error"]:
                             w.banner("SAD 解析", st["comp_error"], "amber")
                         if comps and not st["comp_busy"]:
-                            with table(("组件", "SAD 名称", "源码目录", "来源 / 状态", "操作")):
-                                for c in comps:
-                                    with ui.element("tr"):
-                                        with ui.element("td"):
-                                            ui.label(c["short"]).classes("font-bold wb-nowrap")
-                                        with ui.element("td"):
-                                            ui.label(c.get("name") or "—").classes("wb-small")
-                                        with ui.element("td"):
-                                            w.component_dirs(c, rel)
-                                        with ui.element("td"):
-                                            if c.get("source") == "不在范围":
-                                                w.chip(f"{c.get('why') or '不在本次范围'}（打桩）", "grey")
-                                            elif c.get("dir"):
-                                                w.chip(c.get("source") or "手动选择", SOURCE_TONE.get(c.get("source"), "blue"))
-                                            else:
-                                                w.chip("未匹配", "red")
-                                        with ui.element("td"):
-                                            with ui.row().classes("gap-1 no-wrap wb-actions"):
-                                                w.btn("更换目录" if c.get("dir") else "选择目录",
-                                                      lambda _=None, sh=c["short"]: pick_component_dir(sh), "link")
-                                                if c.get("dir") and c.get("source") != "不在范围":
-                                                    w.btn("添加目录", lambda _=None, sh=c["short"]: pick_component_dir(sh, True), "link")
-                                                if c.get("source") == "不在范围":
-                                                    w.btn("纳入", lambda _=None, sh=c["short"]: set_out_of_scope(sh, False), "link")
-                                                else:
-                                                    w.btn("不在本次范围", lambda _=None, sh=c["short"]: set_out_of_scope(sh, True),
-                                                          "link")
+                            w.component_table(comps, rel, table, st, pick=pick_component_dir, scope=set_out_of_scope,
+                                              redraw=body.refresh, tests=(st["scan"] or {}).get("srs_tests"))
                 people = s.setdefault("people", {})
                 ids = s.get("ids") or {}
                 note = (f"新的集成测试用例按 ID 规则编号，如 {ids['product']}-SWIT-{ids['project']}-<组件>-00001"

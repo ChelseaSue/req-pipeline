@@ -235,8 +235,12 @@ def register_verify_pages(backend: Any, w: Any) -> None:
             st["inputs"]["components"] = vz.match_components(model["components"], scan.get("modules") or [],
                                                              st["inputs"].get("components"), sad, scan.get("vendor"))
             st["comp_error"], st["comp_busy"] = model.get("error", ""), False
+            st["model"] = model.get("model")
+            await find_mode(sad)
+
+        async def find_mode(sad: str) -> None:
             mode, why = await run.io_bound(vz.detect_mode, st["out"] or vz.default_out(st["root"], "it"), sad,
-                                           model.get("model"))
+                                           st.get("model"), st["inputs"].get("components"))
             st["settings"]["mode"], st["mode_why"] = mode, why
             st["settings"]["mode_why"] = why
 
@@ -324,12 +328,17 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 comps_view.refresh()
                 actions.refresh()
 
-        def set_out_of_scope(short: str, on: bool) -> None:
+        async def set_out_of_scope(short: str, on: bool) -> None:
             for c in st["inputs"].get("components") or []:
                 if c["short"] == short:
                     vz.set_scope(c, not on)
             comps_view.refresh()
             actions.refresh()
+            before, sad = st["settings"].get("mode"), next(iter(row("sad").get("paths") or []), "")
+            if sad and st.get("model"):                    # other components to test: the mode may be another one
+                await find_mode(sad)
+                if st["settings"].get("mode") != before:
+                    body.refresh()
 
         def rel(p: str) -> str:
             try:
@@ -628,15 +637,14 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         @ui.refreshable
         def comps_view() -> None:
             comps = st["inputs"].get("components") or []
-            matched = sum(1 for c in comps if c.get("source") == "脚本匹配")
             left = sum(1 for c in comps if not c.get("dir") and c.get("source") != "不在范围")
             with w.step("组件与源码目录", help=
-                           "先用 SAD 组件表写明的模块目录（可以有多个），没有写的按名字匹配。匹配不上的选择源码目录；没有源码或本次不测的"
-                           "选「不在本次范围」，测试时在边界打桩；只有供应商代码或工具生成代码的组件自动打桩"):
+                           "测什么由架构设计决定：BSW / MCAL 和外购件只做配置的在边界打桩，改了代码的只测新增和修改的接口，其余组件纳入；"
+                           "可以用「纳入」「不在本次范围」改。源码目录先用 SAD 组件表写明的（可以有多个），没有写的按名字匹配，匹配不上的手动选择"):
                 if comps:
-                    stubbed = sum(1 for c in comps if c.get("why") and c.get("source") == "不在范围")
-                    ui.label(f"{len(comps)} 个组件：脚本匹配 {matched} 个" + (f"，供应商代码自动打桩 {stubbed} 个" if stubbed else "")
-                             + (f"，{left} 个未匹配" if left else "")
+                    stubbed = len(vz.left_out(comps))
+                    ui.label(f"{len(comps)} 个组件：纳入 {len(comps) - stubbed} 个" + (f"，打桩 {stubbed} 个" if stubbed else "")
+                             + (f"；纳入的有 {left} 个没有匹配到源码目录" if left else "")
                              ).classes("wb-small" + (" wb-warn" if left else ""))
                 if st.get("comp_busy"):
                     with ui.row().classes("items-center gap-3"):
@@ -648,32 +656,8 @@ def register_verify_pages(backend: Any, w: Any) -> None:
                 if not comps:
                     ui.label("选好 SAD 后，脚本按组件名匹配源码目录；匹配不上的再手动选择。").classes("wb-empty")
                     return
-                with table(("组件", "SAD 名称", "源码目录", "来源 / 状态", "操作")):
-                    for c in comps:
-                        with ui.element("tr"):
-                            with ui.element("td"):
-                                ui.label(c["short"]).classes("font-bold wb-nowrap")
-                            with ui.element("td"):
-                                ui.label(c.get("name") or "—").classes("wb-small")
-                            with ui.element("td"):
-                                w.component_dirs(c, rel)
-                            with ui.element("td"):
-                                if c.get("source") == "不在范围":
-                                    w.chip(f"{c.get('why') or '不在本次范围'}（打桩）", "grey")
-                                elif c.get("dir"):
-                                    w.chip(c.get("source") or "手动选择", SOURCE_TONE.get(c.get("source"), "blue"))
-                                else:
-                                    w.chip("未匹配", "red")
-                            with ui.element("td"):
-                                with ui.row().classes("gap-1 no-wrap wb-actions"):
-                                    w.btn("更换目录" if c.get("dir") else "选择目录",
-                                          lambda _=None, sh=c["short"]: pick_component_dir(sh), "link")
-                                    if c.get("dir") and c.get("source") != "不在范围":
-                                        w.btn("添加目录", lambda _=None, sh=c["short"]: pick_component_dir(sh, True), "link")
-                                    if c.get("source") == "不在范围":
-                                        w.btn("纳入", lambda _=None, sh=c["short"]: set_out_of_scope(sh, False), "link")
-                                    else:
-                                        w.btn("不在本次范围", lambda _=None, sh=c["short"]: set_out_of_scope(sh, True), "link")
+                w.component_table(comps, rel, table, st, pick=pick_component_dir, scope=set_out_of_scope, redraw=comps_view.refresh,
+                                  tests=(st["scan"] or {}).get("srs_tests"))
 
         @ui.refreshable
         def body() -> None:

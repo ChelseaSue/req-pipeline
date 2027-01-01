@@ -6,14 +6,27 @@
   },
   "components_chapter_regex": "(?i)^(软件组件\\s*)?software components|^软件组件",
   "module_exclude_regex": "(?i)standard/cots/reused|^reus",
-  "component_exclude_regex": "(?i)standard/cots/reused|reusability|used apis|new/modified apis|^cots",
+  "component_exclude_regex": "(?i)standard/cots/reused|reusability|used apis|new/modified apis",
   "_comment_short": "short names keep hyphenated IDs whole: '按键输入 C-BTN' -> C-BTN (not C)",
   "module_short_regex": "([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)",
   "component_short_regex": "([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)",
   "interface": {
-    "syntax_row_regex": "(?i)^(syntax|prototype|原型|签名|函数原型)\\s*[:：]?$",
-    "api_table_header_regex": "(?i)^(syntax|prototype|signature|原型|签名|原型/签名|函数原型)$",
-    "exclude_within_regex": "(?i)used apis|external interface|dependenc|外部接口|依赖"
+    "syntax_row_regex": "(?i)^(?:(?:语法|函数原型|原型|签名)\\s*(?:syntax|prototype|signature)?|syntax|prototype)\\s*[:：]?$",
+    "api_table_header_regex": "(?i)^(?:(?:语法|函数原型|原型/签名|原型|签名)\\s*(?:syntax|prototype|signature)?|syntax|prototype|signature)$",
+    "_comment_sections": "used_within: a reused / bought component's own services this project uses (a 状态 column says which are changed); changed_within: the ones this project adds or changes.",
+    "used_within_regex": "(?i)used apis|使用的\\s*api",
+    "changed_within_regex": "(?i)new/modified apis|新建/修改\\s*api",
+    "exclude_within_regex": "(?i)external interface|dependenc|外部接口|依赖"
+  },
+  "component_type": {
+    "_comment": "What the SAD says a component is (title prefix 'COTS：…', or the 类型 column of a component table) and which layers are configured, not written: see design_of() in model.py.",
+    "title_regex": "(?i)^(cots|std|标准|外购|商用|reused?|复用|沿用|dev|自研|新开发)\\s*[:：]\\s*",
+    "header_regex": "(?i)^(组件)?类型(\\s*(component )?type)?$|^(component )?type$",
+    "id_header_regex": "(?i)^(组件)?\\s*(id|编号)$|^component id$",
+    "name_header_regex": "(?i)^组件(名|名称)?(\\s*component( name)?)?$|^component( name)?$|^组件名/.*",
+    "requirement_header_regex": "(?i)^(实现|满足|覆盖|分配)的?(软件)?需求|^(implemented |allocated )?requirements?$",
+    "mcal_regex": "(?i)mcal|amal|微控制器抽象|微控制器驱动",
+    "bsw_regex": "(?i)(^|[^a-z])bsw([^a-z]|$)|基础软件|basic software"
   },
   "dependency_section_regex": "(?i)external interface|dependenc|外部接口|依赖",
   "resource_constraint_regex": "(?i)resources? constraints?|资源约束",

@@ -11,6 +11,9 @@ The register is incremental and IDs are stable:
   - an existing slot keeps its SWIT ID; if the anchor content hash changed the case becomes
     text_status="stale" (Claude must re-check the text) and is listed as modified
   - a slot that disappeared from the SAD -> status="Obsolete" (ID never reused)
+  - a slot of an interface that is no test object now (common.untested_interfaces: a component left out of the
+    integration, an unchanged service of a BSW / MCAL component) -> status="Obsolete" too; taken in again it gets its
+    ID and, the SAD being the same, its text back
   - a new slot -> next free SWIT ID, text_status="draft" with a skeleton text
 
 Skeleton text is only a starting point: concrete inputs, observation points and expected values
@@ -27,7 +30,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common import Project, load_json, save_json, utf8_console  # noqa: E402
+from common import Project, load_json, save_json, tested_model, untested_interfaces, utf8_console  # noqa: E402
 import item_ids  # noqa: E402
 
 TEXT_FIELDS = ('name', 'target', 'precondition', 'steps', 'expected', 'criteria', 'design_method')
@@ -232,7 +235,8 @@ def derive(model, prj: Project, reg: dict):
     nxt = max([reg.get('meta', {}).get('next_seq', 1) - 1] + used) + 1
     report = {'added': [], 'modified': [], 'obsoleted': [], 'revived': [], 'unchanged': 0}
     live = set()
-    for s in slots_from_model(model, prj):
+    skip = untested_interfaces(prj, model)
+    for s in slots_from_model(tested_model(prj, model), prj):
         a = s['anchor']
         live.add(s['slot'])
         anchor_hash = a['hash'] + (f"|{s.get('consumer')}" if s.get('consumer') else '')
@@ -264,7 +268,9 @@ def derive(model, prj: Project, reg: dict):
         c.update(common)
         if c['status'] == 'Obsolete':
             c['status'] = 'Active'
-            c['text_status'] = 'stale'
+            if c.pop('out_of_scope', None) is None or c.get('text_status') != 'filled':
+                c['text_status'] = 'stale' if c.get('text_status') != 'draft' else 'draft'
+            c.pop('obsolete_reason', None)
             report['revived'].append(c['id'])
         if c.get('anchor_hash') != anchor_hash:
             c['anchor_hash'] = anchor_hash
@@ -277,7 +283,12 @@ def derive(model, prj: Project, reg: dict):
     for c in cases:
         if c['slot'] not in live and c['status'] != 'Obsolete':
             c['status'] = 'Obsolete'
-            c['obsolete_reason'] = f"anchor {c.get('anchor_id') or c['anchor_key']} no longer in SAD ({today})"
+            if c['anchor_key'] in skip:
+                c['out_of_scope'] = True
+                c['obsolete_reason'] = prj.text(f"不在集成测试范围：{skip[c['anchor_key']]}（{today}）",
+                                                f"not in the integration test: {skip[c['anchor_key']]} ({today})")
+            else:
+                c['obsolete_reason'] = f"anchor {c.get('anchor_id') or c['anchor_key']} no longer in SAD ({today})"
             c['modified'] = today
             report['obsoleted'].append(c['id'])
     reg['meta'] = {'next_seq': nxt, 'sad_sha256': model['meta']['sha256'], 'sad_source': model['meta']['source'],

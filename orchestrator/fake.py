@@ -310,7 +310,7 @@ class FakeIntegrateScripts:
     def convert(self, src: Any, out_dir: Any) -> tuple[str, str]:
         return FakeVerifyScripts().convert(src, out_dir)
 
-    def sad_mode(self, h: Any, out: Any, sad: str) -> tuple[str, str]:
+    def sad_mode(self, h: Any, out: Any, sad: str, comps: Any = None) -> tuple[str, str]:
         from orchestrator.verify import detect_mode
         return detect_mode(out, sad, None)
 

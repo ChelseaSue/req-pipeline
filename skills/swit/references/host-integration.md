@@ -11,7 +11,7 @@
 
 ## 搭建循环
 
-1. `swit.py host yml`：本轮 `scope.components` 的目录进 `:source`；所有组件目录 + `include_dirs` 进 `:include`；support/ 排第一。
+1. `swit.py host yml`：本轮 `scope.components` 的目录进 `:source`（没写时是 SAD 里除只做配置和被排除的以外的全部组件）；所有组件目录 + `include_dirs` 进 `:include`；support/ 排第一。
 2. `swit.py host standins`：为每个范围外组件生成**同名替身头**（找到声明其接口最多的头文件，如 `DWDG_int.h`），内容 = `standin_includes` + SAD 原型（签名笔误自动修正，修不了的注释并报告）。手改过的替身不会被覆盖（`--force` 才重写）。
 3. `swit.py host probe`：逐个 .c `gcc -fsyntax-only`，汇总缺失头与错误。按提示在 `ws/host/support/` 加替身（MCAL 类型头、寄存器头、被替身遗漏的宏/类型），重复到无错。
 4. `swit.py host boundary`：列出本轮组件调用的范围外函数及 SAD 签名——写 MCAL 边界替身时照抄。

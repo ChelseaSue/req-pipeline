@@ -23,7 +23,7 @@
   "scope": {
     "components": [],
     "exclusions": [
-      {"name": "MCAL", "reason": "COTS vendor driver; stubbed at the driver boundary"}
+      {"name": "Bootloader", "reason": "separate program, verified on its own"}
     ]
   },
   "sources": {

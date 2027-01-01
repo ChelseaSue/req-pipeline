@@ -26,7 +26,9 @@
 
 ## 锚点分类（全部按双语标题正则，见 `assets/sad_profiles/aspice_sad.json`）
 
-- 模块 = 「软件组件 / Software Components」章的子标题；组件 = 模块的子标题（排除 Standard/COTS/Reused）
+- 模块 = 「软件组件 / Software Components」章的子标题；组件 = 模块的子标题，标题前可以写类型（`COTS：…`、`复用：…`）。沿用旧模板、单独叫 Standard / Reused Components 的汇总小节不是组件
+- 组件的类型和层 = 标题前缀、组件定义表的「类型」列、所属模块；`design` 由它们和接口状态得出（`model.py` 的 `design_of`），决定集成测试范围，见 `SKILL.md`
+- 接口状态 = 「使用的 APIs」服务表的「状态」列（未改变 / 修改 / 新建）；写在「新建/修改 APIs」里的算新建或修改。两处写同一接口时合并成一个
 - 接口 = 组件子树里带 `Syntax:`/`原型` 行的表（纵向），或表头含「原型/签名」的横向 API 表
 - 使用方 = 各组件「外部接口(依赖) / External Interface(Dependencies)」表第一列里的函数名，经 RTE 别名解析后对到提供方
 - 动态行为 = 软件运行模式、软件功能模式（状态机）+ 「时序管理」下的叶子标题（时序）
@@ -57,4 +59,4 @@
 
 ## 变更比对
 
-`diff.py` 按锚点 key 比较内容哈希（接口：名称/签名/描述/参数/返回/使用方；其余：名称/正文/图/转移）。只改格式不改内容时 status 判 execute。
+`diff.py` 按锚点 key 比较内容哈希（接口：名称/签名/描述/参数/返回/使用方；其余：名称/正文/图/转移；接口状态和组件的 `design` 也比）。解析规则升级后（`model.py` 的 `PARSER`）旧基线会重新比对一次。只改格式不改内容时 status 判 execute。

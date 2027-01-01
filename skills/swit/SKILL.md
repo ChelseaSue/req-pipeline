@@ -40,9 +40,22 @@ SWE.3 详细设计 SWDD     ←→  SWE.4 单元验证（swuv）
 | 模式 | 触发 | 必需输入 | 输出 |
 |---|---|---|---|
 | `full` | 工作区无基线（项目首次） | SAD、源码、`swit_project.json` | 050 策略（含集成对象）、056 指南、052 用例、022 追溯、236 记录、238 报告 |
-| `sad-change` | SAD 锚点内容与基线不同（ingest 后 diff） | 同上 + 基线 | 增量更新 050/056/052/022（保留 ID；新增续号；修改标 stale 需复核；删除标 Obsolete）+ 236 + 238，各文档修订记录自动写变更摘要 |
+| `sad-change` | SAD 锚点内容与基线不同（ingest 后 diff），或纳入集成的组件变了 | 同上 + 基线 | 增量更新 050/056/052/022（保留 ID；新增续号；修改标 stale 需复核；删除标 Obsolete）+ 236 + 238，各文档修订记录自动写变更摘要 |
 | `execute` | SAD 未变（或仅格式变化） | 源码 + 用例库 | 236 + 238 |
 | `regression` | **用户明确要求回归** | **上一轮 236/237 xlsx** + 可选代码变更范围/缺陷清单 | 237 + 238，**不输出 236**；检测到 SAD 锚点变化时提示改走 sad-change |
+
+**测什么跟着架构设计走**（2026-12-31 用户确定，架构设计了什么就测什么，不看代码是谁写的）：
+
+| 架构文档里的写法 | 集成测试 |
+|---|---|
+| BSW / MCAL、外购件，只写选型、配置、用到的接口（接口状态全是「未改变」，没有新建、修改的 API） | 不纳入，在边界打桩 |
+| BSW / MCAL、外购件，有「修改」「新建」的接口 | 纳入，只给新建和修改的接口派生用例 |
+| 其余组件，包括沿用的平台组件（存储管理、任务调度等） | 纳入 |
+
+- `ingest` 读出每个组件的类型、层、对应需求和 `design`（`config` / `changed` / `own` / 空 = 架构没写），脚本据此派生用例，**不要自己增减**。要改范围：`scope.components` 写明纳入的组件，
+  `scope.exclusions` 加 `{"component": 简称, "reason": 原因}` 排除。
+- 不纳入的组件自身没有用例，`check` 不算缺用例；我们的组件调用它们的顺序、参数和错误处理照常测。策略的「集成对象」、追溯矩阵的备注和报告结论由脚本写明未纳入的组件、原因和对应需求。
+- 范围变了（SAD 没变）`status` 判 `sad-change`：不再需要的用例标 Obsolete、编号保留，重新纳入时恢复原编号和文本。
 
 不单独输出 test objects 文档——集成对象（组件/接口/动态行为/性能/资源四类清单）写进 050 策略的「集成对象」章节。
 
@@ -98,7 +111,7 @@ python "$S/swit.py" check   --project "$P" --mode full --round 1
 
 **适用**：软件研发工作台「验证 → 软件集成测试」的任务（IT-xxx）。调用方给出任务文件（路径写在提示里），字段：
 - `project_file`：`swit_project.json`，工作台已写好 `project`（名称、版本、人员、ID 规则 `id_scheme`、文档版本 `doc_version`）、`sad.path`、`templates.dir`、`sources.root`、
-  `sources.component_dirs`（脚本匹配 + 人工选择）、`scope.components`、`target.map_file`、`content_language`、`workspace`、`output.dir`；
+  `sources.component_dirs`（脚本匹配 + 人工选择）、`scope.components`、`scope.exclusions`（带 `component` 的项：不纳入的组件、原因、对应需求）、`target.map_file`、`content_language`、`workspace`、`output.dir`；
 - `mode`：工作台用 `status` 判定的模式，回归时为 `regression`；`deliverables_due`：本模式应出的交付物；
 - `regression`：回归时的 `previous`（上一轮 236 / 237 记录）、`range`（git 区间，可为空）、`defects`（缺陷清单，可为空）；
 - `build_command`：工程编译命令；`out_of_scope`：本次不纳入集成、在边界打桩的组件。

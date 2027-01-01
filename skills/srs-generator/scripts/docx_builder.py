@@ -262,9 +262,10 @@ ESCAPED = "*|_<>"                             # `\\*` in the Markdown is a plain
 
 
 def strip_inline(s: str) -> str:
+    s = re.sub(r"`[^`]+`", lambda m: m.group().replace("*", chr(0xe000)), s)     # `u8 *p, u8 *q`: pointers, not italics
     s = re.sub(r"\\([*|_<>])", lambda m: chr(0xe000 + ESCAPED.index(m.group(1))), s)
     s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)
-    s = re.sub(r"\*(.+?)\*", r"\1", s)
+    s = re.sub(r"(?<![A-Za-z0-9_*])\*(?=\S)([^*]+?)(?<=\S)\*(?![A-Za-z0-9_*])", r"\1", s)
     s = re.sub(r"`(.+?)`", r"\1", s)
     return re.sub(r"[\ue000-\ue004]", lambda m: ESCAPED[ord(m.group()) - 0xe000], s).strip()
 

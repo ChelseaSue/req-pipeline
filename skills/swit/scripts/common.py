@@ -173,6 +173,65 @@ class Project:
         return en
 
 
+# --------------------------------------------------------------------------- what is a test object
+
+WHY_CONFIG = {'MCAL': ('MCAL，只配置', 'MCAL, configured only'), 'BSW': ('BSW，只配置', 'BSW, configured only'),
+              'COTS': ('外购件，只配置', 'bought component, configured only'),
+              'STD': ('标准件，只配置', 'standard component, configured only')}
+
+
+def config_reason(c: dict) -> tuple[str, str]:
+    """(zh, en) why a component whose architecture design is configuration only is no test object."""
+    layer = 'MCAL' if re.search(r'(?i)mcal|amal|微控制器', c.get('layer') or '') else 'BSW'
+    return WHY_CONFIG.get(c.get('type') or '', WHY_CONFIG[layer])
+
+
+def excluded_components(prj: Project, model: dict) -> dict[str, dict]:
+    """{short name: {name, reason, requirements}} of the components that are no object of the integration test: the
+    ones scope.exclusions names (`component`), and the BSW / MCAL / bought ones the architecture only configures
+    unless scope.components takes them in. They are stubbed at the boundary; the calls our components make to them are
+    still tested."""
+    by = {c['short']: c for c in model.get('components', [])}
+    scope = prj.get('scope.components') or []
+    out = {}
+    for c in by.values():
+        if c.get('design') == 'config' and c['short'] not in scope:
+            out[c['short']] = {'name': c['name'], 'reason': prj.text(*config_reason(c)),
+                               'requirements': c.get('requirements') or []}
+    for e in prj.get('scope.exclusions') or []:
+        c = by.get(e.get('component') or '')
+        if c and c['short'] not in scope:
+            out[c['short']] = {'name': c['name'], 'reason': e.get('reason') or prj.text('人工排除', 'left out by a person'),
+                               'requirements': e.get('requirements') or c.get('requirements') or []}
+    return out
+
+
+def integrated_components(prj: Project, model: dict) -> list[dict]:
+    """The components linked with real code: scope.components, else all that are not excluded."""
+    want, out = prj.get('scope.components') or [], excluded_components(prj, model)
+    return [c for c in model['components'] if (c['short'] in want if want else c['short'] not in out)]
+
+
+def untested_interfaces(prj: Project, model: dict) -> dict[str, str]:
+    """{anchor key: reason} of the interfaces that get no case: those of excluded components, and the unchanged
+    services of a BSW / MCAL / bought component of which this project changes only a part."""
+    gone = excluded_components(prj, model)
+    design = {c['short']: c.get('design') for c in model.get('components', [])}
+    out = {}
+    for i in model.get('interfaces', []):
+        if i['component'] in gone:
+            out[i['key']] = gone[i['component']]['reason']
+        elif design.get(i['component']) == 'changed' and i.get('status') not in ('new', 'modified'):
+            out[i['key']] = prj.text('沿用的接口，本项目没有修改', 'taken over unchanged')
+    return out
+
+
+def tested_model(prj: Project, model: dict) -> dict:
+    """The model with only the interfaces that are test objects (every other anchor as it is)."""
+    skip = untested_interfaces(prj, model)
+    return dict(model, interfaces=[i for i in model.get('interfaces', []) if i['key'] not in skip])
+
+
 def pick(row: dict, *keys: str, default: str = '') -> str:
     for k in keys:
         if k in row and row[k] not in (None, ''):

@@ -527,6 +527,26 @@ def test_change_the_code_and_the_new_component_is_integrated_and_a_question_goes
     assert cfg["sources"]["component_dirs"]["LED"] == "src/ledout" and "LED" in cfg["scope"]["components"]
 
 
+def test_a_component_the_architecture_leaves_out_is_not_taken_in_by_the_agent(env):
+    """The scope is the architecture's (user decision 2026-12-31): an agent that reports a folder for a component that
+    is only configured does not bring it into the integration test."""
+    e = env
+    runner, _ = _runner(e, [{"create": "src/ledout/ledout.c", "components": [{"component": "LED", "dir": "src/ledout"}]}],
+                        [ROUND1, PASS])
+    flow = iz.IntegrateFlow(e["store"], e["cfg"], runner=runner, scripts=FakeIntegrateScripts())
+    t = led_task(e)
+    t["inputs"]["components"][1].update(why="只配置", design="config")
+    e["store"].save(t)
+    flow.submit(t["id"])
+    t = run_until(flow, t["id"], stops=REVIEW_STOPS)
+    flow.review_it(t["id"], {pr["id"]: {"strategy": "code", "note": ""} for pr in t["work"]["it_problems"]})
+    t = run_until(flow, t["id"], stops=REVIEW_STOPS)
+    assert t["inputs"]["components"][1]["source"] == "不在范围"
+    cfg = json.loads((e["repo"] / "aspice/swe.5/swit_project.json").read_text(encoding="utf-8"))
+    assert cfg["scope"]["components"] == ["BTN"]
+    assert [(x["component"], x["reason"]) for x in cfg["scope"]["exclusions"]] == [("LED", "只配置")]
+
+
 def test_a_second_folder_of_a_component_is_added_not_swapped(env):
     """demo-fw run (2026-12-22): agent1 created src/tick_hal for the SAD's HAL timer and reported HAL -> src/tick_hal;
     the HAL component's src/gpio_hal must stay in the integration test."""

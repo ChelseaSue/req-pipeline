@@ -82,7 +82,7 @@ FIX_KIND = {"build": "编译错误", "code_review": "代码评审未通过", "ut
 # why a selected integration test case did not run (from swit's record; a hint for the analysis and the person)
 NOT_RUN_KIND = {"unmapped": "组件没有接入集成测试（源码映射里没有）",
                 "missing": "没有执行（代码缺 SAD 定义的内容，或测试没有实现 / 被忽略）",
-                "excluded": "建任务时标为不在本次范围的组件", "target": "目标机用例缺输入（map 文件）",
+                "excluded": "不在集成测试范围的组件（架构只做配置，或建任务时排除）", "target": "目标机用例缺输入（map 文件）",
                 "review": "评审类用例，评审结果没有登记"}
 # what the person may choose per integration test problem (user decision 2026-12-22)
 STRATEGIES = {"code": "改代码", "sad": "改架构设计（SAD）", "srs": "改需求（SRS）", "retest": "重新测试",
@@ -474,10 +474,10 @@ class Scripts:
         from orchestrator.verify import _swit
         return _swit("swit.py", "release", *[str(a) for a in args], timeout=1800)
 
-    def sad_mode(self, h: Home, out: Path, sad: str) -> tuple[str, str]:
+    def sad_mode(self, h: Home, out: Path, sad: str, comps: list[dict[str, Any]] | None = None) -> tuple[str, str]:
         """(full / execute / sad-change, why) of swit's workspace against the SAD."""
         from orchestrator.verify import detect_mode, sad_model
-        return detect_mode(out, sad, sad_model(h, sad).get("model"))
+        return detect_mode(out, sad, sad_model(h, sad).get("model"), comps)
 
     def push(self, repo: Path, remote: str, branch: str) -> None:
         gitops.push(repo, remote, branch)
@@ -937,7 +937,7 @@ class IntegrateFlow(quota.Pausable):
         out.mkdir(parents=True, exist_ok=True)
         if not w.get("it_rounds") and not w.get("it_mode"):
             sad = next(iter(self.it_task(task)["inputs"]["sad"]["paths"]), "")
-            detected, why = self.scripts.sad_mode(self.h, out, sad)
+            detected, why = self.scripts.sad_mode(self.h, out, sad, task["inputs"].get("components"))
             rec = task["inputs"].get("previous_record") or ""
             # the user's rule: with the previous version's record a regression over the changes, unless the SAD's
             # anchors changed (then the architecture-change mode: new and changed anchors get cases too)
@@ -1187,6 +1187,9 @@ class IntegrateFlow(quota.Pausable):
             if not row or not d or not (wt / d).is_dir() or ".." in Path(d).parts:
                 if short:
                     self._note(task, f"agent 报的组件对应没有采用：{short} → {d or '（空）'}（组件不在 SAD 组件表里或目录不存在）")
+                continue
+            if row.get("source") == "不在范围" and row.get("why"):       # the architecture's word, not the agent's
+                self._note(task, f"agent 报的组件对应没有采用：{row['short']} → {d}（不在集成测试范围：{row['why']}）")
                 continue
             new = (Path(p["repo"]) / d).as_posix()
             have = row.get("dir") or ""

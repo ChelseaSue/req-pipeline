@@ -41,7 +41,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from common import ASSETS, Project, file_sha256, load_json, save_json, utf8_console  # noqa: E402
+from common import ASSETS, Project, file_sha256, load_json, save_json, tested_model, utf8_console  # noqa: E402
 
 # -I hides pip --user installations on a normal system interpreter.
 # Keep isolation in venvs and when the caller explicitly disabled user packages.
@@ -70,6 +70,13 @@ def cmd_init(a):
     return 0
 
 
+def scope_changed(prj, model):
+    """The interfaces that are test objects now are not the ones with active cases: the scope was changed."""
+    reg = load_json(prj.wsp('cases', 'cases.json'), default={'cases': []})
+    have = {c['anchor_key'] for c in reg['cases'] if c['status'] == 'Active' and c['category'] == 'interface'}
+    return bool(reg['cases']) and have != {i['key'] for i in tested_model(prj, model).get('interfaces', [])}
+
+
 def detect_mode(prj, regression=False):
     sad = prj.resolve(prj.get('sad.path'))
     info = {'sad': str(sad) if sad else None}
@@ -85,13 +92,16 @@ def detect_mode(prj, regression=False):
     if base.exists():
         bm = load_json(base)
         sha = file_sha256(sad)
-        if sha != bm['meta']['sha256']:
+        sys.path.insert(0, str(HERE / 'sad'))
+        from model import PARSER
+        old_rules = bm['meta'].get('parser', 1) < PARSER
+        if sha != bm['meta']['sha256'] or old_rules:
             cur = load_json(prj.wsp('sad', 'arch_model.json'), default={})
-            if cur.get('meta', {}).get('sha256') != sha:
-                info['why'] = 'SAD file changed since the baseline: run `ingest` to see whether anchors changed'
+            if cur.get('meta', {}).get('sha256') != sha or cur['meta'].get('parser', 1) < PARSER:
+                info['why'] = ('the baseline was parsed by older rules' if sha == bm['meta']['sha256'] else
+                               'SAD file changed since the baseline') + ': run `ingest` to see whether anchors changed'
                 info['needs_ingest'] = True
                 return ('regression' if regression else 'sad-change?'), info
-            sys.path.insert(0, str(HERE / 'sad'))
             import diff as sd
             d = sd.diff(bm, cur)
             if d['changed']:
@@ -101,6 +111,9 @@ def detect_mode(prj, regression=False):
                     return 'regression', info
                 return 'sad-change', dict(info, why=sd.summary_line(d, prj.lang() if prj.lang() != 'bilingual' else 'en'))
             info['why'] = 'SAD file changed but no anchor changed (formatting only)'
+        cur = load_json(prj.wsp('sad', 'arch_model.json'), default={}) or bm
+        if mode == 'execute' and scope_changed(prj, cur):
+            return 'sad-change', dict(info, why='the components to integrate changed: cases and documents are brought in line (`design`)')
     return mode, info
 
 
