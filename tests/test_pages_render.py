@@ -38,6 +38,18 @@ def get(url: str) -> tuple[int, str]:
         return e.code, e.read().decode("utf-8", "replace")
 
 
+def titles(body: str) -> list[tuple[str, str]]:
+    """(text, address) of each title in the top bar; the page being shown has no address, 任务列表 above a task has one."""
+    kids = re.search(r'"wb-nav"[^{}]*"children":\[([\d,]+)\]', body).group(1).split(",")
+    out = []
+    for k in kids:
+        own = re.search(rf'"{k}":(\{{.*?\}}),"\d+":', body).group(1)
+        href = re.search(r'"href":"([^"]*)"', own)
+        assert bool(href) != ("aria-current" in own) and ('"active"' in own or href), own
+        out.append((re.search(r'"text":"([^"]*)"', own).group(1), href.group(1) if href else ""))
+    return out
+
+
 def items(h: Home) -> list[str]:
     s = Store(h.requirements, h.events)
     ids = []
@@ -352,7 +364,20 @@ def integrate_items(h: Home, repo: Path) -> list[str]:
         if status != "draft":
             s.transition(t, status, "orchestrator", f"to {status}")
         ids.append(t["id"])
-    return ids
+    # one that went the whole way, for 数据统计: a test that failed, the person's decision, 30 minutes of confirmation
+    t = s.create(title="in-stats", project="demo", root=str(repo), inputs=dict(inputs), settings={"version": "V1.1.0"})
+    at, frm = datetime.now().astimezone() - timedelta(days=40), "draft"
+    for minute, to, note in ((0, "queued", "提交并入队"), (5, "merging", ""), (6, "build_check", ""), (16, "code_review", ""),
+                             (26, "gen_it", ""), (86, "it_analysis", ""), (90, "it_review", ""),
+                             (100, "queued", "人工审核集成测试问题：重新测试 1 个"), (101, "gen_it", ""), (131, "release_build", ""),
+                             (136, "gen_docs", ""), (146, "pending_confirm", ""), (176, "queued", "确认：合入"),
+                             (177, "finalizing", ""), (178, "done", "已合入 main")):
+        t["history"].append({"time": (at + timedelta(minutes=minute)).isoformat(timespec="seconds"), "actor": "human",
+                             "from": frm, "to": to, "note": note})
+        frm = to
+    t["status"] = "done"
+    s.save(t)
+    return ids + [t["id"]]
 
 
 FAKE_CLI = Path(__file__).with_name("fake_model_cli.py")
@@ -406,7 +431,8 @@ PAGES = ["/", "/?tab=history", "/?tab=current&status=blocked", "/new", "/new?kin
          "/verify", "/verify/new", "/verify/new/ut", "/verify/new/it", "/verify/new/qt", "/verify/new/xx",
          "/verify/new/ut?from=UT-001&edit=1", "/verify/new/it?from=IT-001&edit=1", "/verify/new/it?from=IT-003",
          "/?board=verify", "/?board=verify&kind=ut", "/integrate", "/integrate/new", "/integrate/new?from=IN-001&edit=1",
-         "/?board=integrate", "/models"]
+         "/?board=integrate", "/models", "/integrate/stats", "/integrate/stats?tab=single", "/integrate/stats?tab=x&start=bad",
+         "/integrate/stats?tab=single&task=IN-999"]
 
 
 def test_every_page_builds(server):
@@ -454,6 +480,57 @@ def test_every_page_has_the_four_blocks_and_no_current_project(server):
     assert "录入使用的工程" not in get(base + "/project")[1]
 
 
+def test_the_kinds_of_a_block_are_the_titles_of_the_top_bar(server):
+    """User request 2027-01-01: no 新建设计 / 新建验证 above a second row of tabs; the page being shown is no link, a click
+    on it must not empty the form."""
+    base, ids, _ = server
+    design = {"srs": "软件需求设计", "sad": "软件架构设计", "swdd": "软件详细设计"}
+    verify = {"ut": "软件单元测试", "it": "软件集成测试", "qt": "软件合格性测试"}
+    joint = next(i for i in ids if i.startswith("DS-") and "joint-failed" in get(base + f"/design/{i}")[1])
+    for url, doc in (("new", "srs"), ("new/srs", "srs"), ("new/sad", "sad"), ("new/swdd", "swdd"), ("new/srs_trace", "srs"),
+                     ("new/sad_trace", "sad"), ("new/swdd_trace", "swdd"), ("new/srs?from=DS-001&edit=1", "srs"),
+                     ("new/swdd?from=DS-010&edit=1", "swdd"), (f"new/joint?from={joint}&edit=1", "srs")):
+        body = get(f"{base}/design/{url}")[1]
+        assert titles(body) == [(t, "" if k == doc else f"/design/new/{k}") for k, t in design.items()], url
+        assert "q-tabs" not in body and "新建设计" not in body, url
+        assert ('"返回 DS-' in body) == ("from=" in url), url
+    for url, kind in (("new", "ut"), ("new/it", "it"), ("new/qt", "qt"), ("new/ut?from=UT-001&edit=1", "ut")):
+        body = get(f"{base}/verify/{url}")[1]
+        assert titles(body) == [(t, "" if k == kind else f"/verify/new/{k}") for k, t in verify.items()], url
+        assert "q-tabs" not in body and "新建验证" not in body, url
+    for url, here in (("/new?kind=bug", "新建任务"), ("/new?tab=batch&kind=bug", "批量导入")):       # the other one keeps the kind
+        shown = dict(titles(get(base + url)[1]))
+        assert list(shown) == ["新建任务", "批量导入", "数据统计"] and shown.pop(here) == "", url
+        assert all("kind=bug" in v and "project=" in v for k, v in shown.items() if k != "数据统计"), shown
+    assert titles(get(base + "/stats")[1])[2] == ("数据统计", "")
+    assert titles(get(base + "/integrate/new")[1]) == [("新建集成", ""), ("数据统计", "/integrate/stats")]
+    assert titles(get(base + "/integrate/stats")[1]) == [("新建集成", "/integrate/new"), ("数据统计", "")]
+    for url, only in (("/", "任务列表"), ("/project", "项目信息"), ("/models", "模型设置")):
+        assert titles(get(base + url)[1]) == [(only, "")], url
+    for i in (ids[0], "DS-001"):                                            # a task's page: back to the list
+        assert titles(get(base + (f"/design/{i}" if i.startswith("DS-") else f"/req/{i}"))[1]) == [("任务列表", "/")], i
+
+
+def test_the_statistics_of_the_integration_board(server):
+    """User request 2027-01-02: 集成 has a statistics page like 开发, in the same layout, over its own steps."""
+    base, ids, _ = server
+    iid = ids[-1]
+    body = get(base + "/integrate/stats")[1]                     # the last 90 days: the task ended 40 days ago
+    for text in ("综合统计", "单任务明细", "1 项", "完成与取消", "2 小时 58 分", "各步骤耗时", "各步骤任务中断次数", "合并分支", "测试问题审核等待",
+                 "人工确认等待", "合入并打标签", "口径与数据覆盖", "1 / 1 项"):
+        assert text in body, text
+    for gone in ("任务类型", "与软件无关", "人工验收等待", "SWDD 与单元验证"):
+        assert gone not in body, gone
+    empty = get(base + "/integrate/stats?end_status=cancelled")[1]
+    assert "当前筛选范围内没有已结束的任务" in empty and "0 项" in empty
+    one = get(base + f"/integrate/stats?tab=single&task={iid}")[1]
+    for text in (f"{iid} in-stats", "查看任务详情", "提交 ·", "测试问题审核等待 10 分钟 · 人工确认等待 30 分钟", "40 分钟", "集成测试 · 集成测试未通过",
+                 "审核决定", "需人工介入", "执行失败", "未执行"):
+        assert text in one, text
+    dev = get(base + "/stats")[1]
+    assert "任务类型" in dev and "与软件无关" in dev and "人工验收等待" in dev and "合入并打标签" not in dev
+
+
 def test_one_task_list_for_every_board(server):
     """User request 2026-12-19: the boards share one processing slot, so 任务列表 is one list in the side bar with
     development items and design tasks; /design (the old design list) leads there."""
@@ -475,7 +552,7 @@ def test_one_task_list_for_every_board(server):
 
 
 def test_the_submit_button_is_at_the_bottom_right(server):
-    """User decisions 2026-12-19: each 新建设计 tab is submitted and queued in one step (no 检查输入缺口 → 确认并生成);
+    """User decisions 2026-12-19: each design page is submitted and queued in one step (no 检查输入缺口 → 确认并生成);
     while it cannot be used it says how many things are left. 2026-12-20: only at the bottom right, like the
     development pages, not in the sticky bar any more. A draft from before only leads back to its configuration."""
     base, ids, _ = server
@@ -649,8 +726,8 @@ def test_missing_files_are_decided_on_the_tab_and_the_design_is_not_asked_about(
 
 
 def test_new_design_offers_three_kinds(server):
-    """User decision 2026-12-19: 需求与架构联合设计 is gone from 新建设计; an old joint task can still be edited.
-    新建设计 is three tabs, opening on 软件需求设计."""
+    """User decision 2026-12-19: 需求与架构联合设计 is gone from the new design pages; an old joint task can
+    still be edited. 设计 opens on 软件需求设计."""
     base, ids, _ = server
     body = get(base + "/design/new")[1]
     assert "软件需求设计" in body and "软件架构设计" in body and "软件详细设计" in body
@@ -662,8 +739,7 @@ def test_new_design_offers_three_kinds(server):
 
 
 def test_the_verification_board_has_three_tabs_and_submits_in_one_step(server):
-    """User request 2026-12-19: 验证 opens like 设计 — 软件单元测试 / 软件集成测试 / 软件合格性测试 tabs in the bar that
-    stays on screen, each queued with one 提交并入队 (at the bottom right, 2026-12-20); 合格性测试 is a placeholder."""
+    """User request 2026-12-19: 验证 opens like 设计 — 软件单元测试 / 软件集成测试 / 软件合格性测试, each queued with one 提交并入队 (at the bottom right, 2026-12-20); 合格性测试 is a placeholder."""
     base, ids, _ = server
     body = get(base + "/")[1]
     assert "/verify/new" in body                                          # the side bar block is a link now

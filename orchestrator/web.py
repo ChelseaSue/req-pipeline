@@ -2,7 +2,7 @@
 and following progress.
 
 `Backend` holds all logic (testable without a browser); the pages (web_pages.py, UI v4) only build widgets.
-Pages: /  任务列表 · /new 新建任务（单条录入 | 批量导入） · /req/<id> 任务详情 · /project 项目信息 · /stats 数据统计
+Pages: /  任务列表 · /new 新建任务 · /new?tab=batch 批量导入 · /req/<id> 任务详情 · /project 项目信息 · /stats 数据统计
 """
 from __future__ import annotations
 

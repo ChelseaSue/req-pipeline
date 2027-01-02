@@ -1,5 +1,5 @@
 """设计板块 pages (UI v5 pages 19-27, without 28 关联到工程: the user commits the documents himself):
-新建设计 (one tab per kind: inputs, 补充说明, 提交并入队 in one step), the task page (progress,
+软件需求设计 / 软件架构设计 / 软件详细设计, the titles of the top bar (inputs, 补充说明, 提交并入队 in one step), the task page (progress,
 result, failure, with every document it wrote). The task list is the shared 任务列表 of every board
 (web_pages.list_page); /design and the old 设计文档 page only lead there. 软件详细设计 (2026-12-19) picks
 modules instead of documents and has one result per module.
@@ -189,15 +189,15 @@ def register_design_pages(backend: Any, w: Any) -> None:
         return RedirectResponse("/?" + urlencode({k: v for k, v in (("board", "design"), ("q", q), ("kind", kind),
                                                                     ("status", status)) if v}))
 
-    # ================================================================== 新建设计
+    # ================================================================== a new design task
     @ui.page("/design/new")
     def design_new() -> Any:
-        """新建设计 opens on its first tab (user decision 2026-12-19: 软件需求 / 软件架构 / 软件详设 as three tabs, like
-        单条录入 / 批量导入, each submitted and queued from its own page, in place of a page of three cards)."""
+        """设计 opens on its first title (user decision 2026-12-19: 软件需求 / 软件架构 / 软件详设 each submitted and queued
+        from its own page, in place of a page of three cards; titles of the top bar since 2027-01-01)."""
         from fastapi.responses import RedirectResponse
         return RedirectResponse("/design/new/srs")
 
-    # ================================================================== one tab: configure, decide, submit
+    # ================================================================== one kind: configure, decide, submit
     @ui.page("/design/new/{kind}")
     def design_config(kind: str, edit: int = 0, trace: int = 0) -> None:
         base = None
@@ -211,7 +211,8 @@ def register_design_pages(backend: Any, w: Any) -> None:
         if kind not in dz.CREATABLE + tuple(dz.TRACE_KINDS) and not (kind in dz.KINDS and base and edit and base["kind"] == kind):
             ui.navigate.to("/design/new")
             return
-        w.frame(dz.KIND_TITLE[kind], "/design/new")
+        base_doc = dz.TRACE_KINDS.get(kind, kind)         # the title it belongs to: 软件需求 / 软件架构 / 软件详细设计
+        w.frame(dz.KIND_TITLE[kind], f"/design/new/{'srs' if kind == 'joint' else base_doc}")
         # the task's project (user request 2026-12-23): its 项目信息 gives the root, the SRS / SAD and the output
         # folders, read-only here; an older task made for any folder is matched to a project by its root
         own_project = (base or {}).get("project") or (backend.project_by_repo(base["root"]) if base and base.get("root")
@@ -232,7 +233,6 @@ def register_design_pages(backend: Any, w: Any) -> None:
             "version": (base.get("version") or "V0.1") if base else "V0.1",
             "targets": {}, "auto": {"title": "", "prefix": ""}}   # what the page filled in itself
         trace_only = dz.is_trace(kind)                    # 只生成追溯矩阵 (SRS 2026-12-24, SAD / SWDD 2026-12-25)
-        base_doc = dz.TRACE_KINDS.get(kind, kind)         # the tab: 软件需求 / 软件架构 / 软件详细设计
         if trace_only:
             st["word"], st["trace"] = False, True
         st["root"] = Path(cur["repo"]).as_posix() if cur.get("repo") else ""
@@ -673,18 +673,12 @@ def register_design_pages(backend: Any, w: Any) -> None:
         skills = " → ".join(f"/{dz.DOC_SKILL[d]}" for d in dz.docs_of(kind))
         back_to = f"/design/{base['id']}" if base else ""
         with w.page("form"):
-            with ui.row().classes("w-full items-center gap-4 wb-taskbar"):     # stays in view (position: sticky)
-                if base:                              # a task's configuration: back to it, no switching kinds
+            if base:                                  # a task's configuration: back to it
+                with ui.row().classes("w-full items-center gap-4 wb-taskbar"):     # stays in view (position: sticky)
                     w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(back_to), icon="chevron_left")
                     with ui.column().classes("gap-0"):
                         ui.label(dz.KIND_TITLE[kind] + ("（修改配置）" if editing else "")).classes("wb-h2")
                         ui.label(f"{dz.KIND_SWE[kind]} · {skills}").classes("wb-muted")
-                else:
-                    with ui.tabs(value=base_doc,
-                                 on_change=lambda e: ui.navigate.to(f"/design/new/{e.value}")).classes(
-                            "wb-tabs wb-kind-tabs").props("align=left no-caps inline-label"):
-                        for k in dz.CREATABLE:
-                            ui.tab(k, dz.KIND_TITLE[k])     # no "SWE.x · /skill" beside them (user request 2026-12-19)
             prefix_in = None
             with w.step("任务"):
                 with ui.element("div").classes("w-full wb-fields").style("grid-template-columns:repeat(2,1fr)"):

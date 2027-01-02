@@ -1,7 +1,7 @@
 """软件研发工作台 pages, UI v4 (req-pipeline-ui-design-v4): 任务列表 · 新建任务 · 任务详情 · 项目信息 · 数据统计.
 
-Only widgets live here; what is shown comes from web.Backend, webdata (item -> display data) and stats.
-Routes: /  任务列表 · /new 新建任务（单条录入 | 批量导入）· /upload -> /new?tab=batch · /req/<id> 任务详情 ·
+Only widgets live here; what is shown comes from web.Backend and webdata (item -> display data). 数据统计 is in web_stats.py.
+Routes: /  任务列表 · /new 新建任务 · /new?tab=batch 批量导入· /upload -> /new?tab=batch · /req/<id> 任务详情 ·
 /project 项目信息 · /stats 数据统计
 """
 from __future__ import annotations
@@ -13,14 +13,16 @@ import json
 import secrets
 from contextlib import contextmanager, nullcontext
 from functools import partial
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import Header
 
-from orchestrator import control, docconv, folder_picker, gitops, launcher, models, projects, reqsheet, stats, version, web_review
+from orchestrator import design as dz
+from orchestrator import verify as vz
+from orchestrator import control, docconv, folder_picker, gitops, launcher, models, projects, reqsheet, version, web_review
 from orchestrator import webdata as wd
 from orchestrator.report import reviewer_names
 from orchestrator.steps import IMAGE_EXTS
@@ -35,12 +37,13 @@ from orchestrator.web_style import CSS, PRIMARY
 BLOCKS = (("design", "设计", "account_tree", "/design/new"), ("dev", "开发", "code", "/new"),
           ("verify", "验证", "task_alt", "/verify/new"),
           ("integrate", "集成", "merge_type", "/integrate/new"))
-# the pages of each block, as tabs at the top; a page not listed here (task details) belongs to the block of its tab
+# the pages of each block, as titles in the top bar; a page not listed here (task details) belongs to 任务列表.
+# The kinds of 设计 / 验证 and 批量导入 are titles themselves, no 新建设计 above a second row of tabs (user request 2027-01-01)
 BLOCK_TABS = {"tasks": (("任务列表", "/"),),
-              "dev": (("新建任务", "/new"), ("数据统计", "/stats")),
-              "design": (("新建设计", "/design/new"),),       # 设计文档 removed: documents are on the task pages
-              "verify": (("新建验证", "/verify/new"),),       # 单元测试 / 集成测试 / 合格性测试 are tabs of that page
-              "integrate": (("新建集成", "/integrate/new"),),  # 软件集成 (2026-12-21)
+              "dev": (("新建任务", "/new"), ("批量导入", "/new?tab=batch"), ("数据统计", "/stats")),
+              "design": tuple((dz.KIND_TITLE[k], f"/design/new/{k}") for k in dz.CREATABLE),
+              "verify": tuple((text, f"/verify/new/{k}") for k, text in vz.KIND_TITLE.items()),
+              "integrate": (("新建集成", "/integrate/new"), ("数据统计", "/integrate/stats")),  # 软件集成 (2026-12-21)
               "project": (("项目信息", "/project"),),
               "models": (("模型设置", "/models"),)}
 BOARD_TEXT = {"design": "设计", "dev": "开发", "verify": "验证", "integrate": "集成"}
@@ -94,10 +97,11 @@ def register_pages(backend: Any) -> None:
         return FileResponse(path) if path else PlainTextResponse("not found", status_code=404)
 
     # ================================================================== building blocks
-    def frame(title: str, active: str) -> Any:
+    def frame(title: str, active: str, links: dict[str, str] | None = None) -> Any:
         """Every page: the side bar with the four blocks, the update notice and 项目信息, the top bar with the
         block's pages. No 当前工程 any more (user request 2026-12-23): each new task chooses its 所属工程.
-        Returns the top bar: a page adds there, at the right, the buttons that must stay in view."""
+        `active`: the address of this page in BLOCK_TABS; `links`: addresses to use instead, e.g. with the choices made here.
+        Returns the right end of the top bar: a page adds there the buttons that must stay in view."""
         ui.page_title(f"{title} · 软件研发工作台")
         ui.colors(primary=PRIMARY)
         ui.add_css(CSS)
@@ -123,23 +127,31 @@ def register_pages(backend: Any) -> None:
                     side_item("模型设置", "psychology", "/models", block == "models")
         # after the drawer, which sets its own view: the side bar runs the full height, the top bar starts beside it
         ui.context.client.layout.props('view="lHh Lpr lFf"')
-        with ui.header().classes("wb-header items-center no-wrap") as top:
-            with ui.button(icon="menu", on_click=drawer.toggle).props("flat round").classes("wb-menu-btn"):
-                dot = ui.badge().props("floating rounded color=orange")       # the notice is out of sight in a folded bar
-                dot.set_visibility(backend.code_changed())
-                marks.append(dot)
-            # the workbench window has no browser bar (user request 2026-12-31); done in the page, without the server
-            with ui.row().classes("wb-history items-center no-wrap gap-0"):
-                for icon, tip, name, go in (("arrow_back", "返回上一页", "back", "back"),
-                                            ("arrow_forward", "前进到下一页", "forward", "forward")):
-                    with ui.button(icon=icon).props(f'flat round aria-label="{tip}"').classes(f"wb-{name}").on(
-                            "click", js_handler=f"() => history.{go}()"):
-                        ui.tooltip(tip)
-            with ui.row().classes("wb-nav items-center no-wrap gap-0"):
-                for text, target in BLOCK_TABS[block]:
-                    ui.link(text, target).classes("active" if target == active else "")
-            ui.space()
-        return top
+        with ui.header().classes("wb-header items-center no-wrap"):
+            # the titles stand in the middle, over the page's own column (user request 2027-01-02): both sides share the rest
+            with ui.row().classes("wb-top-side items-center no-wrap gap-0"):
+                with ui.button(icon="menu", on_click=drawer.toggle).props("flat round").classes("wb-menu-btn"):
+                    dot = ui.badge().props("floating rounded color=orange")       # the notice is out of sight in a folded bar
+                    dot.set_visibility(backend.code_changed())
+                    marks.append(dot)
+                # the workbench window has no browser bar (user request 2026-12-31); done in the page, without the server
+                with ui.row().classes("wb-history items-center no-wrap gap-0"):
+                    for icon, tip, name, go in (("arrow_back", "返回上一页", "back", "back"),
+                                                ("arrow_forward", "前进到下一页", "forward", "forward")):
+                        with ui.button(icon=icon).props(f'flat round aria-label="{tip}"').classes(f"wb-{name}").on(
+                                "click", js_handler=f"() => history.{go}()"):
+                            ui.tooltip(tip)
+            titles = BLOCK_TABS[block]
+            with ui.row().classes("wb-nav items-center no-wrap" + (" wb-nav-one" if len(titles) == 1 else "")):
+                for text, target in titles:
+                    if target != active:
+                        ui.link(text, (links or {}).get(target, target))
+                    elif target == "/" and ui.context.client.request.url.path != "/":
+                        ui.link(text, target).classes("active")       # a task's page: back to the list
+                    else:                       # no link: a click must not empty the form that is being filled in
+                        ui.label(text).classes("active").props("aria-current=page")
+            right = ui.row().classes("wb-top-side items-center no-wrap justify-end")
+        return right
 
     def side_item(text: str, icon: str, target: str, on: bool) -> None:
         if not target:                          # a block that is not built yet
@@ -581,10 +593,8 @@ def register_pages(backend: Any) -> None:
               "board": board if board in BOARD_TEXT else "", "kind": kind, "status": status, "page": max(1, page_no)}
 
         def kinds() -> dict[str, str]:
-            from orchestrator.design import KIND_TITLE
-            from orchestrator.verify import CREATABLE, KIND_TITLE as VERIFY_TITLE
-            per_board = {"dev": {"requirement": "需求", "bug": "问题"}, "design": dict(KIND_TITLE),
-                         "verify": {k: VERIFY_TITLE[k] for k in CREATABLE}, "integrate": {"integrate": "软件集成"}}
+            per_board = {"dev": {"requirement": "需求", "bug": "问题"}, "design": dict(dz.KIND_TITLE),
+                         "verify": {k: vz.KIND_TITLE[k] for k in vz.CREATABLE}, "integrate": {"integrate": "软件集成"}}
             out = {"": "全部类型"}
             for b, ks in per_board.items():
                 if not st["board"] or st["board"] == b:
@@ -761,16 +771,14 @@ def register_pages(backend: Any) -> None:
     def new_page(tab: str = "single", kind: str = "requirement") -> None:
         kind = kind if kind in KIND_LABEL else "requirement"
         tab = tab if tab in ("single", "batch") else "single"
-        frame("新建任务", "/new")
         filled = kept()
         project = page_project(filled.project)
+        here = {"kind": kind, **({"project": project} if project else {})}      # the other title keeps these two
+        frame("批量导入" if tab == "batch" else "新建任务", "/new?tab=batch" if tab == "batch" else "/new",
+              {"/new": f"/new?{urlencode(here)}", "/new?tab=batch": f"/new?{urlencode({'tab': 'batch', **here})}"})
         old = filled.take(project or "", backend.cfg()["projects"].get(project or "")) or {}
         problems = backend.project_problems(project) if project else ["未设置工程"]
-        keep = f"&{urlencode({'project': project})}" if project else ""
         with page("form"):
-            with ui.row().classes("w-full items-center gap-4 wb-taskbar"):
-                tabs({"single": "单条录入", "batch": "批量导入"}, tab,
-                     lambda v: ui.navigate.to(f"/new?tab={v}&kind={kind}{keep}"))
             if not project or problems:
                 with banner("未设置工程" if not project else f"工程 {project} 不可用",
                             "在左下角「项目信息」登记工程，再在「所属工程」里选它。" if not project
@@ -866,7 +874,7 @@ def register_pages(backend: Any) -> None:
                                 lambda k: ui.navigate.to(f"/new?tab=batch&kind={k}" + (
                                     f"&{urlencode({'project': project})}" if project else "")))
             if any(f["type"] == "attachments" for f in backend.fields(kind)):
-                ui.label(f"表格导入不含附件：需要带截图、文件等附件的{label}，请用「单条录入」提交。").classes("wb-muted")
+                ui.label(f"表格导入不含附件：需要带截图、文件等附件的{label}，请用「新建任务」提交。").classes("wb-muted")
         with step("跳过的流程", help="这里的跳过设置对本次导入的全部条目生效。"):
             skip = skip_box(old.get("skip"), label="")
         skipped = skip_values(skip)
@@ -2308,260 +2316,6 @@ def register_pages(backend: Any) -> None:
             return "没有找到这个文件。"
         return "只支持 Markdown（.md）或 Word（.docx）。"
 
-    # ================================================================== 数据统计
-    @ui.page("/stats")
-    def stats_page(tab: str = "overall", start: str = "", end: str = "", project: str = "", kind: str = "",
-                   end_status: str = "", task: str = "") -> None:
-        frame("数据统计", "/stats")
-        today = date.today()
-        st = {"start": start or (today - timedelta(days=29)).isoformat(), "end": end or today.isoformat(),
-              "project": project, "kind": kind, "end_status": end_status, "task": task}
-        with page():
-            tabs({"overall": "综合统计", "single": "单任务明细"}, tab if tab in ("overall", "single") else "overall",
-                 lambda v: ui.navigate.to(f"/stats?tab={v}"))
-            if tab == "single":
-                single_stats(st)
-            else:
-                overall_stats(st)
-
-    def bar(value: float | None, maximum: float, color: str = "blue") -> None:
-        pct = 0 if not value or not maximum else max(2, min(100, value / maximum * 100))
-        ui.html(f'<div class="wb-bar"><span class="bar-{color}" style="width:{pct:.1f}%"></span></div>',
-                sanitize=False).classes("w-full")
-
-    def kpi(title: str, value: str, sub: str) -> None:
-        with card("wb-kpi gap-0", style="flex:1;min-width:220px"):
-            ui.label(title).classes("k")
-            ui.label(value).classes("v")
-            ui.label(sub).classes("wb-small")
-
-    KIND_COLOR = {"人为中断": "purple", "失败返工": "blue", "阻塞": "red", "推送失败": "amber"}
-
-    def coverage_dialog(res: dict[str, Any] | None) -> None:
-        with ui.dialog() as dlg, ui.card().classes("wb-card gap-2").style("max-width:860px;width:94vw;max-height:88vh;overflow:auto"):
-            ui.label("口径与数据覆盖").classes("wb-h2 text-2xl")
-            for line in (stats.__doc__ or "").split("\n\n")[1:]:
-                ui.label(" ".join(line.split())).classes("wb-pre")
-            if res:
-                cov = res["coverage"]
-                ui.separator()
-                if cov["first_end"]:
-                    ui.label(f"当前样本的结束时间：{cov['first_end']:%Y-%m-%d} 至 {cov['last_end']:%Y-%m-%d}")
-                ui.label("缺少有效耗时记录的任务：" + ("、".join(cov["missing_time_tasks"]) or "无"))
-                ui.label(f"原因未知的中断：{cov['unknown_reason']} 次")
-            btn("关闭", dlg.close)
-        dlg.open()
-
-    def overall_stats(st: dict[str, Any]) -> None:
-        def go() -> None:
-            ui.navigate.to("/stats?" + urlencode({k: v for k, v in st.items() if v and k != "task"}))
-        with card():
-            with ui.row().classes("w-full items-end gap-6 wb-cols"):
-                with labeled("任务结束日期", "w-auto"):
-                    with ui.row().classes("items-center gap-2 no-wrap"):
-                        ui.input(value=st["start"]).props("outlined dense type=date").bind_value(st, "start")
-                        ui.label("至")
-                        ui.input(value=st["end"]).props("outlined dense type=date").bind_value(st, "end")
-                with labeled("工程", "w-48"):
-                    ui.select({"": "全部工程", **{n: n for n in backend.cfg()["projects"]}}).props(
-                        "outlined dense").classes("w-full").bind_value(st, "project")
-                with labeled("任务类型", "w-40"):
-                    ui.select({"": "需求与问题", "requirement": "需求", "bug": "问题"}).props(
-                        "outlined dense").classes("w-full").bind_value(st, "kind")
-                with labeled("结束状态", "w-44"):
-                    ui.select({"": "全部结束状态", "done": "已完成", "rejected": "已拒绝", "cancelled": "已取消",
-                               "unrelated": "与软件无关"}).props(
-                        "outlined dense").classes("w-full").bind_value(st, "end_status")
-                ui.space()
-                btn("重置", lambda: ui.navigate.to("/stats"))
-                btn("查询", go, "primary")
-        try:
-            start, end = date.fromisoformat(st["start"]), date.fromisoformat(st["end"])
-        except ValueError:
-            start = end = None
-        res = stats.overall(backend.store().all(), start, end, st["project"], st["kind"], st["end_status"])
-        with ui.row().classes("w-full gap-6 wb-cols"):
-            kpi("已结束任务", f"{res['count']} 项", "完成、拒绝与取消")
-            kpi("平均总历时", stats.duration_text(res["avg_total_s"]),
-                f"总历时中位数 {stats.duration_text(res['median_total_s'])}")
-            kpi("任务中断次数", f"{res['interrupts']} 次", f"需人工处理的中断数 {res['human_interrupts']} 次")
-            pct = f"{res['interrupted_tasks'] / res['count'] * 100:.1f}%" if res["count"] else "—"
-            kpi("发生中断的任务", f"{res['interrupted_tasks']} / {res['count']} 项", f"占当前样本 {pct}")
-        if not res["count"]:
-            with card():
-                ui.label("当前筛选范围内没有已结束的任务。").classes("wb-muted")
-        with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
-            with card("gap-3", style="flex:1.3;min-width:0"):
-                ui.label("各步骤耗时").classes("wb-h2 text-2xl")
-                ui.label("按任务累计每一步，再对有有效记录的任务统计。").classes("wb-muted")
-                # scale by the automatic steps: the review wait (often hours) would flatten every other bar
-                top = max([s["avg_s"] or 0 for s in res["steps"] if s["key"] != "pending_approval"] + [1])
-                with ui.element("table").classes("wb-table"):
-                    with ui.element("tr"):
-                        for h in ("工作流步骤", "任务数", "平均耗时（分钟）", "", "P90（分钟）"):
-                            with ui.element("th"):
-                                ui.label(h)
-                    for s in res["steps"]:
-                        with ui.element("tr"):
-                            with ui.element("td").classes("wb-nowrap"):
-                                ui.label(s["label"])
-                            with ui.element("td"):
-                                ui.label(str(s["n"]))
-                            with ui.element("td").style("width:45%"):
-                                bar(s["avg_s"], top, "brown" if s["key"] == "pending_approval" else "blue")
-                            with ui.element("td"):
-                                ui.label(stats.minutes(s["avg_s"])).classes("font-bold")
-                            with ui.element("td"):
-                                ui.label(stats.minutes(s["p90_s"]))
-                ui.label("P90 为 90% 的有效样本在该值以内。人工审核一行统计等待时间。").classes("wb-small")
-            with card("gap-3", style="flex:1;min-width:0"):
-                ui.label("各步骤任务中断次数").classes("wb-h2 text-2xl")
-                with ui.row().classes("gap-6"):
-                    for k, c in KIND_COLOR.items():
-                        ui.html(f'<span class="wb-legend"><i class="bar-{c}"></i>{k}</span>', sanitize=False)
-                top = max([r["total"] for r in res["interrupt_steps"]] + [1])
-                with ui.element("table").classes("wb-table"):
-                    with ui.element("tr"):
-                        for h in ("工作流步骤", "中断次数", ""):
-                            with ui.element("th"):
-                                ui.label(h)
-                    for row in res["interrupt_steps"]:
-                        segs = "".join(f'<span class="bar-{KIND_COLOR[k]}" style="width:{n / top * 100:.1f}%"></span>'
-                                       for k, n in row["by_kind"].items() if n)
-                        tr = ui.element("tr").classes("clickable" if row["total"] else "")
-                        with tr:
-                            with ui.element("td"):
-                                ui.label(row["label"])
-                            with ui.element("td").style("width:55%"):
-                                ui.html(f'<div class="wb-bar">{segs}</div>', sanitize=False).classes("w-full")
-                            with ui.element("td"):
-                                ui.label(str(row["total"])).classes("font-bold")
-                        if row["total"]:
-                            tr.on("click", lambda _=None, k=row["key"], lbl=row["label"]: drill_dialog(res, k, lbl))
-                with ui.row().classes("w-full items-center"):
-                    ui.label("点击柱条查看相关任务和中断记录。").classes("wb-small grow")
-                    btn("口径与数据覆盖 ›", lambda: coverage_dialog(res), "link")
-
-    def drill_dialog(res: dict[str, Any], key: str, title: str) -> None:
-        rows = stats.drill(res, key)
-        with ui.dialog() as dlg, ui.card().classes("wb-card gap-3").style("max-width:1000px;width:94vw;max-height:88vh;overflow:auto"):
-            ui.label(f"{title} · 中断记录（{len(rows)} 次）").classes("wb-h2 text-2xl")
-            with ui.element("table").classes("wb-table"):
-                with ui.element("tr"):
-                    for h in ("任务", "时间", "分类", "原因", "处置"):
-                        with ui.element("th"):
-                            ui.label(h)
-                for r in rows:
-                    with ui.element("tr").classes("clickable").on("click", lambda _=None, i=r["id"]: ui.navigate.to(f"/req/{i}")):
-                        with ui.element("td"):
-                            ui.label(f"{r['id']} {r['title']}").classes("id")
-                        with ui.element("td"):
-                            ui.label(wd.short_time(r["time"]))
-                        with ui.element("td"):
-                            chip(r["kind"], {"人为中断": "purple", "失败返工": "blue", "阻塞": "red", "推送失败": "amber"}[r["kind"]])
-                        with ui.element("td"):
-                            ui.label(r["reason"]).classes("wb-pre")
-                        with ui.element("td"):
-                            ui.label("、".join(x["action"] for x in r["handlings"]) or "—")
-            btn("关闭", dlg.close)
-        dlg.open()
-
-    def single_stats(st: dict[str, Any]) -> None:
-        res = stats.overall(backend.store().all())
-        tasks = {t["id"]: t for t in res["tasks"]}
-        options = {t["id"]: f"{t['id']} {t['title']}" for t in sorted(res["tasks"], key=lambda t: t["end"], reverse=True)}
-        current = st["task"] if st["task"] in tasks else next(iter(options), "")
-        t = tasks.get(current)
-        with card():
-            with ui.row().classes("w-full items-end gap-6 wb-cols"):
-                with labeled("任务编号或标题", "w-[560px] max-w-full"):
-                    sel = ui.select(options, value=current or None, with_input=True).props("outlined dense").classes("w-full")
-                if t:
-                    ui.label(f"工程 {t['project']} · 结束于 {t['end']:%m-%d %H:%M}").classes("wb-muted text-base")
-                ui.space()
-                btn("查询", lambda: ui.navigate.to("/stats?" + urlencode({"tab": "single", "task": sel.value or ""})), "primary")
-                b = btn("查看任务详情", lambda: ui.navigate.to(f"/req/{sel.value}"))
-                if not current:
-                    b.disable()
-        if not t:
-            with card():
-                ui.label("还没有已结束的任务。").classes("wb-muted")
-            return
-        steps = t["steps"]
-        multi = [stats.STEP_LABEL[k] for k, v in steps.items() if k != "pending_approval" and len(v["segments"]) > 1]
-        review = steps["pending_approval"]["segments"]
-        with ui.row().classes("w-full gap-6 wb-cols"):
-            kpi("任务总历时", stats.duration_text(t["total_s"]), f"{t['created']:%H:%M} 录入 · {t['end']:%H:%M} 结束")
-            kpi("自动步骤耗时", stats.duration_text(t["auto_s"]), ("含" + "、".join(multi) + "多次执行") if multi else "各步骤均执行一次")
-            kpi("人工审核等待", stats.duration_text(t["review_s"]),
-                f"{_hm(review[0]['start'])} 至 {_hm(review[-1]['end'])}" if review else "没有经过人工审核")
-            human = sum(1 for e in t["interruptions"] if e["kind"] != "失败返工")
-            kpi("任务中断次数", f"{len(t['interruptions'])} 次", f"需人工处理 {human} 次")
-        with ui.row().classes("w-full gap-6 no-wrap wb-cols items-start"):
-            with card("gap-3", style="flex:1.3;min-width:0"):
-                with ui.row().classes("w-full items-center gap-3"):
-                    ui.label("步骤耗时明细").classes("wb-h2 text-2xl grow")
-                    chip(wd.label(t["status"]), "green" if t["status"] == "done" else "grey")
-                    if t["push_pending"]:
-                        chip("未推送", "amber")
-                ui.label("按工作流顺序展示多次执行的累计耗时；点有多段的步骤查看各段起止时间。").classes("wb-muted")
-                top = max([v["seconds"] for k, v in steps.items() if k != "pending_approval"] + [1])
-                per_step = {k: sum(1 for e in t["interruptions"] if e["step"] == k) for k in stats.STEP_ROWS}
-                with ui.element("table").classes("wb-table"):
-                    with ui.element("tr"):
-                        for h in ("工作流步骤", "时段数", "累计耗时（分钟）", "", "中断"):
-                            with ui.element("th"):
-                                ui.label(h)
-                    for k in stats.STEP_ROWS:
-                        v = steps[k]
-                        segs = v["segments"]
-                        tr = ui.element("tr").classes("clickable" if len(segs) > 1 else "")
-                        with tr:
-                            with ui.element("td"):
-                                ui.label(stats.STEP_LABEL[k]).classes("font-bold" if per_step[k] else "")
-                            with ui.element("td"):
-                                ui.label(str(len(segs)) if segs else "—")
-                            with ui.element("td").style("width:45%"):
-                                if k in t["skipped"]:
-                                    ui.label("已跳过").classes("wb-muted")
-                                elif not segs:
-                                    ui.label("未执行").classes("wb-muted")
-                                else:
-                                    bar(v["seconds"], top, "brown" if k == "pending_approval" else "blue")
-                            with ui.element("td"):
-                                ui.label(stats.minutes(v["seconds"]) if v["known"] else "—").classes("font-bold")
-                            with ui.element("td"):
-                                ui.label(str(per_step[k])).style("color:var(--purple)" if per_step[k] else "")
-                        if len(segs) > 1:
-                            text = f"{stats.STEP_LABEL[k]}执行 {len(segs)} 段 · " + " · ".join(
-                                f"{_hm(s['start'])}–{_hm(s['end'])}（{stats.minutes(s['seconds'])} 分，{s['outcome'] or '—'}）"
-                                for s in segs)
-                            tr.on("click", lambda _=None, x=text: ui.notify(x, multi_line=True, timeout=12000))
-            with card("gap-3", style="flex:1;min-width:0"):
-                with ui.row().classes("w-full items-center"):
-                    ui.label("中断记录").classes("wb-h2 text-2xl grow")
-                    chip(f"{len(t['interruptions'])} 次", "purple")
-                ui.separator()
-                if not t["interruptions"]:
-                    ui.label("记录完整，没有中断。").classes("wb-muted")
-                for e in t["interruptions"]:
-                    with ui.row().classes("w-full no-wrap gap-6 items-start"):
-                        ui.label(_hm(e["time"])).classes("text-primary font-bold text-lg").style("min-width:56px")
-                        with ui.column().classes("gap-1"):
-                            with ui.row().classes("items-center gap-2"):
-                                chip(e["kind"], KIND_COLOR[e["kind"]])
-                                ui.label(f"{e['step_label']} · {e['reason']}").classes("font-bold")
-                            for x in e["handlings"]:
-                                ui.label(f"{_hm(x['time'])} {x['action']}" + (f"：{x['note'][:80]}" if x["note"] else "")
-                                         ).classes("wb-muted")
-                ui.separator()
-                ui.label("其他等待时间").classes("wb-h2 text-xl")
-                for key, text in (("new", "排队"), ("paused", "暂停"), ("blocked", "阻塞")):
-                    with ui.row().classes("w-full"):
-                        ui.label(text).classes("wb-muted grow")
-                        ui.label(stats.duration_text(t["waits"][key]))
-                btn("口径与数据覆盖 ›", lambda: coverage_dialog(None), "link")
-
     # ================================================================== 设计板块 (web_design.py)
     from types import SimpleNamespace
 
@@ -2572,6 +2326,10 @@ def register_pages(backend: Any) -> None:
         stall_banner=stall_banner, readonly_box=readonly_box, project_picker=project_picker, page_project=page_project, kept=kept,
         attachment_box=attachment_box, models_used=models_used, **layout)
     register_design_pages(backend, blocks)
+
+    # ================================================================== 数据统计 (web_stats.py), before /integrate/{iid}
+    from orchestrator.web_stats import register_stats_pages
+    register_stats_pages(backend, blocks)
 
     # ================================================================== 验证板块 (web_verify.py)
     from orchestrator.web_verify import register_verify_pages
@@ -2584,9 +2342,3 @@ def register_pages(backend: Any) -> None:
     # ================================================================== 模型设置 (web_models.py)
     from orchestrator.web_models import register_models_page
     register_models_page(backend, blocks)
-
-def _hm(iso: str) -> str:
-    try:
-        return datetime.fromisoformat(iso).strftime("%H:%M")
-    except (TypeError, ValueError):
-        return "—"

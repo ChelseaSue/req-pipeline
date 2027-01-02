@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator import gitops, stats_integrate
 from orchestrator import integrate as iz
 from orchestrator.agents import AgentResult
 from orchestrator.config import Home
@@ -150,6 +151,36 @@ def test_the_whole_integration_conflict_review_of_new_code_only_it_release_docs_
     assert git(e["repo"], "branch", "--list", "integ-V1.0.0")                # the integration branch is kept
     assert not Path(w["worktree"]).exists()
     assert not t.get("push_pending")
+    s = stats_integrate.summary(t)                                         # 数据统计 reads what the flow really writes
+    assert [(e["step"], e["kind"], e["reason"]) for e in s["interruptions"]] == [("merging", "失败返工", "合并冲突")]
+    assert not s["skipped"] and [k for k, v in s["steps"].items() if not v["known"]] == [
+        "fixing", "unit_verify", "it_analysis", "it_review", "doc_fix"]
+
+
+def test_pushing_again_goes_into_the_history(env):
+    e = env
+    bare = e["tmp"] / "remote.git"
+    git(e["repo"], "init", "-q", "--bare", str(bare))
+    git(e["repo"], "remote", "add", "origin", str(bare))
+    git(e["repo"], "push", "-q", "origin", "main")
+    e["cfg"]["projects"]["fw"]["push"] = True
+
+    def refused(*_):
+        raise gitops.GitError("拒绝")
+    e["scripts"].push = e["scripts"].push_tag = refused
+    t = new_task(e, branches=("featB",))
+    e["flow"].submit(t["id"])
+    assert run_until(e["flow"], t["id"])["status"] == "pending_confirm"
+    e["flow"].confirm(t["id"])
+    t = run_until(e["flow"], t["id"], stops=("done", "failed", "blocked"))
+    assert t["status"] == "done" and t["push_pending"], t.get("block_reason")
+    assert e["flow"].repush(t["id"]).startswith("仍有推送失败")
+    del e["scripts"].push, e["scripts"].push_tag
+    assert e["flow"].repush(t["id"]) == "已推送"
+    t = e["store"].load(t["id"])
+    assert t["status"] == "done" and not t["push_pending"]
+    ev = stats_integrate.summary(t)["interruptions"][-1]
+    assert ev["kind"] == "推送失败" and [x["note"][:10] for x in ev["handlings"]] == ["重新推送：仍有推送失", "重新推送：已推送"]
 
 
 def test_a_failed_integration_test_waits_for_the_persons_review_then_the_code_is_fixed_and_checked_again(env):

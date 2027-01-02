@@ -73,7 +73,7 @@ TRACE_SKILL_TEXT = {TRACE_ONLY: "三份文档", SAD_TRACE: " SRS 和 SAD ", SWDD
 def is_trace(kind: str) -> bool:
     """只生成追溯矩阵 of an existing SRS / SAD / SWDD."""
     return kind in TRACE_KINDS
-# what 新建设计 offers; joint design is no longer offered (user decision 2026-12-19) but its old tasks still open,
+# what the 设计 block offers; joint design is no longer offered (user decision 2026-12-19) but its old tasks still open,
 # retry and take configuration changes
 CREATABLE = ("srs", "sad", "swdd")
 DOC_NAME = {"srs": "软件需求规范（SRS）", "sad": "软件架构设计（SAD）", "swdd": "软件详细设计（SWDD）"}
@@ -961,7 +961,7 @@ PIP_NAME = {"docx": "python-docx", "PIL": "Pillow", "cairosvg": "cairosvg"}
 
 
 def tools_status(h: Home, cfg: dict[str, Any], kind: str = "") -> list[tuple[str, bool, str]]:
-    """(tool, usable, note) for Word output, for req doctor and the 新建设计 page. `kind` "" lists all of them."""
+    """(tool, usable, note) for Word output, for req doctor and the design pages. `kind` "" lists all of them."""
     _, puml = plantuml_shim(h, cfg)
     out = [("PlantUML", not puml, puml or "可以渲染 PlantUML 图（SAD、SWDD 的图）"),
            ("Mermaid（mmdc）", bool(shutil.which("mmdc")), "可以渲染 Mermaid 图" if shutil.which("mmdc")

@@ -14,7 +14,7 @@ from collections import OrderedDict
 from typing import Any
 
 MAX_PAGES = 40
-MAX_BYTES = 300 * 1024 * 1024                 # attachments of 单条录入
+MAX_BYTES = 300 * 1024 * 1024                 # attachments of 新建任务
 
 
 def _sig(value: Any) -> str:

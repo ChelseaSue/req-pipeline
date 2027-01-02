@@ -94,7 +94,9 @@ def test_timeout_kills_tree_and_is_not_retried(cli, tmp_path, env):
     assert not res.ok and res.error_kind == TIMEOUT and res.attempts == 1
     assert time.monotonic() - t0 < 20
     child = int(pidfile.read_text())
-    time.sleep(0.5)
+    end = time.monotonic() + 15                      # a busy machine takes a moment to end it; by itself it sleeps 60 s
+    while _alive(child) and time.monotonic() < end:
+        time.sleep(0.2)
     assert not _alive(child), "grandchild process survived the timeout"
 
 

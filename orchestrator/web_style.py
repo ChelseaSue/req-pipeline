@@ -34,14 +34,18 @@ a{color:var(--primary)}
 .wb-block.off{color:#A3AFC2;cursor:not-allowed}
 .wb-block.off:hover{background:transparent}
 
-/* top bar: the block's pages as tabs */
+/* top bar: the block's pages as one segmented control (user choice 2027-01-01); a block with one page shows its name only */
 .wb-header{background:#fff!important;color:var(--text)!important;height:68px;border-bottom:1px solid var(--line);
   box-shadow:none!important;padding:0 32px}
-.wb-nav{height:68px;min-width:0;flex-shrink:1;overflow-x:auto;scrollbar-width:none}
-.wb-nav a{color:var(--muted);text-decoration:none;font-size:17px;padding:0 24px;height:68px;display:flex;white-space:nowrap;
-  align-items:center;border-bottom:3px solid transparent}
-.wb-nav a.active{color:var(--primary);font-weight:700;border-bottom-color:var(--primary)}
-.wb-history{flex:none;margin:0 12px 0 -10px}
+.wb-nav{min-width:0;flex-shrink:1;overflow-x:auto;scrollbar-width:none;gap:4px;padding:4px;border-radius:12px;background:#EAEFF7}
+.wb-nav>*{color:var(--muted);text-decoration:none;font-size:16px;padding:0 22px;height:42px;display:flex;flex:none;white-space:nowrap;
+  align-items:center;border-radius:9px}
+.wb-nav>a:hover{background:#DFE7F3}
+.wb-nav>.active{color:var(--primary);font-weight:700;background:#fff;box-shadow:0 1px 4px rgba(23,36,58,.16)}
+.wb-nav-one{background:transparent;padding:0} .wb-nav-one>.active{color:var(--text);font-size:18px;padding:0 8px;box-shadow:none}
+.wb-top-side{flex:1 1 0}                                                /* as wide as the other side: the titles stay in the middle */
+.wb-top-side .q-btn{white-space:nowrap;flex:none}
+.wb-history{flex:none;margin:0 0 0 -10px}
 .wb-history .q-btn{color:var(--muted)!important;min-height:40px!important;min-width:40px!important;padding:0!important}
 .wb-no-back .wb-back,.wb-no-forward .wb-forward{opacity:.35;pointer-events:none}
 .wb-menu-btn{display:none!important;color:var(--text)!important;min-height:40px!important;padding:0 8px!important}
@@ -249,11 +253,17 @@ html:not(.wb-online) .wb-update{display:none!important}
 
 /* kpi */
 .wb-kpi .k{font-size:15px;font-weight:700;color:var(--muted)} .wb-kpi .v{font-size:34px;font-weight:700;margin:6px 0}
+/* 数据统计: four numbers, then two tables side by side; below 1400 px the tables do not fit beside each other */
+.wb-figures{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px;width:100%}
+.wb-figure-cols{display:grid;grid-template-columns:1.3fr 1fr;gap:24px;width:100%;align-items:start}
+@media (max-width: 1700px){.wb-kpi .v{font-size:28px;white-space:nowrap}}
+@media (max-width: 1400px){.wb-figures{grid-template-columns:repeat(2,minmax(0,1fr))} .wb-figure-cols{grid-template-columns:minmax(0,1fr)}}
 
 /* narrow screens: one column, menu instead of the nav */
 @media (max-width: 900px){
   .wb-page{padding:16px 16px 32px}
-  .wb-header{padding:0 8px} .wb-nav a{padding:0 8px;font-size:14px}
+  .wb-figure-cols .wb-table :is(th,td){padding:12px 6px;font-size:13px}
+  .wb-header{padding:0 8px} .wb-nav>*{padding:0 10px;font-size:14px}
   .wb-menu-btn{display:inline-flex!important}
   .wb-cols{flex-direction:column!important} .wb-cols > *{width:100%!important;max-width:100%!important}
   .wb-grid-2,.wb-grid-4{grid-template-columns:1fr!important}
@@ -286,7 +296,6 @@ html:not(.wb-online) .wb-update{display:none!important}
 .wb-loose .wb-readonly{min-height:50px;border-radius:10px;padding:8px 18px;font-size:16px;overflow-wrap:anywhere}
 .wb-loose .wb-frow-label,.wb-loose .wb-frow-tag{min-height:50px} .wb-loose .wb-frow-label{font-size:15px}
 .wb-loose .wb-frow{margin-bottom:4px}
-.wb-loose .wb-taskbar .wb-tabs{border-bottom:0}                       /* the bar has its own line */
 .wb-loose .gap-5{gap:28px}                                             /* the two columns of a task page */
 .wb-loose .wb-frow .q-btn.wb-outline,.wb-loose .wb-field .q-btn.wb-soft,.wb-loose .wb-field .q-btn.wb-outline{min-height:50px;border-radius:10px}
 .wb-loose .wb-table td{padding:20px 16px} .wb-loose .wb-section-title{font-size:17px;color:var(--text)}

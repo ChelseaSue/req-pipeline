@@ -1748,8 +1748,9 @@ class IntegrateFlow(quota.Pausable):
                 errors.append(f"{what}：{e}")
         fin.update(pushed=pushed, push_errors=errors)
         task["push_pending"] = bool(errors)
-        self.store.save(task)
-        return "已推送" if not errors else "仍有推送失败：" + "；".join(errors)
+        done = "已推送" if not errors else "仍有推送失败：" + "；".join(errors)
+        self.store.transition(task, "done", "human", f"重新推送：{done}")      # the statistics list it under its 推送失败
+        return done
 
     def cancel(self, iid: str, note: str = "") -> str:
         task = self.store.load(iid)

@@ -1,4 +1,5 @@
 """数据统计 (UI v4): durations and 任务中断次数 of finished work items, read-only, from what the workflow records
+(development items here, integration tasks in stats_integrate.py; a `Board` says what differs, web_stats.py draws both).
 (runs: started_at / ended_at / duration_s / outcome; history: time / actor / from / to / note).
 
 Rules (交互与样式说明 v4, 数据统计):
@@ -14,13 +15,15 @@ Rules (交互与样式说明 v4, 数据统计):
   Continuing, resuming, editing, abandoning, cancelling a paused / blocked item are handlings of the interruption
   before them, re-pushing is a handling of its 推送失败; listed but not counted. Routine review decisions and
   验收通过 are not counted.
+RULES says the same to the user (口径与数据覆盖): change both together.
 """
 from __future__ import annotations
 
 import math
 import statistics
+from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from orchestrator.store import kind_of
 from orchestrator.webdata import label
@@ -34,6 +37,15 @@ STEP_LABEL = {**{s: label(s) for s in STEP_ROWS}, "pending_approval": "人工审
 KINDS = ("人为中断", "失败返工", "阻塞", "推送失败")
 RUN_STEPS = set(STEP_ROWS) - set(WAIT_ROWS)
 ACTIVE = set(STEP_ROWS) | {"new"}
+
+
+RULES = (
+    "统计对象：已完成、已拒绝、已取消或判为与软件无关的任务。结束时间是第一次到达这些状态的时间，之后重新推送不改变它。",
+    "总历时：从录入到结束，包含各种等待。",
+    "步骤耗时：同一步骤每次执行的时间相加，失败、重做、被停止的执行都算。没有有效时间的步骤、任务跳过的步骤，不计入该步骤的样本。",
+    "中断分四类，每次只计一次，算在发生的那一步。人为中断：暂停、取消、因工程设置变更从头开始；失败返工：代码评审、编译、单元验证、"
+    "合并未通过退回编码，验收退回重新分析；阻塞：进入阻塞状态，含额度用完；推送失败：合并后没有推送到远程。",
+    "继续、恢复、修改信息、放弃、重新推送是对前一次中断的处置，只列出，不另计次数。审核时的通过、退回、拒绝和验收通过不算中断。")
 
 
 def _t(s: str | None) -> datetime | None:
@@ -208,12 +220,47 @@ def p90(values: list[float]) -> float:
     return v[max(0, math.ceil(0.9 * len(v)) - 1)] if v else 0.0
 
 
+@dataclass(frozen=True)
+class Board:
+    """What the statistics of one board have of their own."""
+    url: str                                    # the statistics page
+    item_url: str                               # a task's page, its id appended
+    steps: tuple[str, ...]
+    waits: tuple[str, ...]                      # steps that wait for a person: no part in the scale of the bars
+    labels: dict[str, str]
+    summary: Callable[[dict[str, Any]], dict[str, Any] | None]
+    status_label: Callable[[str], str]
+    end_states: dict[str, str]                  # the choices of 结束状态
+    ended_text: str
+    started: str                                # the word for a task's first moment
+    wait_title: str                             # the person's waits as one number of a task ...
+    wait_steps: tuple[str, ...]                 # ... and the steps in it
+    idle: tuple[tuple[str, str], ...]           # 其他等待时间: state -> its name
+    rules: tuple[str, ...]
+    kinds: dict[str, str] | None = None         # the choices of 任务类型 (None: one kind only)
+    optional: tuple[str, ...] = ()              # steps of older tasks: no row without one of them
+    days: int = 30                              # the period shown at first
+
+
+DEV = Board(url="/stats", item_url="/req/", steps=STEP_ROWS, waits=WAIT_ROWS, labels=STEP_LABEL, summary=task_summary,
+            status_label=label, ended_text="完成、拒绝与取消", started="录入",
+            end_states={"done": "已完成", "rejected": "已拒绝", "cancelled": "已取消", "unrelated": "与软件无关"},
+            wait_title="人工审核等待", wait_steps=("pending_approval",),
+            idle=(("new", "排队"), ("paused", "暂停"), ("blocked", "阻塞")), rules=RULES,
+            kinds={"": "需求与问题", "requirement": "需求", "bug": "问题"})
+
+
+def needs_person(event: dict[str, Any]) -> bool:
+    """An interruption a person had to deal with; most rework goes on by itself."""
+    return bool(event.get("human", event["kind"] != "失败返工"))
+
+
 def overall(reqs: Iterable[dict[str, Any]], start: date | None = None, end: date | None = None,
-            project: str = "", kind: str = "", end_status: str = "") -> dict[str, Any]:
+            project: str = "", kind: str = "", end_status: str = "", board: Board = DEV) -> dict[str, Any]:
     """综合统计 over the items that ended in [start, end] (local dates, both included)."""
     tasks = []
     for r in reqs:
-        s = task_summary(r)
+        s = board.summary(r)
         if not s:
             continue
         d = s["end"].date()
@@ -223,23 +270,23 @@ def overall(reqs: Iterable[dict[str, Any]], start: date | None = None, end: date
         tasks.append(s)
     totals = [t["total_s"] for t in tasks]
     step_rows, int_rows = [], []
-    for key in STEP_ROWS:
+    rows = [k for k in board.steps if k not in board.optional or any(t["steps"][k]["segments"] for t in tasks)]
+    for key in rows:
         vals = [t["steps"][key]["seconds"] for t in tasks if t["steps"][key]["known"] and key not in t["skipped"]]
-        step_rows.append({"key": key, "label": STEP_LABEL[key], "n": len(vals),
+        step_rows.append({"key": key, "label": board.labels[key], "n": len(vals),
                           "avg_s": sum(vals) / len(vals) if vals else None, "p90_s": p90(vals) if vals else None})
     all_ints = [(t, e) for t in tasks for e in t["interruptions"]]
-    keys = list(STEP_ROWS) + (["flow"] if any(e["step"] == "flow" for _, e in all_ints) else [])
+    keys = rows + (["flow"] if any(e["step"] == "flow" for _, e in all_ints) else [])
     for key in keys:
         by = {k: sum(1 for _, e in all_ints if e["step"] == key and e["kind"] == k) for k in KINDS}
-        int_rows.append({"key": key, "label": STEP_LABEL[key], "by_kind": by, "total": sum(by.values())})
+        int_rows.append({"key": key, "label": board.labels[key], "by_kind": by, "total": sum(by.values())})
     n_int = len(all_ints)
-    rework = sum(1 for _, e in all_ints if e["kind"] == "失败返工")
     missing = sorted({t["id"] for t in tasks for k, v in t["steps"].items() if v["missing"]})
     unknown = sum(1 for _, e in all_ints if e["reason"] == "原因未知")
     return {"tasks": tasks, "count": len(tasks),
             "avg_total_s": sum(totals) / len(totals) if totals else None,
             "median_total_s": statistics.median(totals) if totals else None,
-            "interrupts": n_int, "human_interrupts": n_int - rework,
+            "interrupts": n_int, "human_interrupts": sum(1 for _, e in all_ints if needs_person(e)),
             "interrupted_tasks": sum(1 for t in tasks if t["interruptions"]),
             "steps": step_rows, "interrupt_steps": int_rows,
             "coverage": {"missing_time_tasks": missing, "unknown_reason": unknown,

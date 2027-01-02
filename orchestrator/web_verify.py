@@ -1,4 +1,4 @@
-"""验证板块 pages (UI v5 pages 29-37, user request 2026-12-19): 新建验证 with three tabs in the sticky bar —
+"""验证板块 pages (UI v5 pages 29-37, user request 2026-12-19): three titles in the top bar —
 软件单元测试 (swuv), 软件集成测试 (swit), 软件合格性测试 (a placeholder) — each configured and queued with one 提交并入队;
 the task page (progress, per-module results / the integration test report, failure). The task list is the shared
 任务列表 (/verify leads there, filtered to this board).
@@ -77,7 +77,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         from fastapi.responses import RedirectResponse
         return RedirectResponse("/verify/new/ut")
 
-    # ================================================================== one tab: configure, submit
+    # ================================================================== one kind: configure, submit
     @ui.page("/verify/new/{kind}")
     def verify_config(kind: str, edit: int = 0) -> None:
         base = None
@@ -90,7 +90,7 @@ def register_verify_pages(backend: Any, w: Any) -> None:
         if kind not in vz.KIND_TITLE or (base and base["kind"] != kind):
             ui.navigate.to("/verify/new")
             return
-        w.frame(vz.KIND_TITLE[kind], "/verify/new")
+        w.frame(vz.KIND_TITLE[kind], f"/verify/new/{kind}")
         editing = base if (base and edit and base["status"] in ("draft", "failed", "paused", "cancelled")) else None
         # the task's project (user request 2026-12-23): its 项目信息 gives the root, the SAD, the SWDD folder and the
         # output folder, read-only here; an older task made for any folder is matched to a project by its root
@@ -665,17 +665,12 @@ def register_verify_pages(backend: Any, w: Any) -> None:
 
         # ---------------------------------------------------------- the page
         with w.page("form"):
-            with ui.row().classes("w-full items-center gap-4 wb-taskbar"):
-                if base:
+            if base:
+                with ui.row().classes("w-full items-center gap-4 wb-taskbar"):
                     w.btn(f"返回 {base['id']}", lambda: ui.navigate.to(f"/verify/{base['id']}"), icon="chevron_left")
                     with ui.column().classes("gap-0"):
                         ui.label(vz.KIND_TITLE[kind] + ("（修改配置）" if editing else "")).classes("wb-h2")
                         ui.label(f"{vz.KIND_SWE[kind]} · /{skill}").classes("wb-muted")
-                else:
-                    with ui.tabs(value=kind, on_change=lambda e: ui.navigate.to(f"/verify/new/{e.value}")).classes(
-                            "wb-tabs wb-kind-tabs").props("align=left no-caps inline-label"):
-                        for k in ("ut", "it", "qt"):
-                            ui.tab(k, vz.KIND_TITLE[k])
             if kind == "qt":
                 qt_page()
                 return
