@@ -1041,6 +1041,7 @@ def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = Fal
 
     code_version = version.started()            # before anything else: the code this process loads
     from orchestrator.web_pages import register_pages          # the pages (UI v4); this module holds the logic
+    from orchestrator.web_style import LOGO
     backend = Backend(home, port=port, code_version=code_version)
 
     def shutdown_soon(delay_s: float = 1.0) -> None:
@@ -1059,4 +1060,4 @@ def serve(home: Home, port: int = launcher.DEFAULT_PORT, open_window: bool = Fal
     if open_window:
         app.on_startup(lambda: launcher.open_app(port))
     ui.run(host="127.0.0.1", port=port, title="软件研发工作台", reload=False, show=False, language="zh-CN",
-           show_welcome_message=False, favicon="📋")
+           show_welcome_message=False, favicon=LOGO)

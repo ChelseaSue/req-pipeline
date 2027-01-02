@@ -3,6 +3,13 @@ bar charts), as one stylesheet added to every page. Quasar widgets are restyled 
 
 PRIMARY = "#2457D6"
 
+# a screen with code on it: the mark beside the name, and the icon of the window and the task bar (readable at 16 px)
+LOGO = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+<rect width="32" height="32" rx="8" fill="{PRIMARY}"/>
+<g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<rect x="5.5" y="7" width="21" height="14.5" rx="2.5"/><path d="M12.5 25.5h7M16 21.5v4"/>
+<path d="M13 11.5l-3 2.8 3 2.8M19 11.5l3 2.8-3 2.8"/></g></svg>"""
+
 CSS = r"""
 :root{
   --bg:#F5F7FB; --panel:#FFFFFF; --text:#17243A; --muted:#4F6077; --line:#DCE4EF; --primary:#2457D6;
@@ -20,8 +27,7 @@ a{color:var(--primary)}
 .wb-side .q-drawer__content{overflow-x:hidden;padding:0!important}
 .wb-brand{font-size:18px;font-weight:700;color:var(--text);gap:10px;height:68px;padding:0 16px;
   border-bottom:1px solid var(--line);width:100%;white-space:nowrap}
-.wb-logo{width:32px;height:32px;border-radius:8px;background:var(--primary);color:#fff;display:flex;
-  align-items:center;justify-content:center;flex:none}
+.wb-logo{width:32px;height:32px;flex:none} .wb-logo svg{display:block}
 .wb-blocks{padding:16px 12px}
 .wb-side-foot{border-top:1px solid var(--line)}
 .wb-side-sep{border-top:1px solid var(--line);margin:8px 4px}

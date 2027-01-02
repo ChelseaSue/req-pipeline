@@ -480,6 +480,17 @@ def test_every_page_has_the_four_blocks_and_no_current_project(server):
     assert "录入使用的工程" not in get(base + "/project")[1]
 
 
+def test_the_mark_beside_the_name_is_also_the_icon_of_the_window(server):
+    """User request 2027-01-02: the bar chart did not say what the program is, and the task bar showed another icon."""
+    from urllib.parse import quote
+
+    from orchestrator.web_style import LOGO
+    body = get(server[0] + "/")[1]
+    assert f"data:image/svg+xml,{quote(LOGO)}" in body          # the icon of the browser tab and of the window
+    own = re.search(r'\{[^{}]*"wb-logo"[^{}]*\{[^{}]*\}', body).group(0)
+    assert "M13 11.5l-3 2.8 3 2.8" in own and "bar_chart" not in body
+
+
 def test_the_kinds_of_a_block_are_the_titles_of_the_top_bar(server):
     """User request 2027-01-01: no 新建设计 / 新建验证 above a second row of tabs; the page being shown is no link, a click
     on it must not empty the form."""

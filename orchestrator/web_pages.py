@@ -28,7 +28,7 @@ from orchestrator.report import reviewer_names
 from orchestrator.steps import IMAGE_EXTS
 from orchestrator.store import (KIND_LABEL, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, SKIP_KEYS, SKIP_LABEL, kind_of, merges,
                                 normalize_skip, skip_text)
-from orchestrator.web_style import CSS, PRIMARY
+from orchestrator.web_style import CSS, LOGO, PRIMARY
 
 # The four blocks in the side bar (UI v5); a block without a target is not built yet and shows greyed out
 # 任务列表 is shared by every board (user request 2026-12-19: they share one processing slot, so one list shows
@@ -112,8 +112,7 @@ def register_pages(backend: Any) -> None:
                 "wb-side") as drawer:
             with ui.column().classes("w-full h-full no-wrap gap-0"):
                 with ui.row().classes("wb-brand items-center no-wrap"):
-                    with ui.element("div").classes("wb-logo"):
-                        ui.icon("bar_chart").classes("text-xl")
+                    ui.html(LOGO, sanitize=False).classes("wb-logo")
                     ui.label("软件研发工作台")
                 with ui.column().classes("w-full gap-1 wb-blocks"):
                     side_item("任务列表", "format_list_bulleted", "/", block == "tasks")
